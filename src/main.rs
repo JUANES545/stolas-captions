@@ -147,13 +147,23 @@ impl App {
                 Some(Update::Ready) => {
                     self.text.clear();
                     if self.stop_button.enabled() {
-                        self.status.set_text("Listening for Spanish speech...");
+                        self.status
+                            .set_text("Waiting for audio from the selected app...");
+                    }
+                }
+                Some(Update::Activity(message)) => {
+                    if self.stop_button.enabled() {
+                        self.status.set_text(message);
                     }
                 }
                 Some(Update::Text(line)) => {
                     let selection = self.text.selection();
                     self.text.appendln(&line);
                     self.text.set_selection(selection);
+                    if self.stop_button.enabled() {
+                        self.status
+                            .set_text("Transcript updated. Listening for more audio...");
+                    }
                 }
                 Some(Update::Done(result)) => {
                     self.active.take();

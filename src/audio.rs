@@ -19,8 +19,15 @@ use wasapi::{AudioClient, Direction, SampleType, StreamMode, WasapiError, WaveFo
 const RATE: u32 = 16000;
 const BLOCK: usize = RATE as usize * 2 * 5;
 
+fn has_signal(pcm: &[u8]) -> bool {
+    // Ignore near-zero PCM dither (roughly below -66 dBFS).
+    pcm.chunks_exact(2)
+        .any(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() > 16)
+}
+
 pub enum Update {
     Ready,
+    Activity(&'static str),
     Text(String),
     Done(Result<()>),
 }
@@ -40,9 +47,12 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
     thread::scope(|s| {
         let decoder = s.spawn(|| -> Result<()> {
             for block in rx {
+                emit(Update::Activity("Audio received. Transcribing..."));
                 match decode(&cli, &model, block) {
                     Ok(text) if !text.is_empty() => emit(Update::Text(text)),
-                    Ok(_) => (),
+                    Ok(_) => emit(Update::Activity(
+                        "Audio received, but no speech recognized.",
+                    )),
                     Err(e) => {
                         stop.store(true, Ordering::Release);
                         return Err(e);
@@ -51,7 +61,7 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
             }
             Ok(())
         });
-        let result = capture(&target, &stop, tx, || emit(Update::Ready));
+        let result = capture(&target, &stop, tx, &emit);
         decoder
             .join()
             .map_err(|_| anyhow::anyhow!("The transcription worker stopped unexpectedly."))??;
@@ -63,7 +73,7 @@ fn capture(
     target: &Target,
     stop: &AtomicBool,
     tx: mpsc::SyncSender<Vec<u8>>,
-    ready: impl FnOnce(),
+    emit: impl Fn(Update),
 ) -> Result<()> {
     wasapi::initialize_mta()
         .ok()
@@ -100,7 +110,8 @@ fn capture(
         "The selected app closed before capture started."
     );
     client.start_stream()?;
-    ready();
+    emit(Update::Ready);
+    let mut last_signal = None;
     let mut pending = Vec::with_capacity(BLOCK);
     let mut last = Instant::now();
     let mut packet = Vec::new();
@@ -116,7 +127,14 @@ fn capture(
                 while let Some(n) = capture.get_next_packet_size()?.filter(|&n| n > 0) {
                     packet.resize(n as usize * 2, 0);
                     let (frames, _) = capture.read_from_device(&mut packet)?;
-                    pending.extend_from_slice(&packet[..frames as usize * 2]);
+                    let bytes = &packet[..frames as usize * 2];
+                    if has_signal(bytes) {
+                        if last_signal.is_none() {
+                            emit(Update::Activity("Receiving app audio..."));
+                        }
+                        last_signal = Some(Instant::now());
+                    }
+                    pending.extend_from_slice(bytes);
                     if pending.len() >= BLOCK {
                         flush(&mut pending, &tx)?;
                         last = Instant::now();
@@ -133,9 +151,15 @@ fn capture(
             flush(&mut pending, &tx)?;
             last = Instant::now();
         }
+        if last_signal.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
+            last_signal = None;
+            emit(Update::Activity(
+                "No audio from this app. Check that the video is playing and unmuted.",
+            ));
+        }
     };
     client.stop_stream()?;
-    if pending.iter().any(|&b| b != 0) {
+    if has_signal(&pending) {
         tx.send(pending)
             .context("The transcription worker closed")?;
     }
@@ -147,7 +171,7 @@ fn capture(
 }
 
 fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Vec<u8>>) -> Result<()> {
-    if pending.iter().any(|&b| b != 0) {
+    if has_signal(pending) {
         tx.try_send(mem::take(pending)).map_err(|e| match e {
             mpsc::TrySendError::Full(_) => {
                 anyhow::anyhow!("Transcription fell behind. Close CPU-intensive apps and restart.")
@@ -182,7 +206,9 @@ fn decode(cli: &Path, model: &Path, mut pcm: Vec<u8>) -> Result<String> {
     let mut child = Command::new(cli)
         .arg("-m")
         .arg(model)
-        .args(["-l", "es", "-nt", "-np", "-ng", "-f", "-"])
+        // With stdin and no basename, v1.9.2 disables the stdout segment callback.
+        // NUL selects the callback; without a file-output flag nothing is written.
+        .args(["-l", "es", "-nt", "-np", "-ng", "-of", "NUL", "-f", "-"])
         .current_dir(cli.parent().context("Missing engine directory")?)
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
