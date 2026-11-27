@@ -20,11 +20,13 @@ The app runs offline after setup. It keeps audio and text in memory, with no rec
 
 ## Build from source
 
-Install stable Rust for Windows x64. With the GNU toolchain, provide `dlltool` and its assembler, or install `llvm-dlltool.exe` with its dependencies in `%LOCALAPPDATA%\WindowTranscriber\build-tools`. From this directory in PowerShell:
+Install stable Rust for Windows x64. With the GNU toolchain, put `llvm-dlltool.exe` and its dependencies on `PATH` or in `%LOCALAPPDATA%\WindowTranscriber\build-tools`. The build pairs it with Rust's bundled LLVM linker. From this directory in PowerShell:
 
 ```powershell
 .\Build-Portable.ps1
 ```
+
+On an interactive Windows desktop, add `-VerifyStartup` to check that the packaged executable opens a responsive main window and closes normally. This check does not select a window or start audio capture.
 
 The build reuses the verified multilingual base model (148 MB), or downloads it if missing. It verifies the SHA-256 of both the model and the official whisper.cpp v1.9.2 Windows CPU archive. The app captures the selected process tree from Rust, then sends short PCM blocks to the local engine through an anonymous pipe. It starts the engine for each block, so slow disks and CPUs can add latency. If transcription falls behind, the app stops and reports the error rather than queueing audio indefinitely.
 
