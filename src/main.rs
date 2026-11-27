@@ -31,25 +31,25 @@ pub struct App {
     window: nwg::Window,
     #[nwg_control(text: "Window to transcribe", position: (16, 14), size: (650, 22))]
     title: nwg::Label,
-    #[nwg_control(position: (16, 40), size: (560, 320))]
-    #[nwg_events(OnComboxBoxSelection: [App::selection])]
-    targets: nwg::ComboBox<Target>,
+    #[nwg_control(position: (16, 40), size: (560, 118))]
+    #[nwg_events(OnListBoxSelect: [App::selection])]
+    targets: nwg::ListBox<Target>,
     #[nwg_control(text: "Refresh", position: (585, 40), size: (96, 27))]
     #[nwg_events(OnButtonClick: [App::refresh])]
     refresh_button: nwg::Button,
-    #[nwg_control(text: "Captures this app and its child processes. In Chrome, this can include other tabs and windows.", position: (16, 76), size: (666, 38))]
+    #[nwg_control(text: "Captures this app and its child processes. In Chrome, this can include other tabs and windows.", position: (16, 164), size: (666, 38))]
     scope: nwg::Label,
-    #[nwg_control(text: "Start", position: (16, 118), size: (80, 28), enabled: false)]
+    #[nwg_control(text: "Start", position: (16, 204), size: (80, 28), enabled: false)]
     #[nwg_events(OnButtonClick: [App::start])]
     start_button: nwg::Button,
-    #[nwg_control(text: "Stop", position: (104, 118), size: (80, 28), enabled: false)]
+    #[nwg_control(text: "Stop", position: (104, 204), size: (80, 28), enabled: false)]
     #[nwg_events(OnButtonClick: [App::stop])]
     stop_button: nwg::Button,
-    #[nwg_control(position: (197, 117), size: (484, 44))]
+    #[nwg_control(position: (197, 204), size: (484, 38))]
     status: nwg::Label,
-    #[nwg_control(text: "Spanish transcript", position: (16, 161), size: (650, 20))]
+    #[nwg_control(text: "Spanish transcript", position: (16, 246), size: (650, 20))]
     transcript_label: nwg::Label,
-    #[nwg_control(position: (16, 185), size: (665, 230), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
+    #[nwg_control(position: (16, 270), size: (665, 145), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
     text: nwg::TextBox,
     #[nwg_control(text: "Copy selection", position: (16, 428), size: (128, 30))]
     #[nwg_events(OnButtonClick: [App::copy_selection])]
@@ -68,11 +68,15 @@ impl App {
     fn refresh(&self) {
         match targets::list() {
             Ok(items) => {
-                self.status.set_text(if items.is_empty() {
-                    "Open an app and refresh."
+                let count = items.len();
+                if count == 0 {
+                    self.status
+                        .set_text("No windows found. Open an app and refresh.");
                 } else {
-                    "Choose the app that plays the Spanish audio."
-                });
+                    self.status.set_text(&format!(
+                        "Available windows: {count}. Select one, then press Start."
+                    ));
+                }
                 self.targets.set_collection(items);
                 self.targets.set_selection(None);
             }

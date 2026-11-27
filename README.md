@@ -12,7 +12,7 @@ portable\WindowTranscriber.exe
 
 Keep `ggml-base.bin` and the entire `engine` folder beside the executable. To move the app, copy the whole `portable` folder.
 
-1. Open the app that will play the Spanish audio. In Window Transcriber, choose its window; use **Refresh** if needed.
+1. Open the app that will play the Spanish audio. Select its title from the visible list (scroll for more). Use **Refresh** after opening a new window. **Start** stays disabled until you choose a window.
 2. Select **Start**, then play the audio. Text arrives in batches of about five seconds plus processing time. Selecting or copying text does not pause capture.
 3. Use **Copy selection**, **Copy all**, or select text and press **Ctrl+C**. Select **Stop** to end capture and finish queued speech. The text stays available until you close the app or start another capture.
 
