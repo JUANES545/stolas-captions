@@ -4,11 +4,13 @@ Select a window to transcribe its app's Spanish audio on your PC. The Windows WA
 
 ## Open the app
 
-Use Windows x64 build 20348 or later (including Windows 11), with the .NET 10 Desktop Runtime and a CPU supported by the [Whisper.net CPU runtime](https://github.com/sandrohanea/whisper.net#runtimes). In the prepared checkout, open:
+Use Windows x64 build 20348 or later (including Windows 11). The native Rust app needs neither .NET nor Rust installed to run. The whisper.cpp engine needs the [Microsoft Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). In the prepared checkout, open:
 
 ```
-bin\Release\net10.0-windows10.0.19041.0\win-x64\WindowTranscriber.exe
+portable\WindowTranscriber.exe
 ```
+
+Keep `ggml-base.bin` and the entire `engine` folder beside the executable. To move the app, copy the whole `portable` folder.
 
 1. Open the app that will play the Spanish audio. In Window Transcriber, choose its window; use **Refresh** if needed.
 2. Select **Start**, then play the audio. Text arrives in batches of about five seconds plus processing time. Selecting or copying text does not pause capture.
@@ -18,15 +20,13 @@ The app runs offline after setup. It keeps audio and text in memory, with no rec
 
 ## Build from source
 
-Install the .NET 10 SDK. From this directory in PowerShell:
+Install stable Rust for Windows x64. With the GNU toolchain, provide `dlltool` and its assembler, or install `llvm-dlltool.exe` with its dependencies in `%LOCALAPPDATA%\WindowTranscriber\build-tools`. From this directory in PowerShell:
 
 ```powershell
-.\Get-Model.ps1
-dotnet restore --locked-mode
-dotnet build -c Release --no-restore
+.\Build-Portable.ps1
 ```
 
-The script downloads the multilingual whisper.cpp `ggml-base.bin` model (148 MB), verifies its SHA-256, and places it in the ignored `models` directory. The build copies it beside the executable. If the bundled model is missing, **Start** lets you choose a trusted multilingual GGML model. Do not select an English-only `.en.bin` model.
+The build reuses the verified multilingual base model (148 MB), or downloads it if missing. It verifies the SHA-256 of both the model and the official whisper.cpp v1.9.2 Windows CPU archive. The app captures the selected process tree from Rust, then sends short PCM blocks to the local engine through an anonymous pipe. It starts the engine for each block, so slow disks and CPUs can add latency. If transcription falls behind, the app stops and reports the error rather than queueing audio indefinitely.
 
 ## Limits and manual acceptance
 
