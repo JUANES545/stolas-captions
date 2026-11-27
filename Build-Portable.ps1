@@ -13,7 +13,7 @@ try {
     }
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'Cargo Release build failed.' }
-    $out = Join-Path $PSScriptRoot 'portable'
+    $out = Join-Path $PSScriptRoot 'portable-live'
     $engine = Join-Path $out 'engine'
     [void][IO.Directory]::CreateDirectory($engine)
     $url = 'https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip'
@@ -29,12 +29,12 @@ try {
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         foreach ($entry in $archive.Entries) {
-            if ($entry.Name -in 'whisper-cli.exe','whisper.dll','ggml.dll' -or $entry.Name -like 'ggml-*.dll') {
+            if ($entry.Name -in 'whisper.dll','ggml.dll' -or $entry.Name -like 'ggml-*.dll') {
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $engine $entry.Name), $true)
             }
         }
     } finally { $archive.Dispose() }
-    if (!(Test-Path (Join-Path $engine 'whisper-cli.exe'))) { throw 'The whisper.cpp CLI is missing.' }
+    if (!(Test-Path (Join-Path $engine 'whisper.dll'))) { throw 'The whisper.cpp library is missing.' }
     Copy-Item 'models\ggml-base.bin','target\release\WindowTranscriber.exe','README.md','WHISPER-NOTICES.txt' -Destination $out
     $exe = Join-Path $out 'WindowTranscriber.exe'
     if ($VerifyStartup) {

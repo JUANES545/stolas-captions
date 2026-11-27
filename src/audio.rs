@@ -1,11 +1,10 @@
-use crate::targets::{Target, exited};
-use anyhow::{Context, Result, bail, ensure};
+use crate::{
+    engine::Engine,
+    targets::{Target, exited},
+};
+use anyhow::{Context, Result, ensure};
 use std::{
-    io::Write,
     mem,
-    os::windows::process::CommandExt,
-    path::Path,
-    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -18,6 +17,12 @@ use wasapi::{AudioClient, Direction, SampleType, StreamMode, WasapiError, WaveFo
 
 const RATE: u32 = 16000;
 const BLOCK: usize = RATE as usize * 2 * 5;
+const PREVIEW_STEP: usize = RATE as usize * 2 * 6 / 5;
+
+struct Job {
+    audio: Vec<u8>,
+    final_text: bool,
+}
 
 fn has_signal(pcm: &[u8]) -> bool {
     // Ignore near-zero PCM dither (roughly below -66 dBFS).
@@ -28,6 +33,7 @@ fn has_signal(pcm: &[u8]) -> bool {
 pub enum Update {
     Ready,
     Activity(&'static str),
+    Draft(String),
     Text(String),
     Done(Result<()>),
 }
@@ -37,42 +43,51 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
         .parent()
         .context("Missing application directory")?
         .to_owned();
-    let cli = root.join("engine").join("whisper-cli.exe");
     let model = root.join("ggml-base.bin");
     ensure!(
-        cli.is_file() && model.is_file(),
+        root.join("engine").is_dir() && model.is_file(),
         "Keep the engine folder and ggml-base.bin beside WindowTranscriber.exe."
     );
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(4);
+    let mut engine = Engine::load(&root)?;
+    let (tx, rx) = mpsc::sync_channel::<Job>(4);
+    let draft_busy = AtomicBool::new(false);
     thread::scope(|s| {
-        let decoder = s.spawn(|| -> Result<()> {
-            for block in rx {
-                emit(Update::Activity("Audio received. Transcribing..."));
-                match decode(&cli, &model, block) {
-                    Ok(text) if !text.is_empty() => emit(Update::Text(text)),
-                    Ok(_) => emit(Update::Activity(
-                        "Audio received, but no speech recognized.",
-                    )),
-                    Err(e) => {
-                        stop.store(true, Ordering::Release);
-                        return Err(e);
+        let capture_worker = s.spawn(|| capture(&target, &stop, tx, &draft_busy, &emit));
+        let decoded = (|| -> Result<()> {
+            for job in &rx {
+                let text = engine.decode(&job.audio)?;
+                if job.final_text {
+                    if text.is_empty() {
+                        emit(Update::Draft(String::new()));
+                        emit(Update::Activity(
+                            "Audio received, but no speech recognized.",
+                        ));
+                    } else {
+                        emit(Update::Text(text));
                     }
+                } else {
+                    emit(Update::Draft(text));
+                    draft_busy.store(false, Ordering::Release);
                 }
             }
             Ok(())
-        });
-        let result = capture(&target, &stop, tx, &emit);
-        decoder
+        })();
+        if decoded.is_err() {
+            stop.store(true, Ordering::Release);
+        }
+        drop(rx);
+        let captured = capture_worker
             .join()
-            .map_err(|_| anyhow::anyhow!("The transcription worker stopped unexpectedly."))??;
-        result
+            .map_err(|_| anyhow::anyhow!("Capture worker stopped unexpectedly."))?;
+        decoded.and(captured)
     })
 }
 
 fn capture(
     target: &Target,
     stop: &AtomicBool,
-    tx: mpsc::SyncSender<Vec<u8>>,
+    tx: mpsc::SyncSender<Job>,
+    draft_busy: &AtomicBool,
     emit: impl Fn(Update),
 ) -> Result<()> {
     wasapi::initialize_mta()
@@ -113,7 +128,7 @@ fn capture(
     emit(Update::Ready);
     let mut last_signal = None;
     let mut pending = Vec::with_capacity(BLOCK);
-    let mut last = Instant::now();
+    let mut next_preview = PREVIEW_STEP;
     let mut packet = Vec::new();
     let stopped_by_user = loop {
         if stop.load(Ordering::Acquire) {
@@ -128,16 +143,32 @@ fn capture(
                     packet.resize(n as usize * 2, 0);
                     let (frames, _) = capture.read_from_device(&mut packet)?;
                     let bytes = &packet[..frames as usize * 2];
-                    if has_signal(bytes) {
+                    let signal = has_signal(bytes);
+                    if signal {
                         if last_signal.is_none() {
                             emit(Update::Activity("Receiving app audio..."));
                         }
                         last_signal = Some(Instant::now());
                     }
-                    pending.extend_from_slice(bytes);
+                    if signal || !pending.is_empty() {
+                        pending.extend_from_slice(bytes);
+                    }
                     if pending.len() >= BLOCK {
                         flush(&mut pending, &tx)?;
-                        last = Instant::now();
+                        next_preview = PREVIEW_STEP;
+                    } else if pending.len() >= next_preview
+                        && !draft_busy.swap(true, Ordering::AcqRel)
+                    {
+                        if tx
+                            .try_send(Job {
+                                audio: pending.clone(),
+                                final_text: false,
+                            })
+                            .is_err()
+                        {
+                            draft_busy.store(false, Ordering::Release);
+                        }
+                        next_preview = pending.len() + PREVIEW_STEP;
                     }
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -147,9 +178,11 @@ fn capture(
             Err(WasapiError::EventTimeout) => (),
             Err(e) => return Err(e.into()),
         }
-        if last.elapsed() >= Duration::from_secs(5) {
+        if !pending.is_empty()
+            && last_signal.is_some_and(|t| t.elapsed() >= Duration::from_millis(550))
+        {
             flush(&mut pending, &tx)?;
-            last = Instant::now();
+            next_preview = PREVIEW_STEP;
         }
         if last_signal.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
             last_signal = None;
@@ -160,8 +193,11 @@ fn capture(
     };
     client.stop_stream()?;
     if has_signal(&pending) {
-        tx.send(pending)
-            .context("The transcription worker closed")?;
+        tx.send(Job {
+            audio: pending,
+            final_text: true,
+        })
+        .context("The transcription worker closed")?;
     }
     ensure!(
         stopped_by_user,
@@ -170,9 +206,13 @@ fn capture(
     Ok(())
 }
 
-fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Vec<u8>>) -> Result<()> {
+fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Job>) -> Result<()> {
     if has_signal(pending) {
-        tx.try_send(mem::take(pending)).map_err(|e| match e {
+        tx.try_send(Job {
+            audio: mem::take(pending),
+            final_text: true,
+        })
+        .map_err(|e| match e {
             mpsc::TrySendError::Full(_) => {
                 anyhow::anyhow!("Transcription fell behind. Close CPU-intensive apps and restart.")
             }
@@ -184,53 +224,4 @@ fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Vec<u8>>) -> Result<()> {
         pending.clear();
     }
     Ok(())
-}
-
-fn decode(cli: &Path, model: &Path, mut pcm: Vec<u8>) -> Result<String> {
-    pcm.resize(pcm.len().max(RATE as usize * 2 + 3200), 0);
-    let len = u32::try_from(pcm.len())?;
-    let mut header = Vec::with_capacity(44);
-    header.extend(b"RIFF");
-    header.extend((len + 36).to_le_bytes());
-    header.extend(b"WAVEfmt ");
-    header.extend(16u32.to_le_bytes());
-    header.extend(1u16.to_le_bytes());
-    header.extend(1u16.to_le_bytes());
-    header.extend(RATE.to_le_bytes());
-    header.extend((RATE * 2).to_le_bytes());
-    header.extend(2u16.to_le_bytes());
-    header.extend(16u16.to_le_bytes());
-    header.extend(b"data");
-    header.extend(len.to_le_bytes());
-    debug_assert_eq!(header.len(), 44);
-    let mut child = Command::new(cli)
-        .arg("-m")
-        .arg(model)
-        // With stdin and no basename, v1.9.2 disables the stdout segment callback.
-        // NUL selects the callback; without a file-output flag nothing is written.
-        .args(["-l", "es", "-nt", "-np", "-ng", "-of", "NUL", "-f", "-"])
-        .current_dir(cli.parent().context("Missing engine directory")?)
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Cannot start the local whisper.cpp engine")?;
-    let mut input = child
-        .stdin
-        .take()
-        .context("Cannot open the local audio pipe")?;
-    let sent = input.write_all(&header).and_then(|_| input.write_all(&pcm));
-    drop(input);
-    let output = child.wait_with_output()?;
-    let diagnostics = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() || diagnostics.lines().any(|line| line.starts_with("error:")) {
-        bail!(
-            "Local transcription failed ({}): {}",
-            output.status,
-            diagnostics.trim()
-        );
-    }
-    sent.context("Could not send audio to the local engine")?;
-    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }

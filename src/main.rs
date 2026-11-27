@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod audio;
+mod engine;
 mod targets;
 
 use audio::Update;
@@ -26,7 +27,7 @@ struct Session {
 
 #[derive(Default, NwgUi)]
 pub struct App {
-    #[nwg_control(size: (700, 475), center: true, title: "Window Transcriber", flags: "WINDOW|VISIBLE|MINIMIZE_BOX")]
+    #[nwg_control(size: (700, 541), center: true, title: "Window Transcriber", flags: "WINDOW|VISIBLE|MINIMIZE_BOX")]
     #[nwg_events(OnWindowClose: [App::close(SELF, EVT_DATA)])]
     window: nwg::Window,
     #[nwg_control(text: "Window to transcribe", position: (16, 14), size: (650, 22))]
@@ -51,10 +52,14 @@ pub struct App {
     transcript_label: nwg::Label,
     #[nwg_control(position: (16, 270), size: (665, 145), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
     text: nwg::TextBox,
-    #[nwg_control(text: "Copy selection", position: (16, 428), size: (128, 30))]
+    #[nwg_control(text: "Live draft (may change)", position: (16, 423), size: (665, 20))]
+    draft_label: nwg::Label,
+    #[nwg_control(position: (16, 446), size: (665, 40), readonly: true)]
+    draft: nwg::TextBox,
+    #[nwg_control(text: "Copy selection", position: (16, 496), size: (128, 30))]
     #[nwg_events(OnButtonClick: [App::copy_selection])]
     copy_button: nwg::Button,
-    #[nwg_control(text: "Copy all", position: (153, 428), size: (96, 30))]
+    #[nwg_control(text: "Copy all confirmed", position: (153, 496), size: (160, 30))]
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
     #[nwg_control(parent: window)]
@@ -146,6 +151,7 @@ impl App {
             match event {
                 Some(Update::Ready) => {
                     self.text.clear();
+                    self.draft.clear();
                     if self.stop_button.enabled() {
                         self.status
                             .set_text("Waiting for audio from the selected app...");
@@ -156,7 +162,11 @@ impl App {
                         self.status.set_text(message);
                     }
                 }
+                Some(Update::Draft(line)) => {
+                    self.draft.set_text(&line);
+                }
                 Some(Update::Text(line)) => {
+                    self.draft.clear();
                     let selection = self.text.selection();
                     self.text.appendln(&line);
                     self.text.set_selection(selection);
@@ -166,6 +176,7 @@ impl App {
                     }
                 }
                 Some(Update::Done(result)) => {
+                    self.draft.clear();
                     self.active.take();
                     self.targets.set_enabled(true);
                     self.refresh_button.set_enabled(true);
