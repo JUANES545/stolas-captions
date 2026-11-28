@@ -86,6 +86,7 @@ pub struct App {
     controller: RefCell<Option<hold_to_type::Controller>>,
     armed: Cell<bool>,
     closing: Cell<bool>,
+    showing_backlog: Cell<bool>,
 }
 
 impl App {
@@ -357,8 +358,18 @@ impl App {
                             .set_text("Waiting for audio from the selected app...");
                     }
                 }
-                Some(Update::Activity(message)) => {
+                Some(Update::Backlog(message)) => {
+                    self.showing_backlog.set(!message.is_empty());
                     if self.stop_button.enabled() {
+                        self.status.set_text(if message.is_empty() {
+                            "Caught up. Listening for more audio..."
+                        } else {
+                            message
+                        });
+                    }
+                }
+                Some(Update::Activity(message)) => {
+                    if self.stop_button.enabled() && !self.showing_backlog.get() {
                         self.status.set_text(message);
                     }
                 }
@@ -377,12 +388,13 @@ impl App {
                     };
                     self.text.append(&format!("{sep}{line}"));
                     self.text.set_selection(selection);
-                    if self.stop_button.enabled() {
+                    if self.stop_button.enabled() && !self.showing_backlog.get() {
                         self.status
                             .set_text("Transcript updated. Listening for more audio...");
                     }
                 }
                 Some(Update::Done(result)) => {
+                    self.showing_backlog.set(false);
                     self.disarm();
                     self.draft.clear();
                     self.active.take();
@@ -445,6 +457,41 @@ impl App {
 fn main() {
     if let Err(e) = launch() {
         nwg::error_message("Cannot open Window Transcriber", &format!("{e:#}"));
+    }
+}
+
+#[cfg(test)]
+mod backlog_ui_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "opens only a synthetic app window; no audio or registered shortcuts"]
+    fn backlog_notice_survives_transcript_updates_then_recovers() {
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        let (send, updates) = mpsc::channel();
+        app.active.replace(Some(Session {
+            stop: Arc::new(AtomicBool::new(false)),
+            updates,
+            shortcut_only: false,
+        }));
+        app.stop_button.set_enabled(true);
+        send.send(Update::Backlog("Catching up.")).unwrap();
+        send.send(Update::Text("Primera frase.".into(), false))
+            .unwrap();
+        send.send(Update::Activity("Listening")).unwrap();
+        app.receive();
+        assert_eq!(app.status.text(), "Catching up.");
+        assert_eq!(app.text.text(), "Primera frase.");
+        send.send(Update::Backlog("")).unwrap();
+        app.receive();
+        assert!(app.status.text().starts_with("Caught up."));
+        send.send(Update::Text("Second sentence.".into(), false))
+            .unwrap();
+        send.send(Update::Done(Ok(()))).unwrap();
+        app.receive();
+        assert_eq!(app.text.text(), "Primera frase. Second sentence.");
+        assert!(app.status.text().starts_with("Stopped."));
     }
 }
 

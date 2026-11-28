@@ -1,7 +1,7 @@
 [Setup]
 AppId={{FC732C54-7A43-4D0A-A46E-27BA576F265D}
 AppName=Window Transcriber
-AppVersion=0.1.2
+AppVersion=0.1.3
 DefaultDirName={localappdata}\Programs\Window Transcriber
 DefaultGroupName=Window Transcriber
 PrivilegesRequired=lowest
@@ -9,7 +9,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=WindowTranscriber-Shortcut-Setup
+OutputBaseFilename=WindowTranscriber-Buffer-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no

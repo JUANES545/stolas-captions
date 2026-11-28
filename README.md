@@ -10,7 +10,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Shortcut-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Buffer-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
 
 1. Open the app that will play the Spanish audio. Select its title from the visible list (scroll for more). Use **Refresh** after opening a new window. **Start** stays disabled until you choose a window.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -41,6 +41,8 @@ The build verifies the SHA-256 of the multilingual base model (148 MB) and the o
 The model stays loaded throughout capture. To shorten draft updates, the app looks for a quiet boundary in the audio. It keeps the text before that boundary only if two subsequent drafts agree with it. The next decode reuses a short stretch of silence and processes the remaining audio. With no reliable boundary, it keeps the full remaining span and refreshes less often instead of splicing guesses. Final decoding and external typing never consume the partial draft. The model sees up to 32 words from the last confirmed passage as a prompt within the same language and paragraph. Use `--draft-ms=600`, `--draft-ms=900` or `--draft-ms=1200` to compare cadences. If decoding falls behind, the app skips draft work, not final audio.
 
 ## Limits and manual acceptance
+
+- When transcription falls behind, the app pauses optional drafts and buffers final passages and held clips in order. A **Catching up** message appears when queued audio has waited two seconds. **Stop** ends capture and drains the remaining audio; focus and cancellation checks still apply to external typing. If the waiting queue reaches 8 MiB of allocated PCM or 128 required jobs, capture stops and finishes the audio already collected. Nothing is written to disk.
 
 - With automatic language detection and synthetic Spanish speech in isolated Chrome, the first correct draft appeared at 1.72 s on RTX 5070 Ti and 2.69 s on Ryzen 7 5700X. The same session then transcribed an English passage and switched back to Spanish at Stop. These are individual warm-session observations, not cold-start or YouTube benchmarks.
 - Noise, overlapping voices, or a word crossing a batch boundary can affect the result. A silent app or audio rendered by a separate process outside its tree may yield no text.

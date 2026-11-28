@@ -173,6 +173,21 @@ pub struct Clip {
     tag: Tag,
     pub pcm: Vec<u8>,
 }
+impl Clip {
+    pub fn is_valid(&self) -> bool {
+        self.tag.valid.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(pcm: Vec<u8>) -> Self {
+        Self {
+            tag: Arc::new(Ticket {
+                valid: AtomicBool::new(true),
+            }),
+            pcm,
+        }
+    }
+}
 struct Delivery {
     tag: Tag,
     text: String,

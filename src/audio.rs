@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use std::{
+    collections::VecDeque,
     mem,
     sync::{
         Arc,
@@ -28,6 +29,91 @@ struct Job {
     paragraph: bool,
 }
 
+// Only the capture thread owns this buffer. The zero-slot channel hands jobs
+// directly to an idle decoder, so drafts never queue behind other work.
+struct Backlog {
+    tx: mpsc::SyncSender<Job>,
+    required: VecDeque<(Job, Instant)>,
+    bytes: usize,
+}
+
+impl Job {
+    fn bytes(&self) -> usize {
+        self.audio.capacity() + self.delivery.as_ref().map_or(0, |clip| clip.pcm.capacity())
+    }
+}
+
+impl Backlog {
+    fn new(tx: mpsc::SyncSender<Job>) -> Self {
+        Self {
+            tx,
+            required: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    fn push(&mut self, job: Job) {
+        debug_assert!(job.final_text);
+        self.bytes += job.bytes();
+        self.required.push_back((job, Instant::now()));
+    }
+
+    fn pump(&mut self) -> Result<()> {
+        while let Some((job, arrived)) = self.required.pop_front() {
+            let bytes = job.bytes();
+            match self.tx.try_send(job) {
+                Ok(()) => self.bytes -= bytes,
+                Err(mpsc::TrySendError::Full(job)) => {
+                    self.required.push_front((job, arrived));
+                    break;
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    anyhow::bail!("The transcription worker closed.")
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn full(&self) -> bool {
+        self.bytes >= 8 * 1024 * 1024 || self.required.len() >= 128
+    }
+
+    fn delayed(&self) -> bool {
+        self.required
+            .front()
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(2))
+    }
+
+    fn draft(&self, audio: &[u8], paragraph: bool) -> Result<bool> {
+        if !self.required.is_empty() {
+            return Ok(false);
+        }
+        match self.tx.try_send(Job {
+            audio: audio.to_vec(),
+            final_text: false,
+            paragraph,
+            delivery: None,
+        }) {
+            Ok(()) => Ok(true),
+            Err(mpsc::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                anyhow::bail!("The transcription worker closed.")
+            }
+        }
+    }
+
+    // Blocking delivery is safe only AFTER WASAPI has stopped.
+    fn finish(self) -> Result<()> {
+        for (job, _) in self.required {
+            self.tx
+                .send(job)
+                .context("The transcription worker closed")?;
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn has_signal(pcm: &[u8]) -> bool {
     // Ignore near-zero PCM dither (roughly below -66 dBFS).
     pcm.chunks_exact(2)
@@ -40,6 +126,7 @@ pub enum Update {
     Language(&'static str),
     Delivery(String),
     Activity(&'static str),
+    Backlog(&'static str),
     Draft(String),
     Text(String, bool),
     Done(Result<()>),
@@ -76,7 +163,7 @@ pub fn run(
         "Draft interval must be 600, 900 or 1200 ms."
     );
     let step = SECOND * ms / 1000;
-    let (tx, rx) = mpsc::sync_channel::<Job>(4);
+    let (tx, rx) = mpsc::sync_channel::<Job>(0);
     let draft_busy = AtomicBool::new(false);
     thread::scope(|s| {
         let capture_worker =
@@ -89,6 +176,9 @@ pub fn run(
             let mut preview = Preview::default();
             for job in &rx {
                 if let Some(clip) = job.delivery {
+                    if !clip.is_valid() {
+                        continue;
+                    }
                     let (_, text) = engine.decode(&clip.pcm, None, None, "")?;
                     if let Err(e) = source.deliver(clip, text) {
                         emit(Update::Delivery(format!("{e:#}")));
@@ -222,97 +312,114 @@ fn capture(
     let mut paragraph = false;
     let mut last_voice = None::<Instant>;
     let mut packet = Vec::new();
-    let stopped_by_user = loop {
-        if stop.load(Ordering::Acquire) {
-            break true;
-        }
-        if exited(&process)? {
-            break false;
-        }
-        match event.wait_for_event(100) {
-            Ok(()) => {
-                while let Some(n) = capture.get_next_packet_size()?.filter(|&n| n > 0) {
-                    packet.resize(n as usize * 2, 0);
-                    let (frames, info) = capture.read_from_device(&mut packet)?;
-                    let bytes = &packet[..frames as usize * 2];
-                    if !info.flags.timestamp_error && info.timestamp != 0 {
-                        source.packet(info.timestamp, bytes);
-                    }
-                    let signal = has_signal(bytes);
-                    if signal {
-                        if pending.is_empty() {
-                            paragraph =
-                                last_voice.is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
+    let mut backlog = Backlog::new(tx);
+    let mut delayed = false;
+    let mut capacity_stop = false;
+    let captured = (|| -> Result<bool> {
+        Ok(loop {
+            if stop.load(Ordering::Acquire) {
+                break true;
+            }
+            if exited(&process)? {
+                break false;
+            }
+            match event.wait_for_event(100) {
+                Ok(()) => {
+                    while let Some(n) = capture.get_next_packet_size()?.filter(|&n| n > 0) {
+                        packet.resize(n as usize * 2, 0);
+                        let (frames, info) = capture.read_from_device(&mut packet)?;
+                        let bytes = &packet[..frames as usize * 2];
+                        if !info.flags.timestamp_error && info.timestamp != 0 {
+                            source.packet(info.timestamp, bytes);
                         }
-                        last_voice = Some(Instant::now());
-                        if last_signal.is_none() {
-                            emit(Update::Activity("Receiving app audio..."));
+                        let signal = has_signal(bytes);
+                        if signal {
+                            if pending.is_empty() {
+                                paragraph = last_voice
+                                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
+                            }
+                            last_voice = Some(Instant::now());
+                            if last_signal.is_none() {
+                                emit(Update::Activity("Receiving app audio..."));
+                            }
+                            last_signal = Some(Instant::now());
                         }
-                        last_signal = Some(Instant::now());
-                    }
-                    if signal || !pending.is_empty() {
-                        pending.extend_from_slice(bytes);
-                    }
-                    if pending.len() >= BLOCK {
-                        // Prefer a quiet frame near the limit; carry subsequent audio into the next decode.
-                        let split = (16 * SECOND..pending.len() - 320)
-                            .step_by(320)
-                            .rfind(|&i| !has_signal(&pending[i.saturating_sub(3200)..i + 320]))
-                            .unwrap_or(BLOCK);
-                        let rest = pending.split_off(split);
-                        flush(&mut pending, &tx, paragraph)?;
-                        pending = rest;
-                        paragraph = false;
-                        next_preview = pending.len() + step;
-                    } else if pending.len() >= next_preview
-                        && !draft_busy.swap(true, Ordering::AcqRel)
-                    {
-                        if tx
-                            .try_send(Job {
-                                delivery: None,
-                                audio: pending.clone(),
-                                final_text: false,
-                                paragraph,
-                            })
-                            .is_err()
+                        if signal || !pending.is_empty() {
+                            pending.extend_from_slice(bytes);
+                        }
+                        if pending.len() >= BLOCK {
+                            // Prefer a quiet frame near the limit; carry subsequent audio into the next decode.
+                            let split = (16 * SECOND..pending.len() - 320)
+                                .step_by(320)
+                                .rfind(|&i| !has_signal(&pending[i.saturating_sub(3200)..i + 320]))
+                                .unwrap_or(BLOCK);
+                            let rest = pending.split_off(split);
+                            flush(&mut pending, &mut backlog, paragraph);
+                            pending = rest;
+                            paragraph = false;
+                            next_preview = pending.len() + step;
+                        } else if pending.len() >= next_preview
+                            && !draft_busy.swap(true, Ordering::AcqRel)
                         {
-                            draft_busy.store(false, Ordering::Release);
+                            if !backlog.draft(&pending, paragraph)? {
+                                draft_busy.store(false, Ordering::Release);
+                            }
+                            next_preview = pending.len() + step;
                         }
-                        next_preview = pending.len() + step;
-                    }
-                    if stop.load(Ordering::Acquire) {
-                        break;
+                        if stop.load(Ordering::Acquire) || backlog.full() {
+                            break;
+                        }
                     }
                 }
+                Err(WasapiError::EventTimeout) => (),
+                Err(e) => return Err(e.into()),
             }
-            Err(WasapiError::EventTimeout) => (),
-            Err(e) => return Err(e.into()),
-        }
-        deliver_clips(source, false, &tx, &emit)?;
-        if !pending.is_empty()
-            && last_signal.is_some_and(|t| t.elapsed() >= Duration::from_millis(1100))
-        {
-            flush(&mut pending, &tx, paragraph)?;
-            next_preview = step;
-        }
-        if last_signal.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
-            last_signal = None;
-            emit(Update::Activity(
-                "No audio from this app. Check that the video is playing and unmuted.",
-            ));
-        }
-    };
-    client.stop_stream()?;
-    deliver_clips(source, true, &tx, &emit)?;
-    if has_signal(&pending) {
-        tx.send(Job {
-            delivery: None,
-            audio: pending,
-            final_text: true,
-            paragraph,
+            deliver_clips(source, false, &mut backlog, &emit);
+            if !pending.is_empty()
+                && last_signal.is_some_and(|t| t.elapsed() >= Duration::from_millis(1100))
+            {
+                flush(&mut pending, &mut backlog, paragraph);
+                next_preview = step;
+            }
+            backlog.pump()?;
+            if backlog.full() {
+                capacity_stop = true;
+                break false;
+            }
+            let now_delayed = backlog.delayed();
+            if now_delayed != delayed {
+                delayed = now_delayed;
+                emit(Update::Backlog(if delayed {
+                    "Catching up. Confirmed audio is buffered; drafts may pause."
+                } else {
+                    ""
+                }));
+            }
+            if last_signal.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
+                last_signal = None;
+                emit(Update::Activity(
+                    "No audio from this app. Check that the video is playing and unmuted.",
+                ));
+            }
         })
-        .context("The transcription worker closed")?;
+    })();
+    let stopped = client.stop_stream();
+    drop(capture);
+    drop(client);
+    if capacity_stop {
+        emit(Update::Backlog(
+            "Capture stopped at the buffer limit. Finishing already captured audio.",
+        ));
     }
+    deliver_clips(source, true, &mut backlog, &emit);
+    flush(&mut pending, &mut backlog, paragraph);
+    backlog.finish()?;
+    let stopped_by_user = captured?;
+    stopped?;
+    ensure!(
+        !capacity_stop,
+        "Capture stopped at the buffer limit. Buffered audio was processed; no new audio was captured after that point."
+    );
     ensure!(
         stopped_by_user,
         "The selected app closed. Its final transcript is still available to copy."
@@ -320,46 +427,114 @@ fn capture(
     Ok(())
 }
 
-fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Job>, paragraph: bool) -> Result<()> {
+fn flush(pending: &mut Vec<u8>, queue: &mut Backlog, paragraph: bool) {
     if has_signal(pending) {
-        tx.try_send(Job {
+        queue.push(Job {
             delivery: None,
             audio: mem::take(pending),
             final_text: true,
             paragraph,
-        })
-        .map_err(|e| match e {
-            mpsc::TrySendError::Full(_) => {
-                anyhow::anyhow!("Transcription fell behind. Close CPU-intensive apps and restart.")
-            }
-            mpsc::TrySendError::Disconnected(_) => {
-                anyhow::anyhow!("The transcription worker closed.")
-            }
-        })?;
+        });
     } else {
         pending.clear();
     }
-    Ok(())
 }
 
-fn deliver_clips(
-    source: &Source,
-    finish: bool,
-    tx: &mpsc::SyncSender<Job>,
-    emit: &impl Fn(Update),
-) -> Result<()> {
+fn deliver_clips(source: &Source, finish: bool, queue: &mut Backlog, emit: &impl Fn(Update)) {
     let (clips, notes) = source.drain(source.timestamp(), finish);
     for note in notes {
         emit(Update::Delivery(note));
     }
     for clip in clips {
-        tx.try_send(Job {
+        queue.push(Job {
             audio: Vec::new(),
             paragraph: false,
             final_text: true,
             delivery: Some(clip),
-        })
-        .context("Transcription fell behind during shortcut delivery.")?;
+        });
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod overload_tests {
+    use super::*;
+
+    #[test]
+    fn burst_survives_stalled_decoder() {
+        let (tx, rx) = mpsc::sync_channel(0);
+        let mut backlog = Backlog::new(tx);
+        for id in 1u8..=12 {
+            if id % 2 == 0 {
+                backlog.push(Job {
+                    delivery: Some(Clip::fixture(vec![id; 3200])),
+                    audio: vec![],
+                    final_text: true,
+                    paragraph: false,
+                });
+            } else {
+                flush(&mut vec![id; 3200], &mut backlog, false);
+            }
+            backlog.pump().unwrap();
+            assert!(!backlog.draft(&[0; 32], false).unwrap());
+        }
+        flush(&mut vec![0; 3200], &mut backlog, false);
+        assert_eq!(backlog.bytes, 12 * 3200);
+        backlog.required.front_mut().unwrap().1 -= Duration::from_secs(3);
+        assert!(backlog.delayed());
+        let reader = thread::spawn(move || {
+            rx.iter()
+                .map(|j| {
+                    (
+                        j.final_text,
+                        j.delivery.map_or_else(|| j.audio[0], |c| c.pcm[0]),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !backlog.required.is_empty() {
+            backlog.pump().unwrap();
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(backlog.bytes, 0);
+        assert!(!backlog.delayed());
+        while !backlog.draft(&[13; 32], false).unwrap() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        flush(&mut vec![14; 32], &mut backlog, false);
+        backlog.finish().unwrap();
+        let mut expected = (1..=12).map(|id| (true, id)).collect::<Vec<_>>();
+        expected.extend([(false, 13), (true, 14)]);
+        assert_eq!(reader.join().unwrap(), expected);
+    }
+
+    #[test]
+    fn both_capacity_limits_preserve_the_triggering_job_and_stop_tail() {
+        for size in [2, BLOCK] {
+            let (tx, rx) = mpsc::sync_channel(0);
+            let mut queue = Backlog::new(tx);
+            let mut n = 0;
+            while !queue.full() {
+                n += 1;
+                flush(&mut vec![n; size], &mut queue, false);
+            }
+            assert_eq!(
+                n as usize,
+                if size == 2 {
+                    128
+                } else {
+                    (8usize * 1024 * 1024).div_ceil(size)
+                }
+            );
+            flush(&mut vec![200; 16], &mut queue, false);
+            let worker = thread::spawn(move || rx.iter().map(|j| j.audio[0]).collect::<Vec<_>>());
+            queue.finish().unwrap();
+            assert_eq!(
+                worker.join().unwrap(),
+                (1..=n).chain([200]).collect::<Vec<_>>()
+            );
+        }
+    }
 }
