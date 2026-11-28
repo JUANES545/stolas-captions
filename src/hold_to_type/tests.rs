@@ -4,7 +4,7 @@ use std::{
     time::Instant,
 };
 use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
-use windows_sys::Win32::UI::Controls::{EM_SETPASSWORDCHAR, EM_SETSEL};
+use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL};
 pub(super) static FIXTURE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn hold(start: u64, confirmed: u64) -> Hold {
@@ -114,7 +114,7 @@ fn fixture_editor() {
     assert_eq!(std::env::var("WT_FIXTURE_CHILD").as_deref(), Ok("1"));
     unsafe {
         let win = CreateWindowExW(
-            0,
+            WS_EX_TOPMOST,
             wide("STATIC").as_ptr(),
             wide(FIXTURE_TITLE).as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -409,6 +409,17 @@ fn synthetic_fields() -> Result<()> {
                     && Destination::capture(&uia)?.belongs_to(pid)
             );
             let field = info.hwndFocus;
+            let before = read()?;
+            SendMessageW(field, EM_SETLIMITTEXT, before.encode_utf16().count() + 1, 0);
+            let receipt = dest.insert(&uia, "abc", || true);
+            let after = read()?;
+            eprintln!(
+                "capacity probe: acknowledged={}, inserted_utf16_units={}",
+                receipt.is_ok(),
+                after.encode_utf16().count() - before.encode_utf16().count()
+            );
+            assert!(receipt.is_err(), "do not acknowledge truncated input");
+            assert_eq!(after, before, "do not insert a partial word");
             SendMessageW(field, EM_SETSEL, 0, 3);
             assert!(
                 Destination::capture(&uia).is_err(),

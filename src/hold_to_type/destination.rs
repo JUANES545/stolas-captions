@@ -4,7 +4,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
-        Controls::{EM_GETPASSWORDCHAR, EM_GETSEL, EM_REPLACESEL},
+        Controls::{EM_GETLIMITTEXT, EM_GETPASSWORDCHAR, EM_GETSEL, EM_REPLACESEL},
         Input::KeyboardAndMouse::IsWindowEnabled,
         WindowsAndMessaging::*,
     },
@@ -80,10 +80,44 @@ fn native_edit(hwnd: HWND) -> Result<()> {
             && send(hwnd, EM_GETPASSWORDCHAR, 0, 0)? == 0,
         "Protected or read-only field."
     );
-    let sel = send(hwnd, EM_GETSEL, 0, 0)? as u32;
+    native_caret(hwnd)?;
+    Ok(())
+}
+
+fn native_caret(hwnd: HWND) -> Result<usize> {
+    let (mut start, mut end) = (u32::MAX, u32::MAX);
+    // EM_GETSEL's packed return loses offsets above 65,535.
+    send(
+        hwnd,
+        EM_GETSEL,
+        (&raw mut start) as usize,
+        (&raw mut end) as isize,
+    )?;
     ensure!(
-        sel != u32::MAX && sel >> 16 == sel & 0xffff,
+        start != u32::MAX && start == end,
         "Place the caret without selecting existing text."
+    );
+    Ok(start as usize)
+}
+
+fn insert_native(field: HWND, text: &str, revalidate: impl Fn() -> Result<()>) -> Result<()> {
+    let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+    let units = wide.len() - 1;
+    let limit = send(field, EM_GETLIMITTEXT, 0, 0)?;
+    // Some older RichEdit versions do not expose the limit. Still check their receipt.
+    if limit > 0 {
+        let length = send(field, WM_GETTEXTLENGTH, 0, 0)?;
+        ensure!(
+            units <= limit.saturating_sub(length),
+            "The text does not fit in this field. Nothing was inserted."
+        );
+    }
+    let before = native_caret(field)?;
+    revalidate()?;
+    send(field, EM_REPLACESEL, 1, wide.as_ptr() as isize)?;
+    ensure!(
+        native_caret(field)? == before + units,
+        "The field did not confirm the entire insertion. Check its contents; delivery stopped without retrying."
     );
     Ok(())
 }
@@ -145,7 +179,7 @@ impl Destination {
                 (None, Some((el.clone(), selection.GetElement(0)?)))
             }
         } else {
-            (Some(send(self.focus.field, EM_GETSEL, 0, 0)?), None)
+            (Some(native_caret(self.focus.field)?), None)
         };
         Ok(Caret {
             focus: self.focus,
@@ -236,10 +270,85 @@ impl Destination {
                 }
             }
         } else {
-            let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
-            ensure!(valid(), "Shortcut cancelled before insertion.");
-            send(self.focus.field, EM_REPLACESEL, 1, wide.as_ptr() as isize)?;
+            insert_native(self.focus.field, text, || {
+                self.verify(uia)?;
+                ensure!(valid(), "Shortcut cancelled before insertion.");
+                Ok(())
+            })?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETSEL};
+
+    #[test]
+    fn capacity_refuses_whole_chunk_without_touching_existing_text() -> Result<()> {
+        let class: Vec<_> = "EDIT\0".encode_utf16().collect();
+        let initial: Vec<_> = "abc\0".encode_utf16().collect();
+        let field = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                initial.as_ptr(),
+                WS_CHILD | ES_MULTILINE as u32 | ES_AUTOHSCROLL as u32,
+                0,
+                0,
+                100,
+                25,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        ensure!(!field.is_null(), "Could not create test-owned edit.");
+        let probe = || -> Result<()> {
+            send(field, EM_SETSEL, 1, 1)?;
+            send(field, EM_SETLIMITTEXT, 4, 0)?;
+            let result = insert_native(field, "xyz", || Ok(()));
+            let length = send(field, WM_GETTEXTLENGTH, 0, 0)?;
+            eprintln!(
+                "capacity: acknowledged={}, inserted_units={}",
+                result.is_ok(),
+                length - 3
+            );
+            ensure!(
+                result.is_err() && length == 3,
+                "Partial insert acknowledged"
+            );
+            insert_native(field, "ñ", || Ok(())).context("Exact-fit insert")?;
+            let mut out = [0u16; 5];
+            send(field, WM_GETTEXT, out.len(), out.as_mut_ptr() as isize)?;
+            assert_eq!(String::from_utf16(&out[..4])?, "añbc");
+
+            send(field, EM_SETLIMITTEXT, 20, 0)?;
+            let unconfirmed = insert_native(field, "xyz", || {
+                send(field, EM_SETLIMITTEXT, 5, 0)?;
+                Ok(())
+            });
+            ensure!(
+                unconfirmed.is_err(),
+                "Do not acknowledge a limit changed during delivery"
+            );
+            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 5);
+            send(field, EM_SETLIMITTEXT, 7, 0)?;
+            insert_native(field, "🙂", || Ok(()))?;
+            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 7);
+
+            let long: Vec<_> = std::iter::repeat_n(0x61u16, 70_000).chain([0]).collect();
+            send(field, EM_SETLIMITTEXT, 70_002, 0)?;
+            send(field, WM_SETTEXT, 0, long.as_ptr() as isize)?;
+            send(field, EM_SETSEL, 70_000, 70_000)?;
+            assert_eq!(native_caret(field)?, 70_000);
+            Ok(())
+        }();
+        unsafe {
+            DestroyWindow(field);
+        }
+        probe
     }
 }
