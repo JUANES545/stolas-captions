@@ -30,6 +30,7 @@ use windows_sys::Win32::{
 
 const FRAME: u64 = 625; // 100 ns units per 16 kHz sample
 const SECOND: u64 = 10_000_000;
+const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+-";
 
 fn clock() -> u64 {
     let (mut ticks, mut freq) = (0, 0);
@@ -55,11 +56,11 @@ impl Binding {
             if mods == 0 {
                 bare
             } else {
-                (alnum || function)
+                (alnum || function || key == VK_OEM_MINUS as u32)
                     && mods & (MOD_CONTROL | MOD_ALT) != 0
                     && mods & !(MOD_CONTROL | MOD_ALT | MOD_SHIFT) == 0
             },
-            "Use Ctrl or Alt with a letter, digit or F1–F11; Shift is optional. F8 or F13–F24 can be used alone."
+            "Use Ctrl or Alt with a letter, digit, hyphen or F1–F11; Shift is optional. F8 or F13–F24 can be used alone."
         );
         ensure!(
             !(key == VK_F4 as u32 && (mods & MOD_ALT != 0 || mods == MOD_CONTROL)),
@@ -79,6 +80,7 @@ impl Binding {
             .collect::<Vec<_>>();
         let name = parts.pop().context(err)?;
         let key = match name.as_bytes() {
+            b"-" => VK_OEM_MINUS as u32,
             [ch] if ch.is_ascii_alphanumeric() => ch.to_ascii_uppercase() as u32,
             _ => {
                 VK_F1 as u32
@@ -116,7 +118,9 @@ impl Binding {
                 name.push_str(label);
             }
         }
-        if key >= VK_F1 as u32 {
+        if key == VK_OEM_MINUS as u32 {
+            name.push('-');
+        } else if key >= VK_F1 as u32 {
             name.push_str(&format!("F{}", key - VK_F1 as u32 + 1));
         } else {
             name.push(char::from(key as u8));
@@ -294,7 +298,7 @@ impl Controller {
             .join("hold-shortcut.txt");
         let binding = match fs::read_to_string(&file) {
             Ok(s) => s.trim().to_owned(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_SHORTCUT.to_owned(),
             Err(e) => return Err(e.into()),
         };
         Binding::parse(&binding)?;

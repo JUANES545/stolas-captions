@@ -66,6 +66,8 @@ fn shortcut_rejects_typing_and_reserved_keys() {
         "Win+F1",
         "Shift+F8",
         "Ctrl+Ctrl+F8",
+        "-",
+        "Ctrl+Shift+_",
     ] {
         assert!(Binding::parse(bad).is_err(), "{bad}");
     }
@@ -74,6 +76,11 @@ fn shortcut_rejects_typing_and_reserved_keys() {
         (0x41, MOD_CONTROL, "Ctrl+A"),
         (0x37, MOD_ALT | MOD_SHIFT, "Alt+Shift+7"),
         (VK_F8 as u32, 0, "F8"),
+        (
+            VK_OEM_MINUS as u32,
+            MOD_CONTROL | MOD_SHIFT,
+            DEFAULT_SHORTCUT,
+        ),
     ] {
         assert_eq!(Binding::shortcut_name(key, mods).unwrap(), name);
         let saved = Binding::parse(name).unwrap().unwrap();
@@ -85,6 +92,7 @@ fn shortcut_rejects_typing_and_reserved_keys() {
     for key in ["F4", "F12", "F25", "Shift+F13"] {
         assert!(Binding::parse(key).is_err());
     }
+    assert!(Binding::shortcut_name(VK_SUBTRACT as u32, MOD_CONTROL | MOD_SHIFT).is_err());
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -185,9 +193,9 @@ struct Keys;
 impl Keys {
     fn send(down: bool) -> Result<()> {
         let keys = if down {
-            [VK_CONTROL, VK_SHIFT, VK_F8]
+            [VK_CONTROL, VK_SHIFT, VK_OEM_MINUS]
         } else {
-            [VK_F8, VK_SHIFT, VK_CONTROL]
+            [VK_OEM_MINUS, VK_SHIFT, VK_CONTROL]
         };
         let input = keys.map(|vk| INPUT {
             r#type: INPUT_KEYBOARD,
@@ -322,13 +330,13 @@ fn synthetic_fields() -> Result<()> {
     let controller = Controller {
         source: s.clone(),
         file: dir.join("unused"),
-        binding: Mutex::new("Ctrl+Shift+F8".into()),
+        binding: Mutex::new(DEFAULT_SHORTCUT.into()),
         worker: Mutex::new(None),
     };
     FIXTURE_PID.store(pid, Ordering::Release);
     controller.arm(true)?;
     assert!(
-        Binding::parse("Ctrl+Shift+F8")?
+        Binding::parse(DEFAULT_SHORTCUT)?
             .unwrap()
             .register()
             .is_err(),
@@ -339,7 +347,7 @@ fn synthetic_fields() -> Result<()> {
         "Fixture lost focus."
     );
     ensure!(
-        [VK_CONTROL, VK_SHIFT, VK_F8]
+        [VK_CONTROL, VK_SHIFT, VK_OEM_MINUS]
             .iter()
             .all(|&k| unsafe { GetAsyncKeyState(k as i32) >= 0 }),
         "Physical shortcut already held."
