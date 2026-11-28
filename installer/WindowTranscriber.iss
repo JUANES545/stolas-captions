@@ -66,24 +66,29 @@ begin
 end;
 
 function FileAttributes(Name: String): Cardinal;
-  external 'GetFileAttributesW@kernel32.dll stdcall';
+  external 'GetFileAttributesW@kernel32.dll stdcall setuponly';
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Target, Personal, Parent, Next: String;
+    Attributes, ErrorCode: Cardinal;
 begin
   Result := '';
   if not Isolated then Exit;
   Target := InstallDir('');
+  Attributes := FileAttributes(Target);
+  ErrorCode := DLLGetLastError;
   if (CompareText(ExpandFileName(WizardDirValue), Target) <> 0) or
-     DirExists(Target) or FileExists(Target) or
+     (Attributes <> $FFFFFFFF) or (ErrorCode <> 2) or
      RegKeyExists(HKCU, UninstallRoot + TestId + '_is1') then begin
     Result := 'Verification requires a new, dedicated temporary destination.';
     Exit;
   end;
   Parent := ExtractFileDir(Target);
-  while DirExists(Parent) do begin
-    if (FileAttributes(Parent) and $400) <> 0 then begin
-      Result := 'Verification cannot install through a directory reparse point.';
+  while Parent <> '' do begin
+    Attributes := FileAttributes(Parent);
+    if (Attributes = $FFFFFFFF) or ((Attributes and $10) = 0) or
+       ((Attributes and $400) <> 0) then begin
+      Result := 'Verification requires existing, accessible parents without reparse points.';
       Exit;
     end;
     Next := ExtractFileDir(Parent);
