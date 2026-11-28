@@ -40,6 +40,8 @@ pub struct App {
     refresh_button: nwg::Button,
     #[nwg_control(text: "Captures this app and its child processes. In Chrome, this can include other tabs and windows.", position: (16, 164), size: (666, 38))]
     scope: nwg::Label,
+    #[nwg_control(text: "", position: (16, 186), size: (665, 17))]
+    backend: nwg::Label,
     #[nwg_control(text: "Start", position: (16, 204), size: (80, 28), enabled: false)]
     #[nwg_events(OnButtonClick: [App::start])]
     start_button: nwg::Button,
@@ -149,6 +151,7 @@ impl App {
                 .as_ref()
                 .and_then(|s| s.updates.try_recv().ok());
             match event {
+                Some(Update::Backend(name)) => self.backend.set_text(&name),
                 Some(Update::Ready) => {
                     self.text.clear();
                     self.draft.clear();
@@ -165,10 +168,17 @@ impl App {
                 Some(Update::Draft(line)) => {
                     self.draft.set_text(&line);
                 }
-                Some(Update::Text(line)) => {
+                Some(Update::Text(line, paragraph)) => {
                     self.draft.clear();
                     let selection = self.text.selection();
-                    self.text.appendln(&line);
+                    let sep = if self.text.text().is_empty() {
+                        ""
+                    } else if paragraph {
+                        "\n\n"
+                    } else {
+                        " "
+                    };
+                    self.text.append(&format!("{sep}{line}"));
                     self.text.set_selection(selection);
                     if self.stop_button.enabled() {
                         self.status

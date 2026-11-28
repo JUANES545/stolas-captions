@@ -4,12 +4,14 @@ use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     path::Path,
     ptr::NonNull,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
-// By-value C layouts from whisper.cpp v1.9.2/include/whisper.h. Keep the
+// By-value C layouts from whisper.cpp b5907/include/whisper.h. Keep the
 // package checksum and version guard in sync before changing this ABI.
 type Ptr = *mut c_void;
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct ContextParams {
     gpu: bool,
     flash: bool,
@@ -80,6 +82,7 @@ struct Params {
 }
 
 pub struct Engine {
+    pub backend: String,
     ctx: NonNull<c_void>,
     params: unsafe extern "C" fn(c_int) -> Params,
     full: unsafe extern "C" fn(Ptr, Params, *const f32, c_int) -> c_int,
@@ -88,8 +91,21 @@ pub struct Engine {
     free: unsafe extern "C" fn(Ptr),
     _whisper: Library,
     _ggml: Library,
+    _cuda: Option<Library>,
 }
 
+static USING_CUDA: AtomicBool = AtomicBool::new(false);
+unsafe extern "C" fn engine_log(_: c_int, text: *const c_char, _: Ptr) {
+    if text.is_null() {
+        return;
+    }
+    let message = unsafe { CStr::from_ptr(text) }.to_bytes();
+    if message.starts_with(b"whisper_backend_init_gpu: using CUDA") {
+        USING_CUDA.store(true, Ordering::Relaxed);
+    } else if message.starts_with(b"whisper_backend_init_gpu: failed to initialize") {
+        USING_CUDA.store(false, Ordering::Relaxed);
+    }
+}
 impl Engine {
     pub fn load(root: &Path) -> Result<Self> {
         let dir = root.join("engine");
@@ -102,12 +118,28 @@ impl Engine {
         unsafe {
             // Only search the engine directory and System32 for dependent DLLs.
             let ggml = Library::load_with_flags(dir.join("ggml.dll"), 0x900)?;
+            let base = Library::load_with_flags(dir.join("ggml-base.dll"), 0x900)?;
+            let description_of = base.get::<unsafe extern "C" fn(Ptr) -> *const c_char>(
+                b"ggml_backend_dev_description",
+            )?;
+            let gpu_by_name = ggml
+                .get::<unsafe extern "C" fn(*const c_char) -> Ptr>(b"ggml_backend_dev_by_name")?;
             let lib = Library::load_with_flags(dir.join("whisper.dll"), 0x900)?;
             let version = lib.get::<unsafe extern "C" fn() -> *const c_char>(b"whisper_version")?();
             ensure!(
-                !version.is_null() && CStr::from_ptr(version).to_bytes() == b"1.9.2",
-                "Expected whisper.cpp 1.9.2. Restore the packaged engine folder."
+                !version.is_null() && CStr::from_ptr(version).to_bytes() == b"1.9.6",
+                "Expected whisper.cpp b5907. Restore the packaged engine folder."
             );
+            let cpu = std::env::args().any(|a| a == "--cpu");
+            let cuda = if cpu {
+                None
+            } else {
+                Library::load_with_flags(dir.join("ggml-cuda.dll"), 0x900).ok()
+            };
+            USING_CUDA.store(false, Ordering::Relaxed);
+            lib.get::<unsafe extern "C" fn(unsafe extern "C" fn(c_int, *const c_char, Ptr), Ptr)>(
+                b"whisper_log_set",
+            )?(engine_log, std::ptr::null_mut());
             ggml.get::<unsafe extern "C" fn(*const c_char)>(b"ggml_backend_load_all_from_path")?(
                 backend_dir.as_ptr(),
             );
@@ -119,13 +151,36 @@ impl Engine {
             let mut options = lib.get::<unsafe extern "C" fn() -> ContextParams>(
                 b"whisper_context_default_params",
             )?();
-            options.gpu = false;
+            options.gpu = cuda.is_some();
             let open = lib.get::<unsafe extern "C" fn(*const c_char, ContextParams) -> Ptr>(
                 b"whisper_init_from_file_with_params",
             )?;
-            let ctx = NonNull::new(open(model.as_ptr(), options))
-                .context("Could not load the multilingual model and CPU backend")?;
+            let ctx = NonNull::new(open(model.as_ptr(), options)).or_else(|| {
+                if !options.gpu { return None; }
+                options.gpu = false;
+                USING_CUDA.store(false, Ordering::Relaxed);
+                NonNull::new(open(model.as_ptr(), options))
+            }).context("Could not initialize the model on a compatible backend. Restore the engine folder.")?;
+            let backend = if USING_CUDA.load(Ordering::Relaxed) {
+                let device = gpu_by_name(c"CUDA0".as_ptr());
+                let name = if device.is_null() {
+                    std::ptr::null()
+                } else {
+                    description_of(device)
+                };
+                let description = if name.is_null() {
+                    c"CUDA0".as_ptr()
+                } else {
+                    name
+                };
+                format!("CUDA: {}", CStr::from_ptr(description).to_string_lossy())
+            } else if cpu {
+                "CPU (requested)".into()
+            } else {
+                "CPU (CUDA unavailable)".into()
+            };
             Ok(Self {
+                backend,
                 ctx,
                 params,
                 full,
@@ -134,11 +189,12 @@ impl Engine {
                 free,
                 _whisper: lib,
                 _ggml: ggml,
+                _cuda: cuda,
             })
         }
     }
 
-    pub fn decode(&mut self, pcm: &[u8]) -> Result<String> {
+    pub fn decode(&mut self, pcm: &[u8], context: &str) -> Result<String> {
         let mut samples: Vec<_> = pcm
             .chunks_exact(2)
             .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
@@ -147,6 +203,10 @@ impl Engine {
         unsafe {
             let mut p = (self.params)(0); // greedy
             p.language = c"es".as_ptr();
+            let prompt = CString::new(context)?;
+            if !context.is_empty() {
+                p.initial = prompt.as_ptr() as Ptr;
+            }
             p.no_context = true;
             p.no_times = true;
             p.progress = false;

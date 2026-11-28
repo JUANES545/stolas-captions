@@ -16,12 +16,13 @@ use std::{
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 
 const RATE: u32 = 16000;
-const BLOCK: usize = RATE as usize * 2 * 5;
-const PREVIEW_STEP: usize = RATE as usize * 2 * 6 / 5;
+const SECOND: usize = RATE as usize * 2;
+const BLOCK: usize = SECOND * 20;
 
 struct Job {
     audio: Vec<u8>,
     final_text: bool,
+    paragraph: bool,
 }
 
 fn has_signal(pcm: &[u8]) -> bool {
@@ -32,9 +33,10 @@ fn has_signal(pcm: &[u8]) -> bool {
 
 pub enum Update {
     Ready,
+    Backend(String),
     Activity(&'static str),
     Draft(String),
-    Text(String),
+    Text(String, bool),
     Done(Result<()>),
 }
 
@@ -49,13 +51,32 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
         "Keep the engine folder and ggml-base.bin beside WindowTranscriber.exe."
     );
     let mut engine = Engine::load(&root)?;
+    let default_ms = if engine.backend.starts_with("CUDA:") {
+        "600"
+    } else {
+        "1200"
+    };
+    emit(Update::Backend(engine.backend.clone()));
+    let ms = std::env::args()
+        .find_map(|s| s.strip_prefix("--draft-ms=").map(str::to_owned))
+        .unwrap_or_else(|| default_ms.into())
+        .parse::<usize>()?;
+    ensure!(
+        [600, 900, 1200].contains(&ms),
+        "Draft interval must be 600, 900 or 1200 ms."
+    );
+    let step = SECOND * ms / 1000;
     let (tx, rx) = mpsc::sync_channel::<Job>(4);
     let draft_busy = AtomicBool::new(false);
     thread::scope(|s| {
-        let capture_worker = s.spawn(|| capture(&target, &stop, tx, &draft_busy, &emit));
+        let capture_worker = s.spawn(|| capture(&target, &stop, tx, &draft_busy, step, &emit));
         let decoded = (|| -> Result<()> {
+            let mut context = String::new();
             for job in &rx {
-                let text = engine.decode(&job.audio)?;
+                if job.paragraph {
+                    context.clear();
+                }
+                let text = engine.decode(&job.audio, &context)?;
                 if job.final_text {
                     if text.is_empty() {
                         emit(Update::Draft(String::new()));
@@ -63,7 +84,9 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
                             "Audio received, but no speech recognized.",
                         ));
                     } else {
-                        emit(Update::Text(text));
+                        let words: Vec<_> = text.split_whitespace().collect();
+                        context = words[words.len().saturating_sub(32)..].join(" ");
+                        emit(Update::Text(text, job.paragraph));
                     }
                 } else {
                     emit(Update::Draft(text));
@@ -88,6 +111,7 @@ fn capture(
     stop: &AtomicBool,
     tx: mpsc::SyncSender<Job>,
     draft_busy: &AtomicBool,
+    step: usize,
     emit: impl Fn(Update),
 ) -> Result<()> {
     wasapi::initialize_mta()
@@ -128,7 +152,9 @@ fn capture(
     emit(Update::Ready);
     let mut last_signal = None;
     let mut pending = Vec::with_capacity(BLOCK);
-    let mut next_preview = PREVIEW_STEP;
+    let mut next_preview = step;
+    let mut paragraph = false;
+    let mut last_voice = None::<Instant>;
     let mut packet = Vec::new();
     let stopped_by_user = loop {
         if stop.load(Ordering::Acquire) {
@@ -145,6 +171,11 @@ fn capture(
                     let bytes = &packet[..frames as usize * 2];
                     let signal = has_signal(bytes);
                     if signal {
+                        if pending.is_empty() {
+                            paragraph =
+                                last_voice.is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
+                        }
+                        last_voice = Some(Instant::now());
                         if last_signal.is_none() {
                             emit(Update::Activity("Receiving app audio..."));
                         }
@@ -154,8 +185,16 @@ fn capture(
                         pending.extend_from_slice(bytes);
                     }
                     if pending.len() >= BLOCK {
-                        flush(&mut pending, &tx)?;
-                        next_preview = PREVIEW_STEP;
+                        // Prefer a quiet frame near the limit; carry subsequent audio into the next decode.
+                        let split = (16 * SECOND..pending.len() - 320)
+                            .step_by(320)
+                            .rfind(|&i| !has_signal(&pending[i.saturating_sub(3200)..i + 320]))
+                            .unwrap_or(BLOCK);
+                        let rest = pending.split_off(split);
+                        flush(&mut pending, &tx, paragraph)?;
+                        pending = rest;
+                        paragraph = false;
+                        next_preview = pending.len() + step;
                     } else if pending.len() >= next_preview
                         && !draft_busy.swap(true, Ordering::AcqRel)
                     {
@@ -163,12 +202,13 @@ fn capture(
                             .try_send(Job {
                                 audio: pending.clone(),
                                 final_text: false,
+                                paragraph,
                             })
                             .is_err()
                         {
                             draft_busy.store(false, Ordering::Release);
                         }
-                        next_preview = pending.len() + PREVIEW_STEP;
+                        next_preview = pending.len() + step;
                     }
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -179,10 +219,10 @@ fn capture(
             Err(e) => return Err(e.into()),
         }
         if !pending.is_empty()
-            && last_signal.is_some_and(|t| t.elapsed() >= Duration::from_millis(550))
+            && last_signal.is_some_and(|t| t.elapsed() >= Duration::from_millis(1100))
         {
-            flush(&mut pending, &tx)?;
-            next_preview = PREVIEW_STEP;
+            flush(&mut pending, &tx, paragraph)?;
+            next_preview = step;
         }
         if last_signal.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
             last_signal = None;
@@ -196,6 +236,7 @@ fn capture(
         tx.send(Job {
             audio: pending,
             final_text: true,
+            paragraph,
         })
         .context("The transcription worker closed")?;
     }
@@ -206,11 +247,12 @@ fn capture(
     Ok(())
 }
 
-fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Job>) -> Result<()> {
+fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Job>, paragraph: bool) -> Result<()> {
     if has_signal(pending) {
         tx.try_send(Job {
             audio: mem::take(pending),
             final_text: true,
+            paragraph,
         })
         .map_err(|e| match e {
             mpsc::TrySendError::Full(_) => {
