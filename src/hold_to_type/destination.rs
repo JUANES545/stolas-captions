@@ -80,6 +80,10 @@ fn native_edit(hwnd: HWND) -> Result<()> {
             && send(hwnd, EM_GETPASSWORDCHAR, 0, 0)? == 0,
         "Protected or read-only field."
     );
+    ensure!(
+        style & (ES_UPPERCASE | ES_LOWERCASE | ES_NUMBER) == 0,
+        "This field filters or changes typed text. Delivery cancelled."
+    );
     native_caret(hwnd)?;
     Ok(())
 }
@@ -103,20 +107,25 @@ fn native_caret(hwnd: HWND) -> Result<usize> {
 fn insert_native(field: HWND, text: &str, revalidate: impl Fn() -> Result<()>) -> Result<()> {
     let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
     let units = wide.len() - 1;
+    let before = native_caret(field)?;
+    let length = send(field, WM_GETTEXTLENGTH, 0, 0)?;
+    revalidate()?;
     let limit = send(field, EM_GETLIMITTEXT, 0, 0)?;
     // Some older RichEdit versions do not expose the limit. Still check their receipt.
     if limit > 0 {
-        let length = send(field, WM_GETTEXTLENGTH, 0, 0)?;
         ensure!(
             units <= limit.saturating_sub(length),
             "The text does not fit in this field. Nothing was inserted."
         );
     }
-    let before = native_caret(field)?;
-    revalidate()?;
+    ensure!(
+        send(field, WM_GETTEXTLENGTH, 0, 0)? == length && native_caret(field)? == before,
+        "The field or caret changed before delivery. Nothing was inserted."
+    );
     send(field, EM_REPLACESEL, 1, wide.as_ptr() as isize)?;
     ensure!(
-        native_caret(field)? == before + units,
+        native_caret(field)? == before + units
+            && send(field, WM_GETTEXTLENGTH, 0, 0)? == length + units,
         "The field did not confirm the entire insertion. Check its contents; delivery stopped without retrying."
     );
     Ok(())
@@ -294,7 +303,7 @@ mod tests {
                 0,
                 class.as_ptr(),
                 initial.as_ptr(),
-                WS_CHILD | ES_MULTILINE as u32 | ES_AUTOHSCROLL as u32,
+                WS_CHILD | (ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL) as u32,
                 0,
                 0,
                 100,
@@ -307,6 +316,22 @@ mod tests {
         };
         ensure!(!field.is_null(), "Could not create test-owned edit.");
         let probe = || -> Result<()> {
+            send(field, EM_SETSEL, 1, 1)?;
+            send(field, EM_SETLIMITTEXT, 20, 0)?;
+            let moved = insert_native(field, "xyz", || {
+                send(field, EM_SETSEL, 2, 2)?;
+                send(field, EM_SETLIMITTEXT, 5, 0)?;
+                Ok(())
+            });
+            ensure!(moved.is_err(), "Caret movement masked a truncated insert");
+            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 3);
+            send(field, EM_SETLIMITTEXT, 20, 0)?;
+            let moved_only = insert_native(field, "xyz", || {
+                send(field, EM_SETSEL, 0, 0)?;
+                Ok(())
+            });
+            ensure!(moved_only.is_err(), "Do not insert at a moved caret");
+            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 3);
             send(field, EM_SETSEL, 1, 1)?;
             send(field, EM_SETLIMITTEXT, 4, 0)?;
             let result = insert_native(field, "xyz", || Ok(()));
@@ -334,16 +359,46 @@ mod tests {
                 unconfirmed.is_err(),
                 "Do not acknowledge a limit changed during delivery"
             );
-            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 5);
+            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 4);
             send(field, EM_SETLIMITTEXT, 7, 0)?;
             insert_native(field, "🙂", || Ok(()))?;
-            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 7);
+            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 6);
 
-            let long: Vec<_> = std::iter::repeat_n(0x61u16, 70_000).chain([0]).collect();
+            let long: Vec<_> = ("a".repeat(98) + "\r\n")
+                .repeat(700)
+                .encode_utf16()
+                .chain([0])
+                .collect();
             send(field, EM_SETLIMITTEXT, 70_002, 0)?;
             send(field, WM_SETTEXT, 0, long.as_ptr() as isize)?;
             send(field, EM_SETSEL, 70_000, 70_000)?;
             assert_eq!(native_caret(field)?, 70_000);
+            let insertion = insert_native(field, "ok", || Ok(()));
+            eprintln!(
+                "70k receipt: caret={}, length={}",
+                native_caret(field)?,
+                send(field, WM_GETTEXTLENGTH, 0, 0)?
+            );
+            insertion.context("Insertion at 70,000")?;
+            assert_eq!(native_caret(field)?, 70_002);
+            assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 70_002);
+            let mut observed = vec![0u16; 70_003];
+            send(
+                field,
+                WM_GETTEXT,
+                observed.len(),
+                observed.as_mut_ptr() as isize,
+            )?;
+            assert_eq!(observed[..70_000], long[..70_000]);
+            assert_eq!(&observed[70_000..], &[b'o' as u16, b'k' as u16, 0]);
+            let style = unsafe { GetWindowLongW(field, GWL_STYLE) };
+            unsafe {
+                SetWindowLongW(field, GWL_STYLE, style | ES_UPPERCASE);
+            }
+            assert!(
+                native_edit(field).is_err(),
+                "Known case conversion is not a verbatim destination"
+            );
             Ok(())
         }();
         unsafe {
