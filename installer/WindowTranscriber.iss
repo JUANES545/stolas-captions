@@ -1,5 +1,6 @@
 [Setup]
 AppId={code:SetupId}
+UsePreviousLanguage=no
 AppName=Window Transcriber
 AppVersion=0.1.4
 DefaultDirName={code:InstallDir}
