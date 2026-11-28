@@ -59,8 +59,10 @@ still uses the full passage, not the displayed draft.
 
 Native field delivery draws on [Handy v0.10.2's distinction between sending and receiving](https://github.com/cjpais/Handy/blob/a822741f9c697b6f6a00c557e4817bf59ae70867/src-tauri/src/paste_tx/mod.rs).
 This app uses no clipboard transaction. For Edit/RichEdit it checks the available
-capacity and verifies the caret advanced by the expected number of UTF-16 units.
-That is not a readback of the text. If the target changes its limit during
+capacity and verifies both the caret and the field length increased by the
+expected number of UTF-16 units. It rejects native fields that declare case
+conversion or numeric filtering. This is not a readback of the text: a custom
+field could silently substitute characters of the same length. If the target changes its limit during
 insertion, it may accept only part; the app reports that and does not retry,
 erase or overwrite it. Chromium delivery is unchanged.
 
