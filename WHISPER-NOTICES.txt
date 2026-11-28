@@ -1,5 +1,8 @@
 whisper.cpp: Copyright (c) 2023-2026 The ggml authors
 Whisper model: Copyright (c) 2022 OpenAI
+Whisper-Streaming (local agreement design reference): Copyright (c) 2023 ÚFAL
+https://github.com/ufal/whisper_streaming/tree/6da90b44b7e50d79695e68166d2a2c7609c75abb
+No upstream Python code, service or model is bundled.
 
 MIT License
 

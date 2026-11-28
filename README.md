@@ -42,6 +42,15 @@ The model stays loaded throughout capture. To shorten draft updates, the app loo
 
 ## Limits and manual acceptance
 
+The draft agreement rule is a Rust adaptation of the approach in
+[Whisper-Streaming](https://github.com/ufal/whisper_streaming/blob/6da90b44b7e50d79695e68166d2a2c7609c75abb/whisper_online.py).
+Only two **later** estimates made with increasing audio can validate a cut.
+For example, “sí, sí.” at an acoustic pause may become “sí, sí, por ejemplo”;
+both later estimates must agree on the revised prefix, including its punctuation.
+The cursor then moves to that measured pause, never to an estimated word time.
+No repeated-word list or overlapping n-gram is deleted, and the final pass
+still uses the full passage, not the displayed draft.
+
 - When transcription falls behind, the app pauses optional drafts and buffers final passages and held clips in order. A **Catching up** message appears when queued audio has waited two seconds. **Stop** ends capture and drains the remaining audio; focus and cancellation checks still apply to external typing. If the waiting queue reaches 8 MiB of allocated PCM or 128 required jobs, capture stops and finishes the audio already collected. Nothing is written to disk.
 
 - With automatic language detection and synthetic Spanish speech in isolated Chrome, the first correct draft appeared at 1.72 s on RTX 5070 Ti and 2.69 s on Ryzen 7 5700X. The same session then transcribed an English passage and switched back to Spanish at Stop. These are individual warm-session observations, not cold-start or YouTube benchmarks.
