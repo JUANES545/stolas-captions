@@ -22,6 +22,48 @@ pub struct Target {
     title: String,
 }
 
+pub enum AudioSource {
+    Window(Target),
+    EntirePc,
+}
+
+impl AudioSource {
+    pub fn loopback_tree(&self) -> (u32, bool) {
+        match self {
+            Self::Window(target) => (target.pid, true),
+            // WASAPI exclusion is independent of the playback endpoint. This
+            // app does not render audio; exclude its own process tree.
+            Self::EntirePc => (std::process::id(), false),
+        }
+    }
+
+    pub fn open_window(&self) -> Result<Option<OwnedHandle>> {
+        match self {
+            Self::Window(target) => target.open().map(Some),
+            Self::EntirePc => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn window_never_falls_back_to_the_system_mix() {
+        let target = AudioSource::Window(Target {
+            pid: 0,
+            ..Default::default()
+        });
+        assert_eq!(target.loopback_tree(), (0, true));
+        assert!(target.open_window().is_err());
+        assert_eq!(
+            AudioSource::EntirePc.loopback_tree(),
+            (std::process::id(), false)
+        );
+        assert!(AudioSource::EntirePc.open_window().unwrap().is_none());
+    }
+}
+
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} (PID {})", self.title, self.pid)

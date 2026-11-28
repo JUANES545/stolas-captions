@@ -2,7 +2,7 @@
 AppId={code:SetupId}
 UsePreviousLanguage=no
 AppName=Window Transcriber
-AppVersion=0.1.4
+AppVersion=0.2.0
 DefaultDirName={code:InstallDir}
 DefaultGroupName=Window Transcriber
 PrivilegesRequired=lowest
@@ -10,7 +10,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=WindowTranscriber-Agreement-Setup
+OutputBaseFilename=WindowTranscriber-System-Audio-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no
@@ -56,7 +56,7 @@ end;
 function InstallDir(Param: String): String;
 begin
   if Isolated then
-    Result := ExpandConstant('{localappdata}\Temp\WindowTranscriber-verify-014')
+    Result := ExpandConstant('{localappdata}\Temp\WindowTranscriber-verify-020')
   else Result := ExpandConstant('{localappdata}\Programs\Window Transcriber');
 end;
 

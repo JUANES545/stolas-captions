@@ -19,7 +19,7 @@ use std::{
     },
     thread,
 };
-use targets::Target;
+use targets::{AudioSource, Target};
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 struct Session {
@@ -33,8 +33,11 @@ pub struct App {
     #[nwg_control(size: (700, 657), center: true, title: "Window Transcriber", flags: "WINDOW|VISIBLE|MINIMIZE_BOX")]
     #[nwg_events(OnWindowClose: [App::close(SELF, EVT_DATA)])]
     window: nwg::Window,
-    #[nwg_control(text: "Window to transcribe", position: (16, 14), size: (650, 22))]
+    #[nwg_control(text: "Window to transcribe", position: (16, 14), size: (365, 22))]
     title: nwg::Label,
+    #[nwg_control(text: "Entire PC audio", position: (407, 10), size: (200, 26))]
+    #[nwg_events(OnButtonClick: [App::mode_changed])]
+    entire_pc: nwg::CheckBox,
     #[nwg_control(position: (16, 40), size: (560, 118))]
     #[nwg_events(OnListBoxSelect: [App::selection])]
     targets: nwg::ListBox<Target>,
@@ -67,7 +70,7 @@ pub struct App {
     #[nwg_control(text: "Copy all confirmed", position: (153, 496), size: (160, 30))]
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
-    #[nwg_control(text: "Shortcut: press keys here, then save. Arming starts listening to the selected app.", position: (16, 535), size: (665, 22))]
+    #[nwg_control(text: "Shortcut: press keys here, then save. Arming starts listening to the selected source.", position: (16, 535), size: (665, 22))]
     hold_label: nwg::Label,
     #[nwg_control(position: (16, 561), size: (160, 26), readonly: true, placeholder_text: Some("Press shortcut"))]
     shortcut: nwg::TextInput,
@@ -217,7 +220,7 @@ impl App {
             }
             return;
         }
-        if self.targets.selection().is_none() {
+        if self.selected_source().is_none() {
             return;
         }
         {
@@ -272,11 +275,39 @@ impl App {
         self.selection();
     }
 
+    fn is_entire_pc(&self) -> bool {
+        self.entire_pc.check_state() == nwg::CheckBoxState::Checked
+    }
+
+    fn selected_source(&self) -> Option<AudioSource> {
+        if self.is_entire_pc() {
+            return Some(AudioSource::EntirePc);
+        }
+        self.targets
+            .selection()
+            .and_then(|i| self.targets.collection().get(i).cloned())
+            .map(AudioSource::Window)
+    }
+
+    fn mode_changed(&self) {
+        let all = self.is_entire_pc();
+        self.targets.set_enabled(!all);
+        self.refresh_button.set_enabled(!all);
+        self.scope.set_text(if all { "Entire PC audio: all apps' playback, including notifications. Microphone off." } else { "Captures this app and its child processes. In Chrome, this can include other tabs and windows." });
+        self.status.set_text(if all {
+            "Ready for entire PC audio. Press Start or Arm & listen."
+        } else {
+            "Select a window, then press Start or Arm & listen."
+        });
+        self.selection();
+    }
+
     fn selection(&self) {
+        let available = self.is_entire_pc() || self.targets.selection().is_some();
         self.start_button
-            .set_enabled(self.targets.selection().is_some() && self.active.borrow().is_none());
+            .set_enabled(available && self.active.borrow().is_none());
         self.arm_button
-            .set_enabled(self.targets.selection().is_some() && self.controller.borrow().is_some());
+            .set_enabled(available && self.controller.borrow().is_some());
     }
 
     fn start(&self) {
@@ -287,11 +318,7 @@ impl App {
         if self.active.borrow().is_some() {
             return;
         }
-        let Some(target) = self
-            .targets
-            .selection()
-            .and_then(|i| self.targets.collection().get(i).cloned())
-        else {
+        let Some(target) = self.selected_source() else {
             return;
         };
         let (send, updates) = mpsc::channel();
@@ -305,8 +332,13 @@ impl App {
         self.start_button.set_enabled(false);
         self.stop_button.set_enabled(true);
         self.targets.set_enabled(false);
+        self.entire_pc.set_enabled(false);
         self.refresh_button.set_enabled(false);
-        self.status.set_text("Opening app audio...");
+        self.status.set_text(if self.is_entire_pc() {
+            "Opening entire PC audio..."
+        } else {
+            "Opening app audio..."
+        });
         let source = self
             .controller
             .borrow()
@@ -354,8 +386,11 @@ impl App {
                     self.text.clear();
                     self.draft.clear();
                     if self.stop_button.enabled() {
-                        self.status
-                            .set_text("Waiting for audio from the selected app...");
+                        self.status.set_text(if self.is_entire_pc() {
+                            "Waiting for audio from the entire PC..."
+                        } else {
+                            "Waiting for audio from the selected app..."
+                        });
                     }
                 }
                 Some(Update::Backlog(message)) => {
@@ -398,8 +433,9 @@ impl App {
                     self.disarm();
                     self.draft.clear();
                     self.active.take();
-                    self.targets.set_enabled(true);
-                    self.refresh_button.set_enabled(true);
+                    self.entire_pc.set_enabled(true);
+                    self.targets.set_enabled(!self.is_entire_pc());
+                    self.refresh_button.set_enabled(!self.is_entire_pc());
                     self.stop_button.set_enabled(false);
                     self.selection();
                     match result {

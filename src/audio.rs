@@ -2,7 +2,7 @@ use crate::{
     engine::Engine,
     hold_to_type::{Clip, Source},
     preview::Preview,
-    targets::{Target, exited},
+    targets::{AudioSource, exited},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -133,7 +133,7 @@ pub enum Update {
 }
 
 pub fn run(
-    target: Target,
+    target: AudioSource,
     stop: Arc<AtomicBool>,
     source: Source,
     emit: impl Fn(Update) + Sync,
@@ -262,7 +262,7 @@ pub fn run(
 }
 
 fn capture(
-    target: &Target,
+    target: &AudioSource,
     stop: &AtomicBool,
     tx: mpsc::SyncSender<Job>,
     draft_busy: &AtomicBool,
@@ -280,9 +280,18 @@ fn capture(
         }
     }
     let _apartment = Apartment;
-    let process = target.open()?;
-    let mut client = AudioClient::new_application_loopback_client(target.pid, true)
-        .context("Cannot open this app's audio (Windows build 20348 or later required)")?;
+    let process = target.open_window()?;
+    let window_exited = || {
+        process
+            .as_ref()
+            .map(exited)
+            .transpose()
+            .map(|v| v.unwrap_or(false))
+    };
+    let (pid, include_tree) = target.loopback_tree();
+    let mut client = AudioClient::new_application_loopback_client(pid, include_tree).context(
+        "Cannot open the selected playback source (Windows build 20348 or later required)",
+    )?;
     let format = WaveFormat::new(16, 16, SampleType::Int, RATE as usize, 1, None);
     client
         .initialize_client(
@@ -301,7 +310,7 @@ fn capture(
         return Ok(());
     }
     ensure!(
-        !exited(&process)?,
+        !window_exited()?,
         "The selected app closed before capture started."
     );
     client.start_stream()?;
@@ -320,7 +329,7 @@ fn capture(
             if stop.load(Ordering::Acquire) {
                 break true;
             }
-            if exited(&process)? {
+            if window_exited()? {
                 break false;
             }
             match event.wait_for_event(100) {
@@ -340,7 +349,7 @@ fn capture(
                             }
                             last_voice = Some(Instant::now());
                             if last_signal.is_none() {
-                                emit(Update::Activity("Receiving app audio..."));
+                                emit(Update::Activity("Receiving playback audio..."));
                             }
                             last_signal = Some(Instant::now());
                         }
@@ -398,7 +407,7 @@ fn capture(
             if last_signal.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
                 last_signal = None;
                 emit(Update::Activity(
-                    "No audio from this app. Check that the video is playing and unmuted.",
+                    "No playback from this source. Check that the audio is playing and unmuted.",
                 ));
             }
         })
