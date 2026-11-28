@@ -1,0 +1,426 @@
+use super::*;
+use std::{
+    process::{Child, Command},
+    time::Instant,
+};
+use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
+use windows_sys::Win32::UI::Controls::{EM_SETPASSWORDCHAR, EM_SETSEL};
+pub(super) static FIXTURE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn hold(start: u64, confirmed: u64) -> Hold {
+    Hold {
+        tag: Arc::new(Ticket {
+            valid: AtomicBool::new(true),
+        }),
+        start,
+        confirmed,
+        closed: false,
+        packets: VecDeque::new(),
+        pcm: Vec::new(),
+        last_voice: 0,
+    }
+}
+
+#[test]
+fn clips_only_confirmed_frames_and_flushes_after_release() {
+    let s = Source::default();
+    s.0.lock()
+        .unwrap()
+        .holds
+        .push_back(hold(10 * FRAME, 13 * FRAME));
+    let pcm: Vec<_> = (100i16..120).flat_map(i16::to_le_bytes).collect();
+    s.packet(4 * FRAME, &pcm);
+    assert!(s.drain(14 * FRAME, false).0.is_empty());
+    {
+        let mut state = s.0.lock().unwrap();
+        let h = state.holds.front_mut().unwrap();
+        h.confirmed = 17 * FRAME;
+        h.closed = true;
+    }
+    let clips = s.drain(SECOND, false).0;
+    assert_eq!(clips.len(), 1);
+    assert_eq!(clips[0].pcm, pcm[12..26]);
+    assert!(s.drain(SECOND, false).0.is_empty());
+}
+
+#[test]
+fn active_hold_streams_and_cancelled_hold_drops() {
+    let s = Source::default();
+    s.0.lock().unwrap().holds.push_back(hold(0, 4 * SECOND));
+    s.packet(0, &vec![1; 128000]);
+    let clips = s.drain(4 * SECOND, false).0;
+    assert_eq!(clips.len(), 1);
+    clips[0].tag.valid.store(false, Ordering::Release);
+    s.packet(4 * SECOND, &[42; 8]);
+    assert!(s.drain(5 * SECOND, true).0.is_empty());
+}
+
+#[test]
+fn shortcut_rejects_typing_and_reserved_keys() {
+    for bad in [
+        "A",
+        "Ctrl+A",
+        "Alt+F4",
+        "Ctrl+F12",
+        "Win+F1",
+        "Shift+F8",
+        "Ctrl+Ctrl+F8",
+    ] {
+        assert!(Binding::parse(bad).is_err(), "{bad}");
+    }
+    assert!(Binding::parse("Ctrl+Shift+F8").unwrap().is_some());
+    for key in ["F8", "F13", "F24"] {
+        assert!(Binding::parse(key).unwrap().is_some());
+    }
+    for key in ["F4", "F12", "F25", "Shift+F13"] {
+        assert!(Binding::parse(key).is_err());
+    }
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+const FIXTURE_TITLE: &str = "WindowTranscriber isolated shortcut fixture";
+
+unsafe extern "system" fn activate_fixture(hwnd: HWND, pid: isize) -> i32 {
+    let mut owner = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut owner);
+        if owner == pid as u32 && IsWindowVisible(hwnd) != 0 {
+            let mut title = [0u16; 256];
+            let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+            if String::from_utf16_lossy(&title[..n as usize]).contains(FIXTURE_TITLE) {
+                SetForegroundWindow(hwnd);
+                return 0;
+            }
+        }
+    }
+    1
+}
+
+#[test]
+#[ignore = "child process for synthetic_fields"]
+fn fixture_editor() {
+    assert_eq!(std::env::var("WT_FIXTURE_CHILD").as_deref(), Ok("1"));
+    unsafe {
+        let win = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide(FIXTURE_TITLE).as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            80,
+            80,
+            480,
+            200,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!win.is_null());
+        let edit = CreateWindowExW(
+            0,
+            wide("EDIT").as_ptr(),
+            wide("").as_ptr(),
+            WS_VISIBLE | WS_CHILD,
+            5,
+            5,
+            410,
+            80,
+            win,
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!edit.is_null());
+        SetForegroundWindow(win);
+        SetFocus(edit);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_APP + 1 {
+                SetFocus(win);
+                SetFocus(edit);
+            } else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+struct Fixture(Child);
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+struct Profile(PathBuf);
+impl Drop for Profile {
+    fn drop(&mut self) {
+        for _ in 0..10 {
+            if fs::remove_dir_all(&self.0).is_ok() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!(
+            "Could not remove synthetic browser profile: {}",
+            self.0.display()
+        );
+    }
+}
+
+struct Keys;
+impl Keys {
+    fn send(down: bool) -> Result<()> {
+        let keys = if down {
+            [VK_CONTROL, VK_SHIFT, VK_F8]
+        } else {
+            [VK_F8, VK_SHIFT, VK_CONTROL]
+        };
+        let input = keys.map(|vk| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+                    ..Default::default()
+                },
+            },
+        });
+        ensure!(
+            unsafe { SendInput(3, input.as_ptr(), std::mem::size_of::<INPUT>() as i32) } == 3,
+            "Synthetic shortcut refused."
+        );
+        Ok(())
+    }
+}
+impl Drop for Keys {
+    fn drop(&mut self) {
+        let _ = Self::send(false);
+    }
+}
+
+#[test]
+#[ignore = "interactive desktop; opens only a dedicated test editor or isolated browser profile"]
+fn synthetic_fields() -> Result<()> {
+    let browser = std::env::var_os("WT_TEST_CHROME");
+    let dir = std::env::temp_dir().join(format!("wt-shortcut-test-{}", std::process::id()));
+    let _profile = if browser.is_some() {
+        fs::create_dir(&dir)?;
+        Some(Profile(dir.clone()))
+    } else {
+        None
+    };
+    let mut child = if let Some(exe) = &browser {
+        let page = dir.join("editor.html");
+        fs::write(
+            &page,
+            format!(
+                "<meta charset=utf-8><title>{FIXTURE_TITLE}</title><textarea aria-label='Fixture editor' autofocus></textarea><input type=password aria-label='Fixture password'><script>const e=document.querySelector('textarea'); e.oninput=()=>{{if(e.value.endsWith(' final'))setTimeout(()=>document.querySelector('input').focus(),800)}}</script>"
+            ),
+        )?;
+        Command::new(exe)
+            .args([
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+                "--disable-background-networking",
+                "--disable-extensions",
+                "--force-renderer-accessibility",
+            ])
+            .arg(format!("--user-data-dir={}", dir.join("profile").display()))
+            .arg(format!(
+                "--app=file:///{}",
+                page.display().to_string().replace('\\', "/")
+            ))
+            .spawn()?
+    } else {
+        Command::new(std::env::current_exe()?)
+            .args([
+                "--ignored",
+                "--exact",
+                "hold_to_type::tests::fixture_editor",
+            ])
+            .env("WT_FIXTURE_CHILD", "1")
+            .spawn()?
+    };
+    let pid = child.id();
+    ensure!(child.try_wait()?.is_none(), "Fixture closed.");
+    let mut fixture = Fixture(child);
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+    }
+    let _com = Com;
+    let uia: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut diag = String::new();
+    let dest = loop {
+        unsafe {
+            let top = GetForegroundWindow();
+            let mut fg_pid = 0;
+            GetWindowThreadProcessId(top, &mut fg_pid);
+            if fg_pid == pid {
+                match Destination::capture(&uia) {
+                    Ok(d) if d.belongs_to(pid) => break d,
+                    Err(e) => diag = format!("{e:#}"),
+                    _ => (),
+                }
+            } else {
+                EnumWindows(Some(activate_fixture), pid as isize);
+            }
+        }
+        ensure!(
+            fixture.0.try_wait()?.is_none(),
+            "Fixture process exited before presenting its editor."
+        );
+        ensure!(
+            Instant::now() < deadline,
+            "Dedicated fixture {pid} not focused/accessible: {diag}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    };
+    // Both the stored HWND and UIA identity belong to this freshly spawned process.
+    let read = || -> Result<String> {
+        unsafe {
+            let el = uia.GetFocusedElement()?;
+            ensure!(
+                el.CurrentProcessId()? as u32 == pid
+                    && dest.belongs_to(pid)
+                    && Destination::capture(&uia)?.belongs_to(pid),
+                "Fixture lost focus."
+            );
+            let value: IUIAutomationValuePattern = el.GetCurrentPatternAs(UIA_ValuePatternId)?;
+            Ok(value.CurrentValue()?.to_string())
+        }
+    };
+    let voice = if let Ok(wav) = std::env::var("WT_TEST_PCM") {
+        fs::read(wav)?
+    } else {
+        vec![1; 128000]
+    };
+    ensure!(
+        voice.len() == 128000,
+        "Expected exactly four seconds of 16 kHz mono s16le."
+    );
+    let mut engine = std::env::var_os("WT_TEST_ENGINE")
+        .map(|p| crate::engine::Engine::load(&PathBuf::from(p)))
+        .transpose()?;
+    let s = Source::default();
+    let controller = Controller {
+        source: s.clone(),
+        file: dir.join("unused"),
+        binding: Mutex::new("Ctrl+Shift+F8".into()),
+        worker: Mutex::new(None),
+    };
+    FIXTURE_PID.store(pid, Ordering::Release);
+    controller.arm(true)?;
+    assert!(
+        Binding::parse("Ctrl+Shift+F8")?
+            .unwrap()
+            .register()
+            .is_err(),
+        "occupied shortcut"
+    );
+    ensure!(
+        Destination::capture(&uia)?.belongs_to(pid),
+        "Fixture lost focus."
+    );
+    ensure!(
+        [VK_CONTROL, VK_SHIFT, VK_F8]
+            .iter()
+            .all(|&k| unsafe { GetAsyncKeyState(k as i32) >= 0 }),
+        "Physical shortcut already held."
+    );
+    let keys = Keys;
+    Keys::send(true)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let start = loop {
+        if let Some(h) = s.0.lock().unwrap().holds.front() {
+            if h.confirmed > h.start {
+                break h.confirmed;
+            }
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "No registered shortcut interval."
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+    thread::sleep(Duration::from_millis(4050));
+    s.packet(start, &voice);
+    let clip = s.drain(clock(), false).0.pop().context("No live clip.")?;
+    let first = if let Some(engine) = engine.as_mut() {
+        engine.decode(&clip.pcm, None, None, "")?.1
+    } else {
+        "Prueba número uno".into()
+    };
+    ensure!(!first.is_empty());
+    s.deliver(clip, first.clone())?;
+    thread::sleep(Duration::from_millis(400));
+    if browser.is_some() {
+        assert!(
+            read()?.is_empty(),
+            "Do not type in Chromium while modifiers are down"
+        );
+    } else {
+        assert_eq!(read()?, first, "live text before release");
+    }
+    drop(keys);
+    thread::sleep(Duration::from_millis(230));
+    let end = {
+        let st = s.0.lock().unwrap();
+        let h = st.holds.front().context("Missing hold")?;
+        ensure!(h.closed, "Release not detected.");
+        h.confirmed
+    };
+    s.packet(end - 2 * FRAME, &[30, 0, 45, 0, 60, 0, 75, 0]);
+    let last = s.drain(clock(), false).0.pop().context("No tail.")?;
+    assert_eq!(last.pcm, [30, 0, 45, 0]);
+    let tag = last.tag.clone();
+    s.deliver(last, "final".into())?;
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(
+        read()?,
+        format!("{first} final"),
+        "release tail without replacing existing text"
+    );
+    if browser.is_none() {
+        unsafe {
+            let top = GetForegroundWindow();
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            ensure!(
+                GetGUIThreadInfo(GetWindowThreadProcessId(top, null_mut()), &mut info) != 0
+                    && Destination::capture(&uia)?.belongs_to(pid)
+            );
+            let field = info.hwndFocus;
+            SendMessageW(field, EM_SETSEL, 0, 3);
+            assert!(
+                Destination::capture(&uia).is_err(),
+                "selected text must not be overwritten"
+            );
+            SendMessageW(field, EM_SETSEL, 0, 0);
+            SendMessageW(field, EM_SETPASSWORDCHAR, 42, 0);
+            assert!(Destination::capture(&uia).is_err(), "password field");
+            SendMessageW(field, EM_SETPASSWORDCHAR, 0, 0);
+            PostMessageW(top, WM_APP + 1, 0, 0);
+        }
+    } else {
+        thread::sleep(Duration::from_millis(650));
+        assert!(Destination::capture(&uia).is_err(), "HTML password field");
+    }
+    thread::sleep(Duration::from_millis(200));
+    assert!(
+        !tag.valid.load(Ordering::Acquire),
+        "focus event cancels outstanding delivery"
+    );
+    controller.arm(false)?;
+    eprintln!("synthetic field pid={pid}, before release={first:?}, tail=\" final\"");
+    drop(fixture);
+    Ok(())
+}

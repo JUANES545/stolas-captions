@@ -1,5 +1,6 @@
 use crate::{
     engine::Engine,
+    hold_to_type::{Clip, Source},
     targets::{Target, exited},
 };
 use anyhow::{Context, Result, ensure};
@@ -20,12 +21,13 @@ const SECOND: usize = RATE as usize * 2;
 const BLOCK: usize = SECOND * 20;
 
 struct Job {
+    delivery: Option<Clip>,
     audio: Vec<u8>,
     final_text: bool,
     paragraph: bool,
 }
 
-fn has_signal(pcm: &[u8]) -> bool {
+pub(crate) fn has_signal(pcm: &[u8]) -> bool {
     // Ignore near-zero PCM dither (roughly below -66 dBFS).
     pcm.chunks_exact(2)
         .any(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() > 16)
@@ -35,13 +37,19 @@ pub enum Update {
     Ready,
     Backend(String),
     Language(&'static str),
+    Delivery(String),
     Activity(&'static str),
     Draft(String),
     Text(String, bool),
     Done(Result<()>),
 }
 
-pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) -> Result<()> {
+pub fn run(
+    target: Target,
+    stop: Arc<AtomicBool>,
+    source: Source,
+    emit: impl Fn(Update) + Sync,
+) -> Result<()> {
     let root = std::env::current_exe()?
         .parent()
         .context("Missing application directory")?
@@ -70,12 +78,20 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
     let (tx, rx) = mpsc::sync_channel::<Job>(4);
     let draft_busy = AtomicBool::new(false);
     thread::scope(|s| {
-        let capture_worker = s.spawn(|| capture(&target, &stop, tx, &draft_busy, step, &emit));
+        let capture_worker =
+            s.spawn(|| capture(&target, &stop, tx, &draft_busy, step, &source, &emit));
         let decoded = (|| -> Result<()> {
             let mut context = String::new();
             let mut context_language = None;
             let mut draft_language = None;
             for job in &rx {
+                if let Some(clip) = job.delivery {
+                    let (_, text) = engine.decode(&clip.pcm, None, None, "")?;
+                    if let Err(e) = source.deliver(clip, text) {
+                        emit(Update::Delivery(format!("{e:#}")));
+                    }
+                    continue;
+                }
                 if job.paragraph {
                     context.clear();
                 }
@@ -129,6 +145,7 @@ fn capture(
     tx: mpsc::SyncSender<Job>,
     draft_busy: &AtomicBool,
     step: usize,
+    source: &Source,
     emit: impl Fn(Update),
 ) -> Result<()> {
     wasapi::initialize_mta()
@@ -184,8 +201,11 @@ fn capture(
             Ok(()) => {
                 while let Some(n) = capture.get_next_packet_size()?.filter(|&n| n > 0) {
                     packet.resize(n as usize * 2, 0);
-                    let (frames, _) = capture.read_from_device(&mut packet)?;
+                    let (frames, info) = capture.read_from_device(&mut packet)?;
                     let bytes = &packet[..frames as usize * 2];
+                    if !info.flags.timestamp_error && info.timestamp != 0 {
+                        source.packet(info.timestamp, bytes);
+                    }
                     let signal = has_signal(bytes);
                     if signal {
                         if pending.is_empty() {
@@ -217,6 +237,7 @@ fn capture(
                     {
                         if tx
                             .try_send(Job {
+                                delivery: None,
                                 audio: pending.clone(),
                                 final_text: false,
                                 paragraph,
@@ -235,6 +256,7 @@ fn capture(
             Err(WasapiError::EventTimeout) => (),
             Err(e) => return Err(e.into()),
         }
+        deliver_clips(source, false, &tx, &emit)?;
         if !pending.is_empty()
             && last_signal.is_some_and(|t| t.elapsed() >= Duration::from_millis(1100))
         {
@@ -249,8 +271,10 @@ fn capture(
         }
     };
     client.stop_stream()?;
+    deliver_clips(source, true, &tx, &emit)?;
     if has_signal(&pending) {
         tx.send(Job {
+            delivery: None,
             audio: pending,
             final_text: true,
             paragraph,
@@ -267,6 +291,7 @@ fn capture(
 fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Job>, paragraph: bool) -> Result<()> {
     if has_signal(pending) {
         tx.try_send(Job {
+            delivery: None,
             audio: mem::take(pending),
             final_text: true,
             paragraph,
@@ -281,6 +306,28 @@ fn flush(pending: &mut Vec<u8>, tx: &mpsc::SyncSender<Job>, paragraph: bool) -> 
         })?;
     } else {
         pending.clear();
+    }
+    Ok(())
+}
+
+fn deliver_clips(
+    source: &Source,
+    finish: bool,
+    tx: &mpsc::SyncSender<Job>,
+    emit: &impl Fn(Update),
+) -> Result<()> {
+    let (clips, notes) = source.drain(source.timestamp(), finish);
+    for note in notes {
+        emit(Update::Delivery(note));
+    }
+    for clip in clips {
+        tx.try_send(Job {
+            audio: Vec::new(),
+            paragraph: false,
+            final_text: true,
+            delivery: Some(clip),
+        })
+        .context("Transcription fell behind during shortcut delivery.")?;
     }
     Ok(())
 }

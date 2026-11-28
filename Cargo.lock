@@ -287,6 +287,7 @@ dependencies = [
  "native-windows-derive",
  "native-windows-gui",
  "wasapi",
+ "windows",
  "windows-sys",
 ]
 

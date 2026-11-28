@@ -2,6 +2,7 @@
 
 mod audio;
 mod engine;
+mod hold_to_type;
 mod targets;
 
 use audio::Update;
@@ -23,11 +24,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_COPY};
 struct Session {
     stop: Arc<AtomicBool>,
     updates: mpsc::Receiver<Update>,
+    shortcut_only: bool,
 }
 
 #[derive(Default, NwgUi)]
 pub struct App {
-    #[nwg_control(size: (700, 541), center: true, title: "Window Transcriber", flags: "WINDOW|VISIBLE|MINIMIZE_BOX")]
+    #[nwg_control(size: (700, 657), center: true, title: "Window Transcriber", flags: "WINDOW|VISIBLE|MINIMIZE_BOX")]
     #[nwg_events(OnWindowClose: [App::close(SELF, EVT_DATA)])]
     window: nwg::Window,
     #[nwg_control(text: "Window to transcribe", position: (16, 14), size: (650, 22))]
@@ -64,14 +66,121 @@ pub struct App {
     #[nwg_control(text: "Copy all confirmed", position: (153, 496), size: (160, 30))]
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
+    #[nwg_control(text: "Hold to type: arming listens to the selected app. Hold in the target field; release to finish.", position: (16, 535), size: (665, 22))]
+    hold_label: nwg::Label,
+    #[nwg_control(position: (16, 561), size: (160, 26))]
+    shortcut: nwg::TextInput,
+    #[nwg_control(text: "Save shortcut", position: (185, 560), size: (120, 28))]
+    #[nwg_events(OnButtonClick: [App::save_shortcut])]
+    save_button: nwg::Button,
+    #[nwg_control(text: "Arm && listen", position: (314, 560), size: (140, 28), enabled: false)]
+    #[nwg_events(OnButtonClick: [App::toggle_arm])]
+    arm_button: nwg::Button,
+    #[nwg_control(text: "Shortcut off. Nothing is sent outside this window.", position: (16, 596), size: (665, 46))]
+    delivery_status: nwg::Label,
     #[nwg_control(parent: window)]
     #[nwg_events(OnNotice: [App::receive])]
     notice: nwg::Notice,
     active: RefCell<Option<Session>>,
+    controller: RefCell<Option<hold_to_type::Controller>>,
+    armed: Cell<bool>,
     closing: Cell<bool>,
 }
 
 impl App {
+    fn init_shortcut(&self) {
+        match hold_to_type::Controller::open() {
+            Ok(controller) => {
+                self.shortcut.set_text(&controller.binding());
+                self.controller.replace(Some(controller));
+            }
+            Err(e) => {
+                self.delivery_status
+                    .set_text(&format!("Shortcut unavailable: {e:#}"));
+                self.shortcut.set_enabled(false);
+                self.save_button.set_enabled(false);
+            }
+        }
+    }
+
+    fn save_shortcut(&self) {
+        if let Some(ctrl) = self.controller.borrow().as_ref() {
+            match ctrl.configure(self.shortcut.text().trim()) {
+                Ok(()) => {
+                    self.shortcut.set_text(&ctrl.binding());
+                    self.delivery_status.set_text(
+                        "Shortcut saved, not armed. Choose an audio source and arm when ready.",
+                    );
+                }
+                Err(e) => self
+                    .delivery_status
+                    .set_text(&format!("Cannot save shortcut: {e:#}")),
+            }
+        }
+    }
+
+    fn disarm(&self) {
+        if self.armed.replace(false) {
+            if let Some(ctrl) = self.controller.borrow().as_ref() {
+                match ctrl.arm(false) {
+                    Ok(()) => self
+                        .delivery_status
+                        .set_text("Shortcut off. External typing stopped."),
+                    Err(e) => self
+                        .delivery_status
+                        .set_text(&format!("Cannot unregister shortcut: {e:#}")),
+                }
+            }
+            self.arm_button.set_text("Arm && listen");
+            self.shortcut.set_enabled(true);
+            self.save_button.set_enabled(true);
+        }
+    }
+
+    fn toggle_arm(&self) {
+        if self.armed.get() {
+            self.disarm();
+            let shortcut_only = self
+                .active
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.shortcut_only);
+            if shortcut_only {
+                self.stop();
+            }
+            return;
+        }
+        if self.targets.selection().is_none() {
+            return;
+        }
+        {
+            let controller = self.controller.borrow();
+            let Some(ctrl) = controller.as_ref() else {
+                return;
+            };
+            if let Err(e) = ctrl
+                .configure(self.shortcut.text().trim())
+                .and_then(|_| ctrl.arm(true))
+            {
+                self.delivery_status
+                    .set_text(&format!("Cannot arm shortcut: {e:#}"));
+                return;
+            }
+            self.shortcut.set_text(&ctrl.binding());
+            self.delivery_status.set_text(&format!(
+                "Armed: {} is reserved until disarmed. Hold it in an editable field to send app audio as text.",
+                ctrl.binding()
+            ));
+        }
+        self.armed.set(true);
+        self.arm_button.set_text("Disarm");
+        self.shortcut.set_enabled(false);
+        self.save_button.set_enabled(false);
+        if self.active.borrow().is_none() {
+            self.begin(true);
+        }
+    }
+
     fn refresh(&self) {
         match targets::list() {
             Ok(items) => {
@@ -98,9 +207,15 @@ impl App {
     fn selection(&self) {
         self.start_button
             .set_enabled(self.targets.selection().is_some() && self.active.borrow().is_none());
+        self.arm_button
+            .set_enabled(self.targets.selection().is_some() && self.controller.borrow().is_some());
     }
 
     fn start(&self) {
+        self.begin(false);
+    }
+
+    fn begin(&self, shortcut_only: bool) {
         if self.active.borrow().is_some() {
             return;
         }
@@ -117,24 +232,33 @@ impl App {
         self.active.replace(Some(Session {
             stop: stop.clone(),
             updates,
+            shortcut_only,
         }));
         self.start_button.set_enabled(false);
         self.stop_button.set_enabled(true);
         self.targets.set_enabled(false);
         self.refresh_button.set_enabled(false);
         self.status.set_text("Opening app audio...");
+        let source = self
+            .controller
+            .borrow()
+            .as_ref()
+            .map(|c| c.source())
+            .unwrap_or_default();
         thread::spawn(move || {
             let emit = |event| {
                 if send.send(event).is_ok() {
                     notice.notice();
                 }
             };
-            let result = audio::run(target, stop, &emit);
+            let result = audio::run(target, stop, source, &emit);
             emit(Update::Done(result));
         });
     }
 
     fn stop(&self) {
+        self.disarm();
+        self.arm_button.set_enabled(false);
         if let Some(s) = &*self.active.borrow() {
             s.stop.store(true, Ordering::Release);
             self.stop_button.set_enabled(false);
@@ -151,6 +275,7 @@ impl App {
                 .as_ref()
                 .and_then(|s| s.updates.try_recv().ok());
             match event {
+                Some(Update::Delivery(message)) => self.delivery_status.set_text(&message),
                 Some(Update::Backend(name)) => self.backend.set_text(&name),
                 Some(Update::Language(name)) => self
                     .transcript_label
@@ -191,6 +316,7 @@ impl App {
                     }
                 }
                 Some(Update::Done(result)) => {
+                    self.disarm();
                     self.draft.clear();
                     self.active.take();
                     self.targets.set_enabled(true);
@@ -259,6 +385,7 @@ fn launch() -> anyhow::Result<()> {
     nwg::init()?;
     nwg::Font::set_global_family("Segoe UI")?;
     let app = App::build_ui(Default::default())?;
+    app.init_shortcut();
     app.refresh();
     nwg::dispatch_thread_events();
     Ok(())
