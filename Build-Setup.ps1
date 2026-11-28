@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     & .\Build-Portable.ps1
-    $out = Join-Path $PSScriptRoot 'portable-bilingual\licenses'
+    $out = Join-Path $PSScriptRoot 'portable-streaming\licenses'
     [void][IO.Directory]::CreateDirectory($out)
     Invoke-WebRequest 'https://docs.nvidia.com/cuda/archive/12.4.0/eula/index.html' -OutFile (Join-Path $out 'NVIDIA-CUDA-12.4.html')
     $metadata = cargo metadata --format-version 1 --locked
@@ -34,5 +34,5 @@ try {
     if (!(Test-Path -LiteralPath $compilerPath)) { throw 'Install Inno Setup 6 or add ISCC.exe to PATH.' }
     & $compilerPath /Q installer\WindowTranscriber.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    Write-Output (Resolve-Path 'dist\WindowTranscriber-Setup.exe').Path
+    Write-Output (Resolve-Path 'dist\WindowTranscriber-Streaming-Setup.exe').Path
 } finally { Pop-Location }

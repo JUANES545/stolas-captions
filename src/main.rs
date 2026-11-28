@@ -3,6 +3,7 @@
 mod audio;
 mod engine;
 mod hold_to_type;
+mod preview;
 mod targets;
 
 use audio::Update;

@@ -1,6 +1,7 @@
 use crate::{
     engine::Engine,
     hold_to_type::{Clip, Source},
+    preview::Preview,
     targets::{Target, exited},
 };
 use anyhow::{Context, Result, ensure};
@@ -17,7 +18,7 @@ use std::{
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 
 const RATE: u32 = 16000;
-const SECOND: usize = RATE as usize * 2;
+pub(crate) const SECOND: usize = RATE as usize * 2;
 const BLOCK: usize = SECOND * 20;
 
 struct Job {
@@ -84,6 +85,8 @@ pub fn run(
             let mut context = String::new();
             let mut context_language = None;
             let mut draft_language = None;
+            let mut trusted_language = None;
+            let mut preview = Preview::default();
             for job in &rx {
                 if let Some(clip) = job.delivery {
                     let (_, text) = engine.decode(&clip.pcm, None, None, "")?;
@@ -97,16 +100,43 @@ pub fn run(
                 }
                 // A short fragment may not distinguish the languages. Wait for 1.2 s
                 // for the first estimate and always reconsider on the final passage.
-                if !job.final_text && job.audio.len() < SECOND * 6 / 5 {
+                let early = !job.final_text && job.audio.len() < SECOND * 6 / 5;
+                if early && (trusted_language.is_none() || default_ms != "600") {
                     draft_busy.store(false, Ordering::Release);
                     continue;
                 }
-                let known = if job.final_text { None } else { draft_language };
-                let (language, text) =
-                    engine.decode(&job.audio, known, context_language, &context)?;
-                emit(Update::Language(language.label()));
+                let known = if job.final_text {
+                    None
+                } else if early {
+                    trusted_language
+                } else {
+                    draft_language
+                };
+                let window = if job.final_text {
+                    Some((0, job.audio.len(), false))
+                } else {
+                    preview.window(&job.audio)
+                };
+                let Some((start, end, cut)) = window else {
+                    draft_busy.store(false, Ordering::Release);
+                    continue;
+                };
+                let (language, text) = engine.decode(
+                    &job.audio[start..end],
+                    known,
+                    context_language,
+                    if early { "" } else { &context },
+                )?;
+                if !early {
+                    emit(Update::Language(language.label()));
+                }
                 if job.final_text {
                     draft_language = None;
+                    preview = Preview::default();
+                    trusted_language = (engine.language_confident
+                        && job.audio.len() >= 2 * SECOND
+                        && text.split_whitespace().count() >= 3)
+                        .then_some(language);
                     if text.is_empty() {
                         emit(Update::Draft(String::new()));
                         emit(Update::Activity(
@@ -122,7 +152,9 @@ pub fn run(
                     if job.audio.len() >= SECOND * 2 {
                         draft_language = Some(language);
                     }
-                    emit(Update::Draft(text));
+                    if let Some(text) = preview.update(&text, end, cut) {
+                        emit(Update::Draft(text));
+                    }
                     draft_busy.store(false, Ordering::Release);
                 }
             }

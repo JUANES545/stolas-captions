@@ -13,7 +13,7 @@ try {
     }
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'Cargo Release build failed.' }
-    $out = Join-Path $PSScriptRoot 'portable-bilingual'
+    $out = Join-Path $PSScriptRoot 'portable-streaming'
     $engine = Join-Path $out 'engine'
     [void][IO.Directory]::CreateDirectory($engine)
     $url = 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip'

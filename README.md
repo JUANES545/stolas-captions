@@ -7,10 +7,10 @@ Select a window to transcribe its app's English or Spanish audio on your PC. The
 Use Windows x64 build 20348 or later (including Windows 11). The native Rust app needs neither .NET nor Rust installed to run. The whisper.cpp engine needs the [Microsoft Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). In the prepared checkout, open:
 
 ```
-portable-bilingual\WindowTranscriber.exe
+portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable. Earlier portable builds are not replaced.
+For a per-user installation, run `dist\WindowTranscriber-Streaming-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable. The previous bilingual installer and portable build remain available.
 
 1. Open the app that will play the Spanish audio. Select its title from the visible list (scroll for more). Use **Refresh** after opening a new window. **Start** stays disabled until you choose a window.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -18,7 +18,7 @@ For a per-user installation, run `dist\WindowTranscriber-Setup.exe`. The install
 
 The app runs offline after setup. It keeps audio and text in memory, with no recording files or transcript history. Text you copy goes to the Windows clipboard; your clipboard history or sync settings can retain it.
 
-The transcript label shows the detected language. The first estimate waits for about 1.2 seconds of audio; the final pass rechecks the whole passage, including short speech when you stop. English stays English and Spanish stays Spanish. A change of language discards the previous language's prompt. Mixing languages inside one uninterrupted passage is less reliable than switching between turns.
+The transcript label shows the detected language. At a cold start the first estimate waits for about 1.2 seconds of audio. On CUDA, after a confidently identified passage, a provisional estimate can use its language after about 0.6 seconds of new audio. This guess does not set the detected language or become final text: the next language check uses the new audio. The final pass rechecks the whole passage, including short speech when you stop. English stays English and Spanish stays Spanish. Mixing languages inside one uninterrupted passage is less reliable than switching between turns.
 
 **Hold to type:** select the audio source, enter a shortcut such as `Ctrl+Shift+F8`, then click **Arm & listen**. This explicitly starts local listening without requiring a separate **Start**. Focus the destination text field and hold the shortcut while the **selected app plays** the words you want sent. Release it to finish the held phrase. Saving a shortcut does not arm it, and restarting the app never enables it automatically. Disarm when done. If you had already started continuous transcription, disarming only turns off external typing. This is not microphone dictation.
 
@@ -38,7 +38,7 @@ On an interactive Windows desktop, add `-VerifyStartup` to check that the packag
 
 The build verifies the SHA-256 of the multilingual base model (148 MB) and the official whisper.cpp b5907 Windows CUDA 12.4 archive (~736 MB download). It installs no system drivers or CUDA SDK. With a compatible NVIDIA driver, the backend label names the device Whisper initialized; otherwise it indicates CPU. Launch with `--cpu` to request CPU explicitly. A first CUDA inference on a new driver can take longer while kernels compile.
 
-The app loads the model once per capture. Drafts overlap the entire unconfirmed passage; a new estimate replaces the previous one rather than being added to it. The model also sees up to 32 words from the last confirmed passage as a prompt within the same language and paragraph. There is no global repeated-word filter, punctuation rewrite or online editor. After the first language estimate, the app requests a revised draft per 600 ms of audio on CUDA or 1200 ms on CPU, plus inference time. Use `--draft-ms=600`, `--draft-ms=900` or `--draft-ms=1200` to compare. The app skips draft work when decoding falls behind; it does not skip final audio to keep up.
+The model stays loaded throughout capture. To shorten draft updates, the app looks for a quiet boundary in the audio. It keeps the text before that boundary only if two subsequent drafts agree with it. The next decode reuses a short stretch of silence and processes the remaining audio. With no reliable boundary, it keeps the full remaining span and refreshes less often instead of splicing guesses. Final decoding and external typing never consume the partial draft. The model sees up to 32 words from the last confirmed passage as a prompt within the same language and paragraph. Use `--draft-ms=600`, `--draft-ms=900` or `--draft-ms=1200` to compare cadences. If decoding falls behind, the app skips draft work, not final audio.
 
 ## Limits and manual acceptance
 

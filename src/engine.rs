@@ -82,6 +82,7 @@ struct Params {
 }
 
 pub struct Engine {
+    pub language_confident: bool,
     pub backend: String,
     ctx: NonNull<c_void>,
     params: unsafe extern "C" fn(c_int) -> Params,
@@ -201,6 +202,7 @@ impl Engine {
                 "CPU (CUDA unavailable)".into()
             };
             Ok(Self {
+                language_confident: false,
                 backend,
                 ctx,
                 params,
@@ -266,7 +268,10 @@ impl Engine {
                         .copied()
                         .context("Language missing from local engine")
                 };
-                if score(Language::Spanish)? > score(Language::English)? {
+                let es = score(Language::Spanish)?;
+                let en = score(Language::English)?;
+                self.language_confident = es.max(en) >= 0.75 && (es - en).abs() >= 0.5;
+                if es > en {
                     Language::Spanish
                 } else {
                     Language::English
