@@ -20,7 +20,7 @@ use std::{
     thread,
 };
 use targets::Target;
-use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_COPY};
+use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 struct Session {
     stop: Arc<AtomicBool>,
@@ -67,9 +67,9 @@ pub struct App {
     #[nwg_control(text: "Copy all confirmed", position: (153, 496), size: (160, 30))]
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
-    #[nwg_control(text: "Hold to type: arming listens to the selected app. Hold in the target field; release to finish.", position: (16, 535), size: (665, 22))]
+    #[nwg_control(text: "Shortcut: press keys here, then save. Arming starts listening to the selected app.", position: (16, 535), size: (665, 22))]
     hold_label: nwg::Label,
-    #[nwg_control(position: (16, 561), size: (160, 26))]
+    #[nwg_control(position: (16, 561), size: (160, 26), readonly: true, placeholder_text: Some("Press shortcut"))]
     shortcut: nwg::TextInput,
     #[nwg_control(text: "Save shortcut", position: (185, 560), size: (120, 28))]
     #[nwg_events(OnButtonClick: [App::save_shortcut])]
@@ -89,6 +89,69 @@ pub struct App {
 }
 
 impl App {
+    fn recorder_message(&self, msg: u32, key: usize, bits: isize) -> Option<isize> {
+        // The dialog loop normally consumes Esc before the focused edit gets it.
+        // Keep Tab/Shift+Tab available for keyboard navigation.
+        if msg == WM_GETDLGCODE && key != 0 && key != VK_TAB as usize {
+            return Some(4); // DLGC_WANTMESSAGE
+        }
+        let instructions = "Press a combination, then Save shortcut. Esc restores the saved choice; Delete clears it.";
+        if msg == WM_SETFOCUS {
+            self.delivery_status.set_text(instructions);
+            return None;
+        }
+        if matches!(msg, WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR) {
+            return Some(0);
+        }
+        if !matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            return None;
+        }
+        let down = |k: u16| unsafe { GetKeyState(k as i32) < 0 };
+        let mut mods = 0;
+        for (vk, flag) in [
+            (VK_CONTROL, MOD_CONTROL),
+            (VK_MENU, MOD_ALT),
+            (VK_SHIFT, MOD_SHIFT),
+        ] {
+            if down(vk) {
+                mods |= flag;
+            }
+        }
+        let key = key as u16;
+        if key == VK_TAB && mods & !MOD_SHIFT == 0 {
+            return None;
+        }
+        if bits & (1 << 30) != 0 {
+            return Some(0);
+        }
+        if matches!(key, VK_CONTROL | VK_MENU | VK_SHIFT) {
+            return Some(0);
+        }
+        if matches!(key, VK_LWIN | VK_RWIN) || down(VK_LWIN) || down(VK_RWIN) {
+            self.delivery_status
+                .set_text("Windows-key shortcuts are reserved. Choose another combination.");
+        } else if key == VK_ESCAPE && mods == 0 {
+            if let Some(ctrl) = self.controller.borrow().as_ref() {
+                self.shortcut.set_text(&ctrl.binding());
+            }
+            self.delivery_status.set_text("Shortcut change cancelled.");
+        } else if key == VK_DELETE && mods == 0 {
+            self.shortcut.set_text("");
+            self.delivery_status
+                .set_text("Press Save shortcut to clear the saved shortcut.");
+        } else {
+            match hold_to_type::Binding::shortcut_name(key as u32, mods) {
+                Ok(name) => {
+                    self.shortcut.set_text(&name);
+                    self.delivery_status
+                        .set_text("New combination selected. Press Save shortcut to keep it.");
+                }
+                Err(e) => self.delivery_status.set_text(&e.to_string()),
+            }
+        }
+        Some(0)
+    }
+
     fn init_shortcut(&self) {
         match hold_to_type::Controller::open() {
             Ok(controller) => {
@@ -113,9 +176,11 @@ impl App {
                         "Shortcut saved, not armed. Choose an audio source and arm when ready.",
                     );
                 }
-                Err(e) => self
-                    .delivery_status
-                    .set_text(&format!("Cannot save shortcut: {e:#}")),
+                Err(e) => {
+                    self.shortcut.set_text(&ctrl.binding());
+                    self.delivery_status
+                        .set_text(&format!("Previous shortcut kept. {e:#}"));
+                }
             }
         }
     }
@@ -159,10 +224,11 @@ impl App {
             let Some(ctrl) = controller.as_ref() else {
                 return;
             };
-            if let Err(e) = ctrl
-                .configure(self.shortcut.text().trim())
-                .and_then(|_| ctrl.arm(true))
-            {
+            if self.shortcut.text() != ctrl.binding() {
+                self.delivery_status.set_text("Save the new shortcut before arming, or press Esc in the shortcut field to restore the saved one.");
+                return;
+            }
+            if let Err(e) = ctrl.arm(true) {
                 self.delivery_status
                     .set_text(&format!("Cannot arm shortcut: {e:#}"));
                 return;
@@ -385,9 +451,15 @@ fn main() {
 fn launch() -> anyhow::Result<()> {
     nwg::init()?;
     nwg::Font::set_global_family("Segoe UI")?;
-    let app = App::build_ui(Default::default())?;
+    let app = std::rc::Rc::new(App::build_ui(Default::default())?);
     app.init_shortcut();
     app.refresh();
+    let weak = std::rc::Rc::downgrade(&app);
+    let recorder =
+        nwg::bind_raw_event_handler(&app.shortcut.handle, 0x10001, move |_, msg, key, bits| {
+            weak.upgrade()?.recorder_message(msg, key, bits)
+        })?;
     nwg::dispatch_thread_events();
+    nwg::unbind_raw_event_handler(&recorder)?;
     Ok(())
 }

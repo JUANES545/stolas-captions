@@ -59,7 +59,8 @@ fn active_hold_streams_and_cancelled_hold_drops() {
 fn shortcut_rejects_typing_and_reserved_keys() {
     for bad in [
         "A",
-        "Ctrl+A",
+        "1",
+        "Shift+A",
         "Alt+F4",
         "Ctrl+F12",
         "Win+F1",
@@ -69,6 +70,15 @@ fn shortcut_rejects_typing_and_reserved_keys() {
         assert!(Binding::parse(bad).is_err(), "{bad}");
     }
     assert!(Binding::parse("Ctrl+Shift+F8").unwrap().is_some());
+    for (key, mods, name) in [
+        (0x41, MOD_CONTROL, "Ctrl+A"),
+        (0x37, MOD_ALT | MOD_SHIFT, "Alt+Shift+7"),
+        (VK_F8 as u32, 0, "F8"),
+    ] {
+        assert_eq!(Binding::shortcut_name(key, mods).unwrap(), name);
+        let saved = Binding::parse(name).unwrap().unwrap();
+        assert_eq!((saved.key, saved.mods), (key, mods));
+    }
     for key in ["F8", "F13", "F24"] {
         assert!(Binding::parse(key).unwrap().is_some());
     }

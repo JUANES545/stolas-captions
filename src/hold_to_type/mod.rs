@@ -41,26 +41,55 @@ fn clock() -> u64 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Binding {
+pub(super) struct Binding {
     mods: u32,
     key: u32,
 }
 
 impl Binding {
+    fn checked(key: u32, mods: u32) -> Result<Self> {
+        let alnum = (0x30..=0x39).contains(&key) || (0x41..=0x5a).contains(&key);
+        let function = key >= VK_F1 as u32 && key <= VK_F11 as u32;
+        let bare = key == VK_F8 as u32 || (VK_F13 as u32..=VK_F24 as u32).contains(&key);
+        ensure!(
+            if mods == 0 {
+                bare
+            } else {
+                (alnum || function)
+                    && mods & (MOD_CONTROL | MOD_ALT) != 0
+                    && mods & !(MOD_CONTROL | MOD_ALT | MOD_SHIFT) == 0
+            },
+            "Use Ctrl or Alt with a letter, digit or F1–F11; Shift is optional. F8 or F13–F24 can be used alone."
+        );
+        ensure!(
+            !(key == VK_F4 as u32 && (mods & MOD_ALT != 0 || mods == MOD_CONTROL)),
+            "Choose a shortcut other than Close."
+        );
+        Ok(Self { key, mods })
+    }
+
     fn parse(s: &str) -> Result<Option<Self>> {
         if s.trim().is_empty() {
             return Ok(None);
         }
-        let err = "Choose F8, F13–F24, or Ctrl/Alt plus F1–F11 (Shift optional).";
+        let err = "Invalid shortcut. Press the combination again.";
         let mut parts = s
             .split('+')
             .map(|s| s.trim().to_ascii_lowercase())
             .collect::<Vec<_>>();
-        let key = parts
-            .pop()
-            .and_then(|k| k.strip_prefix('f')?.parse::<u32>().ok())
-            .filter(|k| (1..=11).contains(k) || (13..=24).contains(k))
-            .context(err)?;
+        let name = parts.pop().context(err)?;
+        let key = match name.as_bytes() {
+            [ch] if ch.is_ascii_alphanumeric() => ch.to_ascii_uppercase() as u32,
+            _ => {
+                VK_F1 as u32
+                    + name
+                        .strip_prefix('f')
+                        .and_then(|n| n.parse::<u32>().ok())
+                        .filter(|n| (1..=24).contains(n))
+                        .context(err)?
+                    - 1
+            }
+        };
         let mut mods = 0;
         for part in parts {
             let m = match part.as_str() {
@@ -72,22 +101,27 @@ impl Binding {
             ensure!(mods & m == 0, "{err}");
             mods |= m;
         }
-        ensure!(
-            if mods == 0 {
-                key == 8 || key >= 13
-            } else {
-                key <= 11 && mods & (MOD_CONTROL | MOD_ALT) != 0
-            },
-            "{err}"
-        );
-        ensure!(
-            !(mods & MOD_ALT != 0 && key == 4) && !(mods == MOD_CONTROL && key == 4),
-            "Choose a shortcut other than Close."
-        );
-        Ok(Some(Self {
-            mods,
-            key: VK_F1 as u32 + key - 1,
-        }))
+        Ok(Some(Self::checked(key, mods)?))
+    }
+
+    pub fn shortcut_name(key: u32, mods: u32) -> Result<String> {
+        Binding::checked(key, mods)?;
+        let mut name = String::new();
+        for (flag, label) in [
+            (MOD_CONTROL, "Ctrl+"),
+            (MOD_ALT, "Alt+"),
+            (MOD_SHIFT, "Shift+"),
+        ] {
+            if mods & flag != 0 {
+                name.push_str(label);
+            }
+        }
+        if key >= VK_F1 as u32 {
+            name.push_str(&format!("F{}", key - VK_F1 as u32 + 1));
+        } else {
+            name.push(char::from(key as u8));
+        }
+        Ok(name)
     }
 
     fn register(self) -> Result<()> {
