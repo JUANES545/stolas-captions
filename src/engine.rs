@@ -94,6 +94,27 @@ pub struct Engine {
     _cuda: Option<Library>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    English,
+    Spanish,
+}
+
+impl Language {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Spanish => "Spanish",
+        }
+    }
+    fn code(self) -> &'static CStr {
+        match self {
+            Self::English => c"en",
+            Self::Spanish => c"es",
+        }
+    }
+}
+
 static USING_CUDA: AtomicBool = AtomicBool::new(false);
 unsafe extern "C" fn engine_log(_: c_int, text: *const c_char, _: Ptr) {
     if text.is_null() {
@@ -194,7 +215,13 @@ impl Engine {
         }
     }
 
-    pub fn decode(&mut self, pcm: &[u8], context: &str) -> Result<String> {
+    pub fn decode(
+        &mut self,
+        pcm: &[u8],
+        language: Option<Language>,
+        prior: Option<Language>,
+        context: &str,
+    ) -> Result<(Language, String)> {
         let mut samples: Vec<_> = pcm
             .chunks_exact(2)
             .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
@@ -202,9 +229,53 @@ impl Engine {
         samples.resize(samples.len().max(17600), 0.);
         unsafe {
             let mut p = (self.params)(0); // greedy
-            p.language = c"es".as_ptr();
+            let ctx = self.ctx.as_ptr();
+            let language = if let Some(known) = language {
+                known
+            } else {
+                let mel =
+                    self._whisper
+                        .get::<unsafe extern "C" fn(Ptr, *const f32, c_int, c_int) -> c_int>(
+                            b"whisper_pcm_to_mel",
+                        )?;
+                let detect =
+                    self._whisper
+                        .get::<unsafe extern "C" fn(Ptr, c_int, c_int, *mut f32) -> c_int>(
+                            b"whisper_lang_auto_detect",
+                        )?;
+                let id = self
+                    ._whisper
+                    .get::<unsafe extern "C" fn(*const c_char) -> c_int>(b"whisper_lang_id")?;
+                let max_id = self
+                    ._whisper
+                    .get::<unsafe extern "C" fn() -> c_int>(b"whisper_lang_max_id")?(
+                );
+                ensure!(
+                    (1..1024).contains(&max_id),
+                    "Invalid language table in the local engine."
+                );
+                let mut scores = vec![0f32; max_id as usize + 1];
+                ensure!(
+                    mel(ctx, samples.as_ptr(), samples.len().try_into()?, p.threads) == 0
+                        && detect(ctx, 0, p.threads, scores.as_mut_ptr()) >= 0,
+                    "Could not detect the spoken language."
+                );
+                let score = |lang: Language| {
+                    scores
+                        .get(id(lang.code().as_ptr()) as usize)
+                        .copied()
+                        .context("Language missing from local engine")
+                };
+                if score(Language::Spanish)? > score(Language::English)? {
+                    Language::Spanish
+                } else {
+                    Language::English
+                }
+            };
+            p.language = language.code().as_ptr();
+            p.translate = false;
             let prompt = CString::new(context)?;
-            if !context.is_empty() {
+            if prior == Some(language) && !context.is_empty() {
                 p.initial = prompt.as_ptr() as Ptr;
             }
             p.no_context = true;
@@ -213,7 +284,6 @@ impl Engine {
             p.realtime = false;
             p.timestamps = false;
             p.best_of = 1;
-            let ctx = self.ctx.as_ptr();
             ensure!(
                 (self.full)(ctx, p, samples.as_ptr(), samples.len().try_into()?) == 0,
                 "Local transcription failed."
@@ -224,7 +294,7 @@ impl Engine {
                 ensure!(!raw.is_null(), "Whisper returned an invalid segment.");
                 result.push_str(CStr::from_ptr(raw).to_str()?);
             }
-            Ok(result.trim().to_owned())
+            Ok((language, result.trim().to_owned()))
         }
     }
 }

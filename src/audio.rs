@@ -34,6 +34,7 @@ fn has_signal(pcm: &[u8]) -> bool {
 pub enum Update {
     Ready,
     Backend(String),
+    Language(&'static str),
     Activity(&'static str),
     Draft(String),
     Text(String, bool),
@@ -72,12 +73,24 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
         let capture_worker = s.spawn(|| capture(&target, &stop, tx, &draft_busy, step, &emit));
         let decoded = (|| -> Result<()> {
             let mut context = String::new();
+            let mut context_language = None;
+            let mut draft_language = None;
             for job in &rx {
                 if job.paragraph {
                     context.clear();
                 }
-                let text = engine.decode(&job.audio, &context)?;
+                // A short fragment may not distinguish the languages. Wait for 1.2 s
+                // for the first estimate and always reconsider on the final passage.
+                if !job.final_text && job.audio.len() < SECOND * 6 / 5 {
+                    draft_busy.store(false, Ordering::Release);
+                    continue;
+                }
+                let known = if job.final_text { None } else { draft_language };
+                let (language, text) =
+                    engine.decode(&job.audio, known, context_language, &context)?;
+                emit(Update::Language(language.label()));
                 if job.final_text {
+                    draft_language = None;
                     if text.is_empty() {
                         emit(Update::Draft(String::new()));
                         emit(Update::Activity(
@@ -86,9 +99,13 @@ pub fn run(target: Target, stop: Arc<AtomicBool>, emit: impl Fn(Update) + Sync) 
                     } else {
                         let words: Vec<_> = text.split_whitespace().collect();
                         context = words[words.len().saturating_sub(32)..].join(" ");
+                        context_language = Some(language);
                         emit(Update::Text(text, job.paragraph));
                     }
                 } else {
+                    if job.audio.len() >= SECOND * 2 {
+                        draft_language = Some(language);
+                    }
                     emit(Update::Draft(text));
                     draft_busy.store(false, Ordering::Release);
                 }

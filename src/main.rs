@@ -50,7 +50,7 @@ pub struct App {
     stop_button: nwg::Button,
     #[nwg_control(position: (197, 204), size: (484, 38))]
     status: nwg::Label,
-    #[nwg_control(text: "Spanish transcript", position: (16, 246), size: (650, 20))]
+    #[nwg_control(text: "Transcript (English / Spanish, automatic)", position: (16, 246), size: (650, 20))]
     transcript_label: nwg::Label,
     #[nwg_control(position: (16, 270), size: (665, 145), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
     text: nwg::TextBox,
@@ -152,7 +152,12 @@ impl App {
                 .and_then(|s| s.updates.try_recv().ok());
             match event {
                 Some(Update::Backend(name)) => self.backend.set_text(&name),
+                Some(Update::Language(name)) => self
+                    .transcript_label
+                    .set_text(&format!("Transcript ({name}, auto-detected)")),
                 Some(Update::Ready) => {
+                    self.transcript_label
+                        .set_text("Transcript (English / Spanish, automatic)");
                     self.text.clear();
                     self.draft.clear();
                     if self.stop_button.enabled() {
