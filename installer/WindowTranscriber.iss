@@ -1,15 +1,15 @@
 [Setup]
-AppId={{FC732C54-7A43-4D0A-A46E-27BA576F265D}
+AppId={code:SetupId}
 AppName=Window Transcriber
-AppVersion=0.1.3
-DefaultDirName={localappdata}\Programs\Window Transcriber
+AppVersion=0.1.4
+DefaultDirName={code:InstallDir}
 DefaultGroupName=Window Transcriber
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=WindowTranscriber-Buffer-Setup
+OutputBaseFilename=WindowTranscriber-Agreement-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no
@@ -27,5 +27,70 @@ Source: "..\WHISPER-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\portable-streaming\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Window Transcriber"; Filename: "{app}\WindowTranscriber.exe"
-Name: "{group}\Uninstall Window Transcriber"; Filename: "{uninstallexe}"
+Name: "{group}\Window Transcriber"; Filename: "{app}\WindowTranscriber.exe"; Check: not Isolated
+Name: "{group}\Uninstall Window Transcriber"; Filename: "{uninstallexe}"; Check: not Isolated
+
+[Code]
+const
+  PersonalId = '{FC732C54-7A43-4D0A-A46E-27BA576F265D}';
+  TestId = '{CD9D3501-20BC-4368-88D8-E5B6E9BA2A67}';
+  UninstallRoot = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\';
+
+function Isolated: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/VERIFYISOLATED') = 0 then begin
+      Result := True;
+      Exit;
+    end;
+end;
+
+function SetupId(Param: String): String;
+begin
+  if Isolated then Result := TestId else Result := PersonalId;
+end;
+
+function InstallDir(Param: String): String;
+begin
+  if Isolated then
+    Result := ExpandConstant('{localappdata}\Temp\WindowTranscriber-verify-014')
+  else Result := ExpandConstant('{localappdata}\Programs\Window Transcriber');
+end;
+
+function Within(const Child, Parent: String): Boolean;
+begin
+  Result := Pos(Lowercase(AddBackslash(ExpandFileName(Parent))),
+                Lowercase(AddBackslash(ExpandFileName(Child)))) = 1;
+end;
+
+function FileAttributes(Name: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var Target, Personal, Parent, Next: String;
+begin
+  Result := '';
+  if not Isolated then Exit;
+  Target := InstallDir('');
+  if (CompareText(ExpandFileName(WizardDirValue), Target) <> 0) or
+     DirExists(Target) or FileExists(Target) or
+     RegKeyExists(HKCU, UninstallRoot + TestId + '_is1') then begin
+    Result := 'Verification requires a new, dedicated temporary destination.';
+    Exit;
+  end;
+  Parent := ExtractFileDir(Target);
+  while DirExists(Parent) do begin
+    if (FileAttributes(Parent) and $400) <> 0 then begin
+      Result := 'Verification cannot install through a directory reparse point.';
+      Exit;
+    end;
+    Next := ExtractFileDir(Parent);
+    if Next = Parent then Break;
+    Parent := Next;
+  end;
+  if RegQueryStringValue(HKCU, UninstallRoot + PersonalId + '_is1', 'InstallLocation', Personal) then
+    if (Personal = '') or Within(Target, Personal) or Within(Personal, Target) then
+      Result := 'Verification would overlap an existing installation.';
+end;

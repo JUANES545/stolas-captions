@@ -10,7 +10,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Buffer-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Agreement-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
 
 1. Open the app that will play the Spanish audio. Select its title from the visible list (scroll for more). Use **Refresh** after opening a new window. **Start** stays disabled until you choose a window.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -34,6 +34,12 @@ Install stable Rust for Windows x64. With the GNU toolchain, put `llvm-dlltool.e
 
 With Inno Setup 6 installed, `.\Build-Setup.ps1` builds the offline per-user installer. The local build has no code-signing certificate.
 
+Installer verification uses the same executable with `/VERIFYISOLATED`. It
+uses a separate uninstall ID, creates no shortcuts and accepts only a new
+`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-014` directory. Run the test app
+with a fresh `LOCALAPPDATA` to isolate its settings. This verifies installation
+and removal of the packaged files, not an in-place upgrade of a personal copy.
+
 On an interactive Windows desktop, add `-VerifyStartup` to check that the packaged executable opens a responsive main window and closes normally. This check does not select a window or start audio capture.
 
 The build verifies the SHA-256 of the multilingual base model (148 MB) and the official whisper.cpp b5907 Windows CUDA 12.4 archive (~736 MB download). It installs no system drivers or CUDA SDK. With a compatible NVIDIA driver, the backend label names the device Whisper initialized; otherwise it indicates CPU. Launch with `--cpu` to request CPU explicitly. A first CUDA inference on a new driver can take longer while kernels compile.
@@ -50,6 +56,13 @@ both later estimates must agree on the revised prefix, including its punctuation
 The cursor then moves to that measured pause, never to an estimated word time.
 No repeated-word list or overlapping n-gram is deleted, and the final pass
 still uses the full passage, not the displayed draft.
+
+Native field delivery draws on [Handy v0.10.2's distinction between sending and receiving](https://github.com/cjpais/Handy/blob/a822741f9c697b6f6a00c557e4817bf59ae70867/src-tauri/src/paste_tx/mod.rs).
+This app uses no clipboard transaction. For Edit/RichEdit it checks the available
+capacity and verifies the caret advanced by the expected number of UTF-16 units.
+That is not a readback of the text. If the target changes its limit during
+insertion, it may accept only part; the app reports that and does not retry,
+erase or overwrite it. Chromium delivery is unchanged.
 
 - When transcription falls behind, the app pauses optional drafts and buffers final passages and held clips in order. A **Catching up** message appears when queued audio has waited two seconds. **Stop** ends capture and drains the remaining audio; focus and cancellation checks still apply to external typing. If the waiting queue reaches 8 MiB of allocated PCM or 128 required jobs, capture stops and finishes the audio already collected. Nothing is written to disk.
 
