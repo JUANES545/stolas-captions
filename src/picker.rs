@@ -134,7 +134,7 @@ impl Picker {
                 b.set_text(t.title());
             }
         }
-        a.picker_note.set_text(&if self.pages() == 1 {
+        let pages = if self.pages() == 1 {
             format!("{} windows", items.len())
         } else {
             format!(
@@ -143,7 +143,13 @@ impl Picker {
                 self.page.get() + 1,
                 self.pages()
             )
-        });
+        };
+        a.picker_note
+            .set_text(&if self.selected.borrow().is_some() {
+                format!("{pages} · Current: {}", self.source_title())
+            } else {
+                pages
+            });
         a.prev.set_enabled(offset != 0);
         a.next.set_enabled(self.page.get() + 1 < self.pages());
         drop(items);

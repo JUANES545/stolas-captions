@@ -67,7 +67,7 @@ pub struct App {
     #[nwg_control(text:"Show captions")]
     #[nwg_events(OnButtonClick:[App::toggle_captions])]
     captions_show: nwg::Button,
-    #[nwg_control(text:"Enable click-through")]
+    #[nwg_control(text:"Click-through")]
     #[nwg_events(OnButtonClick:[App::toggle_through])]
     captions_lock: nwg::Button,
     #[nwg_control(text:"Lines: 2")]
@@ -203,7 +203,7 @@ impl App {
             .set_text(if self.floating.is_click_through() {
                 "Unlock strip"
             } else {
-                "Enable click-through"
+                "Click-through"
             });
     }
     fn toggle_captions(&self) {
