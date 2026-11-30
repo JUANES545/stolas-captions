@@ -241,8 +241,14 @@ fn overlay_routes_clicks_and_preserves_focus() -> Result<()> {
         ensure!(title(h) == "Captions: Waiting for speech…");
         overlay.hide();
         ensure!(!overlay.is_visible());
+        overlay.draft("New synthetic words while hidden.");
+        ensure!(
+            title(h) == "Floating captions",
+            "Hidden title exposed new speech."
+        );
         overlay.show(anchor.0)?;
         ensure!(overlay.is_visible() && GetForegroundWindow() == now);
+        ensure!(title(h) == "Live draft: New synthetic words while hidden.");
         drop(overlay);
         ensure!(IsWindow(h) == 0);
         eprintln!(

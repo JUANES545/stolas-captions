@@ -95,10 +95,10 @@ impl FloatingCaptions {
         } else {
             s.reposition();
         }
-        s.refresh();
         unsafe {
             ShowWindow(s.hwnd.get(), SW_SHOWNOACTIVATE);
         }
+        s.refresh();
         Ok(())
     }
 
@@ -106,6 +106,7 @@ impl FloatingCaptions {
         if !self.0.hwnd.get().is_null() {
             unsafe {
                 ShowWindow(self.0.hwnd.get(), SW_HIDE);
+                SetWindowTextW(self.0.hwnd.get(), wide("Floating captions").as_ptr());
             }
         }
     }
@@ -228,7 +229,7 @@ impl State {
     }
     fn refresh(&self) {
         let hwnd = self.hwnd.get();
-        if hwnd.is_null() {
+        if hwnd.is_null() || unsafe { IsWindowVisible(hwnd) == 0 } {
             return;
         }
         let (kind, txt) = self.content();
@@ -518,6 +519,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 }
                 WM_CLOSE => {
                     ShowWindow(hwnd, SW_HIDE);
+                    SetWindowTextW(hwnd, wide("Floating captions").as_ptr());
                     return 0;
                 }
                 WM_NCDESTROY => {

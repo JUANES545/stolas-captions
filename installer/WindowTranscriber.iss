@@ -26,7 +26,6 @@ Source: "..\portable-streaming\ggml-base.bin"; DestDir: "{app}"; Flags: ignoreve
 Source: "..\portable-streaming\engine\*.dll"; DestDir: "{app}\engine"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\WHISPER-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\assets\fonts\Manrope-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\portable-streaming\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
