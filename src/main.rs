@@ -64,7 +64,7 @@ pub struct App {
     text: nwg::TextBox,
     #[nwg_control(text: "Live draft")]
     draft_label: nwg::Label,
-    #[nwg_control(position: (16, 446), size: (665, 40), readonly: true)]
+    #[nwg_control(position: (16, 446), size: (665, 40), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
     draft: nwg::TextBox,
     #[nwg_control(text: "Copy selection", position: (16, 496), size: (128, 30))]
     #[nwg_events(OnButtonClick: [App::copy_selection])]
@@ -565,6 +565,40 @@ fn launch() -> anyhow::Result<()> {
             a.appearance.message(&a, m, w, l)
         })?;
     let mut buttons = Vec::new();
+    for label in [
+        &app.title.handle,
+        &app.scope.handle,
+        &app.backend.handle,
+        &app.status.handle,
+        &app.transcript_label.handle,
+        &app.draft_label.handle,
+        &app.draft_hint.handle,
+        &app.hold_label.handle,
+        &app.delivery_status.handle,
+    ] {
+        buttons.push(nwg::bind_raw_event_handler(
+            label,
+            0x10004,
+            move |h, msg, w, l| {
+                if matches!(msg, WM_NCCALCSIZE | WM_NCPAINT) {
+                    Some(unsafe { DefWindowProcW(h.cast(), msg, w, l) })
+                } else {
+                    None
+                }
+            },
+        )?);
+        unsafe {
+            SetWindowPos(
+                appearance::hwnd(label),
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
     for h in [
         &app.start_button.handle,
         &app.stop_button.handle,

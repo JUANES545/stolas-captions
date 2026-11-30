@@ -176,12 +176,28 @@ impl Appearance {
             (21 + self.zoom.get() * 2, 400),
             (17 + self.zoom.get() * 2, 400),
         ] {
-            let mut font = nwg::Font::default();
-            nwg::Font::builder()
-                .family("Segoe UI")
-                .size_absolute(px(size, d) as u32)
-                .weight(weight)
-                .build(&mut font)?;
+            let handle = unsafe {
+                CreateFontW(
+                    -px(size, d),
+                    0,
+                    0,
+                    0,
+                    weight,
+                    0,
+                    0,
+                    0,
+                    DEFAULT_CHARSET as u32,
+                    OUT_DEFAULT_PRECIS as u32,
+                    CLIP_DEFAULT_PRECIS as u32,
+                    CLEARTYPE_QUALITY as u32,
+                    0,
+                    wide("Segoe UI").as_ptr(),
+                )
+            };
+            anyhow::ensure!(!handle.is_null(), "Cannot allocate display font");
+            let font = nwg::Font {
+                handle: handle.cast(),
+            };
             fonts.push(font);
         }
         for (handle, index) in [
@@ -330,7 +346,7 @@ impl Appearance {
             p(&a.stop_button.handle, w - 98, 66, 76, 34);
             p(&a.text.handle, x, 119, rw, (h - 300).max(62));
             let y = h - 166;
-            p(&a.draft_label.handle, x, y, rw / 2, 24);
+            p(&a.draft_label.handle, x, y, 111, 24);
             p(&a.draft_hint.handle, x + 115, y + 2, rw - 115, 24);
             p(&a.draft.handle, x, y + 30, rw, 62);
             p(&a.copy_button.handle, x, h - 53, 114, 34);
