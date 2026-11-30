@@ -163,6 +163,7 @@ impl Picker {
             }
         };
         self.selected.replace(Some(source));
+        a.floating.clear();
         self.close(a);
         a.targets.set_text(&self.source_title());
         a.selection();

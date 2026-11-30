@@ -3,8 +3,10 @@
 mod appearance;
 mod audio;
 mod engine;
+mod floating_captions;
 mod hold_to_type;
 mod picker;
+mod preferences;
 mod preview;
 mod targets;
 mod transcript_view;
@@ -36,6 +38,41 @@ pub struct App {
     #[nwg_control(size: (1020, 660), center: true, title: "Window Transcriber", flags: "MAIN_WINDOW")]
     #[nwg_events(OnWindowClose: [App::close(SELF, EVT_DATA)])]
     window: nwg::Window,
+    #[nwg_control(text:"Umbral")]
+    brand: nwg::Label,
+    #[nwg_control(text:"Captions")]
+    #[nwg_events(OnButtonClick:[App::toggle_captions])]
+    captions_button: nwg::Button,
+    #[nwg_control(text:"Settings")]
+    #[nwg_events(OnButtonClick:[App::settings_toggle])]
+    settings_button: nwg::Button,
+    #[nwg_control(text:"Settings")]
+    settings_title: nwg::Label,
+    #[nwg_control(text:"Window opacity")]
+    opacity_label: nwg::Label,
+    #[nwg_control(text:"100%")]
+    opacity_value: nwg::Label,
+    #[nwg_control(range:Some(70..100),pos:Some(100))]
+    #[nwg_events(OnHorizontalScroll:[App::adjust_opacity])]
+    opacity_slider: nwg::TrackBar,
+    #[nwg_control(text:"Reset to 100%")]
+    #[nwg_events(OnButtonClick:[App::reset_opacity])]
+    opacity_reset: nwg::Button,
+    #[nwg_control(text:"Floating captions")]
+    captions_label: nwg::Label,
+    #[nwg_control(text:"Drag the strip to move it. Click-through sends clicks to the app underneath.")]
+    captions_hint: nwg::Label,
+    #[nwg_control(text:"Show captions")]
+    #[nwg_events(OnButtonClick:[App::toggle_captions])]
+    captions_show: nwg::Button,
+    #[nwg_control(text:"Enable click-through")]
+    #[nwg_events(OnButtonClick:[App::toggle_through])]
+    captions_lock: nwg::Button,
+    #[nwg_control(text:"Lines: 2")]
+    #[nwg_events(OnButtonClick:[App::toggle_lines])]
+    caption_lines: nwg::Button,
+    #[nwg_control(text:"")]
+    settings_status: nwg::Label,
     #[nwg_control(text: "Audio source")]
     title: nwg::Label,
     #[nwg_control(text: "Entire PC audio", position: (407, 10), size: (200, 26))]
@@ -133,11 +170,139 @@ pub struct App {
     showing_backlog: Cell<bool>,
     display_failed: Cell<bool>,
     appearance: appearance::Appearance,
+    settings_open: Cell<bool>,
+    opacity: Cell<u8>,
+    opacity_dirty: Cell<bool>,
+    floating: floating_captions::FloatingCaptions,
+    single_line: Cell<bool>,
     picker: picker::Picker,
     editing: Cell<bool>,
 }
 
 impl App {
+    fn toggle_lines(&self) {
+        let single = !self.single_line.get();
+        self.single_line.set(single);
+        self.floating.set_lines(if single { 1 } else { 2 });
+        self.caption_lines
+            .set_text(if single { "Lines: 1" } else { "Lines: 2" });
+    }
+    fn caption_controls(&self) {
+        let visible = self.floating.is_visible();
+        self.captions_button
+            .set_text(if visible { "Hide strip" } else { "Captions" });
+        self.captions_show.set_text(if visible {
+            "Hide captions"
+        } else {
+            "Show captions"
+        });
+        self.captions_lock.set_enabled(visible);
+        self.captions_lock
+            .set_text(if self.floating.is_click_through() {
+                "Unlock strip"
+            } else {
+                "Enable click-through"
+            });
+    }
+    fn toggle_captions(&self) {
+        if self.floating.is_visible() {
+            self.floating.hide();
+        } else if let Err(e) = self.floating.show(appearance::hwnd(&self.window.handle)) {
+            nwg::modal_error_message(&self.window, "Cannot show captions", &format!("{e:#}"));
+        }
+        self.caption_controls();
+    }
+    fn toggle_through(&self) {
+        if let Err(e) = self
+            .floating
+            .set_click_through(!self.floating.is_click_through())
+        {
+            self.settings_status
+                .set_text(&format!("Cannot change click-through: {e}"));
+        }
+        self.caption_controls();
+    }
+    fn settings_toggle(&self) {
+        if self.picker.open.get() {
+            self.picker.close(self);
+        }
+        self.finish_edit(false);
+        let open = !self.settings_open.get();
+        self.settings_open.set(open);
+        self.settings_button
+            .set_text(if open { "Back" } else { "Settings" });
+        self.appearance.layout(self);
+        unsafe {
+            use windows_sys::Win32::Graphics::Gdi::*;
+            RedrawWindow(
+                appearance::hwnd(&self.window.handle),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
+            );
+        }
+        if open && self.opacity_slider.enabled() {
+            self.opacity_slider.set_focus();
+        } else {
+            self.settings_button.set_focus();
+        }
+    }
+    fn adjust_opacity(&self) {
+        self.set_opacity(self.opacity_slider.pos() as u8);
+    }
+    fn reset_opacity(&self) {
+        self.opacity_slider.set_pos(100);
+        self.set_opacity(100);
+    }
+    fn set_opacity(&self, value: u8) {
+        let value = value.clamp(70, 100);
+        match preferences::apply(
+            appearance::hwnd(&self.window.handle),
+            if self.appearance.high_contrast() {
+                100
+            } else {
+                value
+            },
+        ) {
+            Ok(()) => {
+                self.opacity.set(value);
+                self.opacity_value.set_text(&format!("{value}%"));
+                self.opacity_dirty.set(true);
+                if unsafe {
+                    SetTimer(
+                        appearance::hwnd(&self.window.handle),
+                        preferences::SAVE_TIMER,
+                        320,
+                        None,
+                    )
+                } == 0
+                {
+                    self.store_opacity();
+                }
+            }
+            Err(e) => {
+                self.opacity_slider.set_pos(self.opacity.get() as usize);
+                self.settings_status
+                    .set_text(&format!("Cannot change opacity: {e}"));
+            }
+        }
+    }
+    fn store_opacity(&self) {
+        unsafe {
+            KillTimer(
+                appearance::hwnd(&self.window.handle),
+                preferences::SAVE_TIMER,
+            );
+        }
+        if self.opacity_dirty.replace(false) {
+            match preferences::save(self.opacity.get()) {
+                Ok(()) => self.settings_status.set_text(""),
+                Err(e) => self
+                    .settings_status
+                    .set_text(&format!("Opacity changed for this session only: {e}")),
+            }
+        }
+    }
     fn cards(&self) -> [&nwg::Button; 3] {
         [&self.card0, &self.card1, &self.card2]
     }
@@ -478,6 +643,7 @@ impl App {
                     .transcript_label
                     .set_text(&format!("Transcript · {name}")),
                 Some(Update::Ready) => {
+                    self.floating.clear();
                     self.display_failed.set(false);
                     self.transcript_label.set_text("Transcript");
                     self.text.clear();
@@ -519,6 +685,7 @@ impl App {
                         }
                     }
                     self.draft.set_text(&line);
+                    self.floating.draft(&line);
                 }
                 Some(Update::Text(line, paragraph)) => {
                     self.draft.clear();
@@ -532,11 +699,13 @@ impl App {
                             .set_text("Transcript field is full. Capture is stopping.");
                         continue;
                     }
+                    self.floating.confirm(&line);
                     if self.stop_button.enabled() && !self.showing_backlog.get() {
                         self.status.set_text("");
                     }
                 }
                 Some(Update::Done(result)) => {
+                    self.floating.clear();
                     self.showing_backlog.set(false);
                     self.disarm();
                     self.draft.clear();
@@ -584,6 +753,8 @@ impl App {
     }
 
     fn close(&self, event: &nwg::EventData) {
+        self.store_opacity();
+        self.floating.hide();
         if self.active.borrow().is_some() {
             if let nwg::EventData::OnWindowClose(data) = event {
                 data.close(false);
@@ -662,8 +833,16 @@ fn launch() -> anyhow::Result<()> {
         );
     }
     nwg::init()?;
-    nwg::Font::set_global_family("Segoe UI")?;
+    nwg::Font::set_global_family("Segoe UI Variable Text")?;
     let app = std::rc::Rc::new(App::build_ui(Default::default())?);
+    let opacity = preferences::load();
+    if let Err(ref e) = opacity {
+        app.settings_status
+            .set_text(&format!("Saved opacity unavailable: {e}. Using 100%."));
+    }
+    app.opacity.set(opacity.unwrap_or(100));
+    app.opacity_slider.set_pos(app.opacity.get() as usize);
+    app.caption_controls();
     app.appearance.initialize(&app)?;
     unsafe {
         let draft = appearance::hwnd(&app.draft.handle);
@@ -711,6 +890,13 @@ fn launch() -> anyhow::Result<()> {
         &app.source_state.handle,
         &app.picker_title.handle,
         &app.picker_note.handle,
+        &app.brand.handle,
+        &app.settings_title.handle,
+        &app.opacity_label.handle,
+        &app.opacity_value.handle,
+        &app.captions_label.handle,
+        &app.captions_hint.handle,
+        &app.settings_status.handle,
     ] {
         buttons.push(nwg::bind_raw_event_handler(
             label,
@@ -749,6 +935,12 @@ fn launch() -> anyhow::Result<()> {
         &app.entire_pc.handle,
         &app.targets.handle,
         &app.card0.handle,
+        &app.settings_button.handle,
+        &app.captions_button.handle,
+        &app.opacity_reset.handle,
+        &app.captions_show.handle,
+        &app.captions_lock.handle,
+        &app.caption_lines.handle,
         &app.card1.handle,
         &app.card2.handle,
         &app.back.handle,

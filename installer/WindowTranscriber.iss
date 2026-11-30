@@ -2,7 +2,8 @@
 AppId={code:SetupId}
 UsePreviousLanguage=no
 AppName=Window Transcriber
-AppVersion=0.4.0
+AppVersion=0.5.0
+SetupIconFile=..\assets\umbral\umbral.ico
 DefaultDirName={code:InstallDir}
 DefaultGroupName=Window Transcriber
 PrivilegesRequired=lowest
@@ -10,7 +11,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=WindowTranscriber-Visual-Picker-Setup
+OutputBaseFilename=WindowTranscriber-Umbral-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no
@@ -25,6 +26,7 @@ Source: "..\portable-streaming\ggml-base.bin"; DestDir: "{app}"; Flags: ignoreve
 Source: "..\portable-streaming\engine\*.dll"; DestDir: "{app}\engine"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\WHISPER-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\fonts\Manrope-OFL.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\portable-streaming\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
@@ -56,7 +58,7 @@ end;
 function InstallDir(Param: String): String;
 begin
   if Isolated then
-    Result := ExpandConstant('{localappdata}\Temp\WindowTranscriber-verify-040')
+    Result := ExpandConstant('{localappdata}\Temp\WindowTranscriber-verify-050')
   else Result := ExpandConstant('{localappdata}\Programs\Window Transcriber');
 end;
 

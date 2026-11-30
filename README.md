@@ -16,7 +16,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Visual-Picker-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
 
 1. Select **Choose source**. Use **Refresh** for newly opened windows or **Back** to keep your current source.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -31,6 +31,28 @@ The transcript label shows the detected language. At a cold start the first esti
 Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-keyboard hyphen or F1–F11; Shift is optional. Saving checks availability. A failed save keeps the previous shortcut; Windows or another app can reserve a combination before you arm it. Your choice is reserved while armed; occupied combinations are rejected. The target must have a caret with no selected text. Standard Windows Edit/RichEdit controls and Chromium text fields exposing a verifiable editable accessibility element are supported; password fields, read-only fields and unverified targets are rejected. Changing focus cancels pending delivery. Native fields receive confirmed chunks while held. Browser fields receive the held text after you release the shortcut and modifier keys: Chromium can discard typed characters while Ctrl or Alt is down. Keep the caret in place until the final words arrive. External typing does not use or replace the clipboard.
 
 ## Build from source
+
+### Umbral workspace
+
+**Captions** opens an always-on-top strip without starting capture. Drag it to
+place it over another app. **Settings** lets you select one or two lines, hide
+the strip, or enable click-through. Restore the main window and choose
+**Unlock strip** to move it again. The strip stays visible while the main
+window is minimized. Drafts are replaced, not duplicated; stopping capture
+clears the strip. Opening the app does not open the strip automatically.
+
+The **Window opacity** slider affects the entire main window (including its
+Windows frame), not the separate strip. It previews 70–100%, remembers the
+last choice locally, and has a **Reset to 100%** button. High contrast takes
+precedence and uses an opaque main window. The standard Windows title bar
+retains its native caption buttons, system menu, dragging and resize behavior.
+On Windows 11 its dark caption and border colors are set explicitly.
+
+The rail, cards and caption-strip interaction reference
+[FeatherPlay v0.7.0](https://github.com/candygoogy/featherplay/tree/8dc958c120a32c7c3276123a14148d4307c3b2f1).
+No FeatherPlay assets or code are included. Umbral's cat and line symbols were
+drawn for this app. Manrope is embedded for headings under the SIL OFL
+(`licenses\Manrope-OFL.txt`); body copy uses Windows' Segoe UI Variable Text.
 
 The dark reading workspace uses Segoe UI and a separate draft area. **A−** and
 **A+** adjust transcript and draft text without changing Windows settings.
@@ -50,7 +72,7 @@ With Inno Setup 6 installed, `.\Build-Setup.ps1` builds the offline per-user ins
 
 Installer verification uses the same executable with `/VERIFYISOLATED`. It
 uses a separate uninstall ID, creates no shortcuts and accepts only a new
-`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-040` directory. Run the test app
+`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-050` directory. Run the test app
 with a fresh `LOCALAPPDATA` to isolate its settings. This verifies installation
 and removal of the packaged files, not an in-place upgrade of a personal copy.
 

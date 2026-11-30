@@ -19,15 +19,24 @@ use windows_sys::Win32::{
 const fn rgb(r: u32, g: u32, b: u32) -> u32 {
     r | g << 8 | b << 16
 }
-const CANVAS: u32 = rgb(18, 23, 29);
-const RAIL: u32 = rgb(26, 33, 40);
-const FIELD: u32 = rgb(32, 40, 49);
-const BUTTON: u32 = rgb(48, 60, 71);
+const CANVAS: u32 = rgb(24, 25, 28);
+const RAIL: u32 = rgb(31, 32, 35);
+const FIELD: u32 = rgb(37, 38, 42);
+const BUTTON: u32 = rgb(51, 52, 57);
 const INK: u32 = rgb(241, 245, 248);
 const MUTED: u32 = rgb(184, 197, 208);
 const ACCENT: u32 = rgb(142, 228, 199);
 const EDGE: u32 = rgb(126, 149, 162);
 const REAPPLY: u32 = WM_APP + 321;
+static MANROPE: &[u8] = include_bytes!("../assets/fonts/Manrope.ttf");
+struct FontRegistration(windows_sys::Win32::Foundation::HANDLE);
+impl Drop for FontRegistration {
+    fn drop(&mut self) {
+        unsafe {
+            RemoveFontMemResourceEx(self.0);
+        }
+    }
+}
 
 pub fn hwnd(h: &nwg::ControlHandle) -> HWND {
     h.hwnd().expect("initialized native window").cast()
@@ -108,14 +117,41 @@ pub struct Appearance {
     narrow: Cell<bool>,
     hc: Cell<bool>,
     layout_busy: Cell<bool>,
+    manrope: RefCell<Option<FontRegistration>>,
 }
 
 impl Appearance {
     pub fn initialize(&self, a: &App) -> Result<()> {
         self.colors.replace(Some(Colors::new()?));
         unsafe {
+            let mut count = 0;
+            let registration = AddFontMemResourceEx(
+                MANROPE.as_ptr().cast(),
+                MANROPE.len() as u32,
+                null(),
+                &raw mut count,
+            );
+            anyhow::ensure!(
+                !registration.is_null(),
+                "Cannot register bundled Manrope for this process."
+            );
+            self.manrope.replace(Some(FontRegistration(registration)));
             // An initial desktop-sized window must also fit a small/high-DPI work area.
             let win = hwnd(&a.window.handle);
+            let instance = GetWindowLongPtrW(win, GWLP_HINSTANCE) as _;
+            for (slot, side) in [(ICON_SMALL, 16), (ICON_BIG, 32)] {
+                let icon = LoadImageW(
+                    instance,
+                    1usize as _,
+                    IMAGE_ICON,
+                    px(side, dpi(win)),
+                    px(side, dpi(win)),
+                    LR_SHARED,
+                );
+                if !icon.is_null() {
+                    SendMessageW(win, WM_SETICON, slot as usize, icon as isize);
+                }
+            }
             let mut monitor = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -149,6 +185,7 @@ impl Appearance {
                 (&a.smaller_button.handle, "Smaller transcript text"),
                 (&a.larger_button.handle, "Larger transcript text"),
                 (&a.all_button.handle, "Copy all confirmed text"),
+                (&a.opacity_slider.handle, "Main window opacity"),
             ] {
                 props.SetHwndPropStr(
                     windows::Win32::Foundation::HWND(hwnd(control)),
@@ -177,6 +214,28 @@ impl Appearance {
         let dark = i32::from(!hc);
         let theme = wide("DarkMode_Explorer");
         unsafe {
+            let win = hwnd(&a.window.handle);
+            // Native caption and hit testing retain the system menu, snap
+            // layouts and non-client accessibility. Override the accent, not the frame.
+            for (attr, color) in [
+                (DWMWA_CAPTION_COLOR, RAIL),
+                (DWMWA_BORDER_COLOR, RAIL),
+                (DWMWA_TEXT_COLOR, INK),
+            ] {
+                let value = if hc { DWMWA_COLOR_DEFAULT } else { color };
+                DwmSetWindowAttribute(win, attr as u32, (&raw const value).cast(), 4);
+            }
+            let opacity = if hc {
+                100
+            } else {
+                a.opacity.get().clamp(70, 100)
+            };
+            if let Err(e) = crate::preferences::apply(win, opacity) {
+                a.settings_status
+                    .set_text(&format!("Opacity unavailable: {e}"));
+            }
+            a.opacity_slider.set_enabled(!hc);
+            a.opacity_value.set_text(&format!("{opacity}%"));
             DwmSetWindowAttribute(
                 hwnd(&a.window.handle),
                 DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
@@ -228,7 +287,12 @@ impl Appearance {
                     CLIP_DEFAULT_PRECIS as u32,
                     CLEARTYPE_QUALITY as u32,
                     0,
-                    wide("Segoe UI").as_ptr(),
+                    wide(if weight >= 600 {
+                        "Manrope"
+                    } else {
+                        "Segoe UI Variable Text"
+                    })
+                    .as_ptr(),
                 )
             };
             anyhow::ensure!(!handle.is_null(), "Cannot allocate display font");
@@ -272,6 +336,19 @@ impl Appearance {
             (&a.card1.handle, 1),
             (&a.card2.handle, 1),
             (&a.cancel.handle, 0),
+            (&a.brand.handle, 1),
+            (&a.settings_button.handle, 0),
+            (&a.captions_button.handle, 0),
+            (&a.settings_title.handle, 2),
+            (&a.opacity_label.handle, 1),
+            (&a.opacity_value.handle, 1),
+            (&a.opacity_reset.handle, 0),
+            (&a.captions_label.handle, 1),
+            (&a.captions_hint.handle, 0),
+            (&a.captions_show.handle, 0),
+            (&a.captions_lock.handle, 0),
+            (&a.caption_lines.handle, 0),
+            (&a.settings_status.handle, 0),
         ] {
             unsafe {
                 SendMessageW(hwnd(handle), WM_SETFONT, fonts[index].handle as usize, 1);
@@ -324,6 +401,7 @@ impl Appearance {
     }
     pub fn zoom(&self, a: &App, delta: i32) {
         self.zoom.set((self.zoom.get() + delta).clamp(-2, 5));
+        a.floating.set_zoom(19 + self.zoom.get() * 2);
         if let Err(e) = self.set_fonts(a) {
             a.status.set_text(&format!("Cannot resize text: {e}"));
         }
@@ -356,17 +434,19 @@ impl Appearance {
             GetClientRect(win, &mut r);
         }
         let w = r.right * 96 / d;
-        let h = r.bottom * 96 / d;
+        const BAR: i32 = 53;
+        let h = r.bottom * 96 / d - BAR;
         self.narrow.set(w < 775);
         let small = self.narrow.get();
         let reading = self.reading.get();
         let picking = a.picker.open.get();
-        let controls = !reading && !picking;
-        let transcript = (!small || reading) && !picking;
+        let settings = a.settings_open.get();
+        let controls = !reading && !picking && !settings;
+        let transcript = (!small || reading) && !picking && !settings;
         let rail = if small { w } else { 288 };
         let x = if controls && !small { rail + 24 } else { 22 };
         let rw = w - x - 22;
-        let p = |c: &nwg::ControlHandle, x, y, w, h| place(c, d, x, y, w, h);
+        let p = |c: &nwg::ControlHandle, x, y, w, h| place(c, d, x, y + BAR, w, h);
         let vis = |hs: &[&nwg::ControlHandle], v| unsafe {
             for c in hs {
                 let handle = hwnd(c);
@@ -411,7 +491,7 @@ impl Appearance {
                 &a.start_button.handle,
                 &a.stop_button.handle,
             ],
-            !picking,
+            !picking && !settings,
         );
         vis(
             &[
@@ -447,6 +527,42 @@ impl Appearance {
         for (i, b) in a.cards().iter().enumerate() {
             vis(&[&b.handle], picking && i < count);
         }
+        place(&a.brand.handle, d, 54, 13, (w - 329).clamp(105, 220), 28);
+        place(&a.captions_button.handle, d, w - 244, 9, 119, 33);
+        place(&a.settings_button.handle, d, w - 117, 9, 96, 33);
+        vis(
+            &[
+                &a.settings_title.handle,
+                &a.opacity_label.handle,
+                &a.opacity_value.handle,
+                &a.opacity_slider.handle,
+                &a.opacity_reset.handle,
+                &a.captions_label.handle,
+                &a.captions_hint.handle,
+                &a.captions_show.handle,
+                &a.captions_lock.handle,
+                &a.caption_lines.handle,
+                &a.settings_status.handle,
+            ],
+            settings,
+        );
+        if settings {
+            let left = if small { 22 } else { (w / 8).clamp(32, 152) };
+            let width = (w - 2 * left).min(770);
+            p(&a.settings_title.handle, left, 20, width, 42);
+            p(&a.opacity_label.handle, left + 18, 90, width - 120, 28);
+            p(&a.opacity_value.handle, left + width - 78, 90, 58, 27);
+            p(&a.opacity_slider.handle, left + 16, 127, width - 174, 36);
+            p(&a.opacity_reset.handle, left + width - 147, 127, 129, 34);
+            p(&a.captions_label.handle, left + 18, 212, width - 36, 28);
+            p(&a.captions_hint.handle, left + 18, 248, width - 36, 48);
+            p(&a.captions_show.handle, left + 18, 306, 113, 36);
+            p(&a.captions_lock.handle, left + 138, 306, 146, 36);
+            p(&a.caption_lines.handle, left + 291, 306, 87, 36);
+            p(&a.settings_status.handle, left, 365, width, 54);
+            self.layout_busy.set(false);
+            return;
+        }
         if picking {
             let m = 24;
             let gap = 12;
@@ -464,9 +580,9 @@ impl Appearance {
                 if i > 0 {
                     rects.push(RECT {
                         left: px(x + 8, d),
-                        top: px(y + 8, d),
+                        top: px(BAR + y + 8, d),
                         right: px(x + cw - 8, d),
-                        bottom: px(y + ch - 40, d),
+                        bottom: px(BAR + y + ch - 40, d),
                     });
                 }
             }
@@ -554,6 +670,13 @@ impl Appearance {
             }
             WM_TIMER if wp == crate::picker::VALIDATE => {
                 a.picker.check(a);
+                if a.floating.is_visible() != (a.captions_button.text() == "Hide strip") {
+                    a.caption_controls();
+                }
+                Some(0)
+            }
+            WM_TIMER if wp == crate::preferences::SAVE_TIMER => {
+                a.store_opacity();
                 Some(0)
             }
             WM_TIMER if wp == crate::picker::FADE => {
@@ -574,7 +697,7 @@ impl Appearance {
                 let info = unsafe { &mut *(lp as *mut MINMAXINFO) };
                 let d = dpi(win);
                 info.ptMinTrackSize.x = px(475, d);
-                info.ptMinTrackSize.y = px(535, d);
+                info.ptMinTrackSize.y = px(565, d);
                 Some(0)
             }
             WM_DPICHANGED => {
@@ -615,17 +738,88 @@ impl Appearance {
                 unsafe {
                     GetClientRect(win, &mut r);
                     FillRect(wp as HDC, &r, c.canvas.0);
-                    if !self.reading.get() && !a.picker.open.get() {
+                    if !self.reading.get() && !a.picker.open.get() && !a.settings_open.get() {
                         if !self.narrow.get() {
                             r.right = px(self.rail(), dpi(win));
                         }
                         FillRect(wp as HDC, &r, c.rail.0);
+                        if !self.narrow.get() && r.bottom > px(625, dpi(win)) {
+                            let mut info = BITMAPINFO::default();
+                            info.bmiHeader = BITMAPINFOHEADER {
+                                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                                biWidth: 104,
+                                biHeight: -104,
+                                biPlanes: 1,
+                                biBitCount: 24,
+                                ..Default::default()
+                            };
+                            let z = px(96, dpi(win));
+                            StretchDIBits(
+                                wp as HDC,
+                                r.right - z - px(18, dpi(win)),
+                                r.bottom - z - px(14, dpi(win)),
+                                z,
+                                z,
+                                0,
+                                0,
+                                104,
+                                104,
+                                include_bytes!("../assets/umbral/margin.bgr")
+                                    .as_ptr()
+                                    .cast(),
+                                &info,
+                                DIB_RGB_COLORS,
+                                SRCCOPY,
+                            );
+                        }
+                    }
+                    let mut client = RECT::default();
+                    GetClientRect(win, &mut client);
+                    let d = dpi(win);
+                    if a.settings_open.get() {
+                        let w = client.right * 96 / d;
+                        let left = if self.narrow.get() {
+                            22
+                        } else {
+                            (w / 8).clamp(32, 152)
+                        };
+                        let width = (w - 2 * left).min(770);
+                        for (y, end) in [(129, 229), (249, 413)] {
+                            let card = RECT {
+                                left: px(left, d),
+                                top: px(y, d),
+                                right: px(left + width, d),
+                                bottom: px(end, d),
+                            };
+                            FillRect(wp as HDC, &card, c.field.0);
+                        }
+                    }
+                    client.bottom = px(53, d);
+                    FillRect(wp as HDC, &client, c.rail.0);
+                    let icon = SendMessageW(win, WM_GETICON, ICON_BIG as usize, 0) as HICON;
+                    if !icon.is_null() {
+                        DrawIconEx(
+                            wp as HDC,
+                            px(18, d),
+                            px(11, d),
+                            icon,
+                            px(31, d),
+                            px(31, d),
+                            0,
+                            null_mut(),
+                            DI_NORMAL,
+                        );
                     }
                     let focus = GetFocus();
                     if [
                         &a.text.handle,
                         &a.draft.handle,
                         &a.targets.handle,
+                        &a.opacity_label.handle,
+                        &a.opacity_value.handle,
+                        &a.captions_label.handle,
+                        &a.captions_hint.handle,
+                        &a.opacity_slider.handle,
                         &a.shortcut.handle,
                     ]
                     .iter()
@@ -647,6 +841,11 @@ impl Appearance {
                 let child = lp as HWND;
                 let dc = wp as HDC;
                 let field = [
+                    &a.opacity_label.handle,
+                    &a.opacity_value.handle,
+                    &a.captions_label.handle,
+                    &a.captions_hint.handle,
+                    &a.opacity_slider.handle,
                     &a.text.handle,
                     &a.draft.handle,
                     &a.shortcut.handle,
@@ -661,10 +860,14 @@ impl Appearance {
                     &a.hold_label.handle,
                     &a.delivery_status.handle,
                     &a.entire_pc.handle,
+                    &a.brand.handle,
                 ]
                 .iter()
                 .any(|h| hwnd(h) == child)
-                    || self.narrow.get() && !self.reading.get();
+                    || self.narrow.get()
+                        && !self.reading.get()
+                        && !a.settings_open.get()
+                        && !a.picker.open.get();
                 let (bg, brush) = if field {
                     (FIELD, c.field.0)
                 } else if left {
@@ -729,6 +932,10 @@ impl Appearance {
             GetCursorPos(&mut cursor);
             ScreenToClient(handle, &mut cursor);
             let hovered = enabled && PtInRect(&r, cursor) != 0;
+            let navigation = handle == hwnd(&a.captions_button.handle)
+                || handle == hwnd(&a.settings_button.handle);
+            let current = (handle == hwnd(&a.captions_button.handle) && a.floating.is_visible())
+                || (handle == hwnd(&a.settings_button.handle) && a.settings_open.get());
             let bg = if keys {
                 if a.editing.get() { FIELD } else { RAIL }
             } else if source && a.picker.changed.get().is_some() {
@@ -741,6 +948,8 @@ impl Appearance {
                     .as_millis()
                     .min(160) as u32;
                 rgb(48, 60 + (160 - elapsed) / 5, 71 + (160 - elapsed) / 8)
+            } else if current && !pressed {
+                rgb(49, 62, 60)
             } else if pressed {
                 EDGE
             } else if primary {
@@ -750,7 +959,19 @@ impl Appearance {
             } else {
                 BUTTON
             };
-            fill(&r, bg);
+            if navigation || card || source {
+                let under = if navigation || source { RAIL } else { CANVAS };
+                fill(&r, under);
+                let b = SelectObject(dc, brush);
+                let p = SelectObject(dc, GetStockObject(NULL_PEN));
+                SetDCBrushColor(dc, bg);
+                let rounding = px(if card { 16 } else { 12 }, dpi(handle));
+                RoundRect(dc, 0, 0, r.right, r.bottom, rounding, rounding);
+                SelectObject(dc, p);
+                SelectObject(dc, b);
+            } else {
+                fill(&r, bg);
+            }
             let mut txt = r;
             let mut name = [0u16; 512];
             let n = GetWindowTextW(handle, name.as_mut_ptr(), 512);
@@ -768,7 +989,8 @@ impl Appearance {
                 },
             );
             let d = dpi(handle);
-            if card
+            if navigation
+                || card
                 || source
                 || handle == hwnd(&a.start_button.handle)
                 || handle == hwnd(&a.stop_button.handle)
@@ -789,9 +1011,30 @@ impl Appearance {
                         LineTo(dc, x + xx * unit, y + yy * unit);
                     }
                 };
-                let pen = CreatePen(PS_SOLID, px(2, d), if primary { CANVAS } else { ACCENT });
+                let pen = CreatePen(
+                    PS_SOLID,
+                    (1.6 * d as f32 / 96.).round().max(1.) as i32,
+                    if primary {
+                        CANVAS
+                    } else if navigation && !current {
+                        MUTED
+                    } else {
+                        ACCENT
+                    },
+                );
                 let old = SelectObject(dc, pen);
-                if card || source {
+                if navigation {
+                    if handle == hwnd(&a.settings_button.handle) {
+                        line(&[(4, 7), (20, 7)]);
+                        line(&[(9, 4), (9, 10)]);
+                        line(&[(4, 16), (20, 16)]);
+                        line(&[(15, 13), (15, 19)]);
+                    } else {
+                        line(&[(3, 5), (21, 5), (21, 18), (3, 18), (3, 5)]);
+                        line(&[(6, 11), (12, 11)]);
+                        line(&[(6, 14), (17, 14)]);
+                    }
+                } else if card || source {
                     line(&[(2, 4), (22, 4), (22, 18), (2, 18), (2, 4)]);
                     if pc || (source && a.is_entire_pc()) {
                         line(&[(5, 12), (8, 12), (10, 8), (13, 15), (15, 11), (19, 11)]);

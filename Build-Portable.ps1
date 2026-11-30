@@ -36,6 +36,8 @@ try {
     } finally { $archive.Dispose() }
     if (!(Test-Path (Join-Path $engine 'whisper.dll'))) { throw 'The whisper.cpp library is missing.' }
     Copy-Item 'models\ggml-base.bin','target\release\WindowTranscriber.exe','README.md','WHISPER-NOTICES.txt' -Destination $out
+    [void][IO.Directory]::CreateDirectory((Join-Path $out 'licenses'))
+    Copy-Item 'assets\fonts\Manrope-OFL.txt' (Join-Path $out 'licenses')
     $exe = Join-Path $out 'WindowTranscriber.exe'
     if ($VerifyStartup) {
         $app = Start-Process -FilePath $exe -WorkingDirectory $out -PassThru
