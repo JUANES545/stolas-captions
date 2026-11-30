@@ -16,7 +16,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-Personal-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-Profile-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
 
 1. Select **Choose source**. Use **Refresh** for newly opened windows or **Back** to keep your current source.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -46,7 +46,8 @@ The Pigment theme pairs charcoal and graphite with chalk-colored text. Coral
 marks the primary action and active controls; a pale focus ring identifies
 the keyboard target. Native high-contrast rendering takes precedence.
 The functional line icons are drawn for this application. The executable and
-installer keep the original red chalk cat artwork from 0.5.2.
+installer use the supplied cat profile on the red chalk background. The same
+profile appears in the header, App icon settings and the navigation watermark.
 
 **Captions** opens an always-on-top strip without starting capture. Drag it to
 place it over another app. **Settings** lets you select one or two lines, hide
@@ -64,8 +65,9 @@ On Windows 11 its dark caption and border colors are set explicitly.
 
 The rail, cards and caption-strip interaction reference
 [FeatherPlay v0.7.0](https://github.com/candygoogy/featherplay/tree/8dc958c120a32c7c3276123a14148d4307c3b2f1).
-No FeatherPlay assets or code are included. Umbral's cat and line symbols were
-drawn for this app. Manrope is embedded for headings under the SIL OFL
+No FeatherPlay assets or code are included. The cat silhouette was supplied
+for use as Umbral's logo; this does not grant a separate license to the artwork.
+Manrope is embedded for headings under the SIL OFL
 (`licenses\Manrope-OFL.txt`); body copy uses Windows' Segoe UI Variable Text.
 
 The dark reading workspace uses Segoe UI and a separate draft area. **A−** and
@@ -86,7 +88,7 @@ With Inno Setup 6 installed, `.\Build-Setup.ps1` builds the offline per-user ins
 
 Installer verification uses the same executable with `/VERIFYISOLATED`. It
 uses a separate uninstall ID, creates no shortcuts and accepts only a new
-`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-061` directory. Run the test app
+`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-062` directory. Run the test app
 with a fresh `LOCALAPPDATA` to isolate its settings. This verifies installation
 and removal of the packaged files, not an in-place upgrade of a personal copy.
 
