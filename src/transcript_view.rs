@@ -4,7 +4,7 @@ use windows_sys::Win32::UI::{
     WindowsAndMessaging::*,
 };
 
-pub fn append(control: &TextBox, line: &str, paragraph: bool) {
+pub fn append(control: &TextBox, line: &str, paragraph: bool) -> bool {
     let hwnd = control.handle.hwnd().unwrap().cast();
     unsafe {
         let end = GetWindowTextLengthW(hwnd);
@@ -30,6 +30,17 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) {
             .chain(line.encode_utf16())
             .chain([0])
             .collect();
+        let expected = end as usize + suffix.len() - 1;
+        if expected
+            > SendMessageW(
+                hwnd,
+                windows_sys::Win32::UI::Controls::EM_GETLIMITTEXT,
+                0,
+                0,
+            ) as usize
+        {
+            return false;
+        }
         let visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0;
         if visible {
             SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
@@ -51,6 +62,7 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) {
             SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
         }
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+        GetWindowTextLengthW(hwnd) as usize == expected
     }
 }
 

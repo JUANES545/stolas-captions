@@ -114,6 +114,32 @@ impl Appearance {
     pub fn initialize(&self, a: &App) -> Result<()> {
         self.colors.replace(Some(Colors::new()?));
         unsafe {
+            // An initial desktop-sized window must also fit a small/high-DPI work area.
+            let win = hwnd(&a.window.handle);
+            let mut monitor = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(
+                MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            ) != 0
+            {
+                let mut frame = RECT::default();
+                GetWindowRect(win, &mut frame);
+                let area = monitor.rcWork;
+                let width = (frame.right - frame.left).min(area.right - area.left);
+                let height = (frame.bottom - frame.top).min(area.bottom - area.top);
+                SetWindowPos(
+                    win,
+                    null_mut(),
+                    area.left + (area.right - area.left - width) / 2,
+                    area.top + (area.bottom - area.top - height) / 2,
+                    width,
+                    height,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
             let props: IAccPropServices =
                 CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
             for (control, name) in [
@@ -366,11 +392,21 @@ impl Appearance {
         p(&a.title.handle, 20, 19, sw - 83, 28);
         p(&a.refresh_button.handle, rail - 102, 14, 82, 32);
         p(&a.entire_pc.handle, 20, 55, sw, 30);
-        let list_h = (h - 456 - if small { 48 } else { 0 }).clamp(72, 200);
+        let short = h < 560;
+        let list_h = (h - 456 - if small { 48 } else { 0 }).clamp(if short { 42 } else { 72 }, 200);
         p(&a.targets.handle, 20, 92, sw, list_h);
         let y = 92 + list_h + 10;
-        p(&a.scope.handle, 20, y, sw, 60);
-        p(&a.backend.handle, 20, y + 65, sw, 36);
+        p(&a.scope.handle, 20, y, sw, if small { 38 } else { 60 });
+        let y = if small { y - 22 } else { y };
+        let y = if short { y - 5 } else { y };
+        p(
+            &a.backend.handle,
+            20,
+            y + 65,
+            sw,
+            if short { 22 } else { 36 },
+        );
+        let y = if short { y - 23 } else { y };
         p(&a.hold_label.handle, 20, y + 112, sw, 25);
         p(&a.shortcut.handle, 20, y + 144, sw - 69, 33);
         p(&a.save_button.handle, rail - 81, y + 144, 61, 33);
@@ -431,7 +467,7 @@ impl Appearance {
                 let info = unsafe { &mut *(lp as *mut MINMAXINFO) };
                 let d = dpi(win);
                 info.ptMinTrackSize.x = px(475, d);
-                info.ptMinTrackSize.y = px(595, d);
+                info.ptMinTrackSize.y = px(535, d);
                 Some(0)
             }
             WM_DPICHANGED => {
@@ -476,6 +512,23 @@ impl Appearance {
                             r.right = px(self.rail(), dpi(win));
                         }
                         FillRect(wp as HDC, &r, c.rail.0);
+                    }
+                    let focus = GetFocus();
+                    if [
+                        &a.text.handle,
+                        &a.draft.handle,
+                        &a.targets.handle,
+                        &a.shortcut.handle,
+                    ]
+                    .iter()
+                    .any(|h| hwnd(h) == focus)
+                    {
+                        GetWindowRect(focus, &mut r);
+                        MapWindowPoints(null_mut(), win, (&raw mut r).cast(), 2);
+                        InflateRect(&mut r, 2, 2);
+                        let brush = GetStockObject(DC_BRUSH);
+                        SetDCBrushColor(wp as HDC, ACCENT);
+                        FrameRect(wp as HDC, &r, brush);
                     }
                 }
                 Some(1)

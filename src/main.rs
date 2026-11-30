@@ -105,6 +105,7 @@ pub struct App {
     armed: Cell<bool>,
     closing: Cell<bool>,
     showing_backlog: Cell<bool>,
+    display_failed: Cell<bool>,
     appearance: appearance::Appearance,
 }
 
@@ -127,6 +128,17 @@ impl App {
         let instructions = "Press a combination, then Save. Esc restores it; Delete clears it.";
         if msg == WM_SETFOCUS {
             self.delivery_status.set_text(instructions);
+            return None;
+        }
+        if msg == WM_KILLFOCUS && !self.armed.get() {
+            if let Some(ctrl) = self.controller.borrow().as_ref() {
+                if self.shortcut.text() == ctrl.binding()
+                    && self.delivery_status.text() == instructions
+                {
+                    self.delivery_status
+                        .set_text("Off. Arming starts listening to the selected source.");
+                }
+            }
             return None;
         }
         if matches!(msg, WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR) {
@@ -440,6 +452,7 @@ impl App {
                     .transcript_label
                     .set_text(&format!("Transcript · {name}")),
                 Some(Update::Ready) => {
+                    self.display_failed.set(false);
                     self.transcript_label.set_text("Transcript");
                     self.text.clear();
                     self.draft.clear();
@@ -483,7 +496,16 @@ impl App {
                 }
                 Some(Update::Text(line, paragraph)) => {
                     self.draft.clear();
-                    transcript_view::append(&self.text, &line, paragraph);
+                    if self.display_failed.get() {
+                        continue;
+                    }
+                    if !transcript_view::append(&self.text, &line, paragraph) {
+                        self.display_failed.set(true);
+                        self.stop();
+                        self.status
+                            .set_text("Transcript field is full. Capture is stopping.");
+                        continue;
+                    }
                     if self.stop_button.enabled() && !self.showing_backlog.get() {
                         self.status
                             .set_text("Transcript updated. Listening for more audio...");
@@ -500,6 +522,7 @@ impl App {
                     self.stop_button.set_enabled(false);
                     self.selection();
                     match result {
+                        Ok(()) if self.display_failed.get() => self.status.set_text("Stopped: the last text did not fit. Copy the transcript before restarting."),
                         Ok(()) => self
                             .status
                             .set_text("Stopped. You can still copy the transcript."),
@@ -557,6 +580,24 @@ fn main() {
 #[cfg(test)]
 mod backlog_ui_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "native controls with synthetic text only"]
+    fn full_field_does_not_report_success_or_replace_existing_text() {
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        app.text.set_text("First");
+        unsafe {
+            SendMessageW(
+                appearance::hwnd(&app.text.handle),
+                windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT,
+                6,
+                0,
+            );
+        }
+        assert!(!transcript_view::append(&app.text, "second", false));
+        assert_eq!(app.text.text(), "First");
+    }
 
     #[test]
     #[ignore = "opens only a synthetic app window; no audio or registered shortcuts"]
@@ -670,6 +711,30 @@ fn launch() -> anyhow::Result<()> {
                 a.appearance.button_message(&a, h.cast(), m, w)
             },
         )?);
+    }
+    for h in [
+        &app.text.handle,
+        &app.draft.handle,
+        &app.targets.handle,
+        &app.shortcut.handle,
+    ] {
+        buttons.push(nwg::bind_raw_event_handler(h, 0x10006, |h, msg, _, _| {
+            if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
+                unsafe {
+                    use windows_sys::Win32::Graphics::Gdi::{
+                        InflateRect, InvalidateRect, MapWindowPoints,
+                    };
+                    let handle = h.cast();
+                    let parent = GetParent(handle);
+                    let mut r = Default::default();
+                    GetWindowRect(handle, &mut r);
+                    MapWindowPoints(std::ptr::null_mut(), parent, (&raw mut r).cast(), 2);
+                    InflateRect(&mut r, 4, 4);
+                    InvalidateRect(parent, &r, 1);
+                }
+            }
+            None
+        })?);
     }
     // Let the edit control size its own non-client frame, rather than NWG's
     // light-colored vertical-centering bands.
