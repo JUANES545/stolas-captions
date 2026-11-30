@@ -710,6 +710,9 @@ impl App {
                     self.disarm();
                     self.draft.clear();
                     self.active.take();
+                    if self.settings_open.get() {
+                        self.appearance.layout(self);
+                    }
                     self.entire_pc.set_enabled(true);
                     self.targets.set_enabled(true);
                     self.refresh_button.set_enabled(!self.is_entire_pc());

@@ -549,7 +549,14 @@ impl Appearance {
         if settings {
             let left = if small { 22 } else { (w / 8).clamp(32, 152) };
             let width = (w - 2 * left).min(770);
-            p(&a.settings_title.handle, left, 20, width, 42);
+            p(&a.settings_title.handle, left, 16, width - 100, 40);
+            vis(&[&a.source_state.handle], true);
+            p(&a.source_state.handle, left, 57, width - 100, 22);
+            let active = a.active.borrow().is_some();
+            vis(&[&a.stop_button.handle], active);
+            if active {
+                p(&a.stop_button.handle, left + width - 85, 24, 85, 34);
+            }
             p(&a.opacity_label.handle, left + 18, 90, width - 120, 28);
             p(&a.opacity_value.handle, left + width - 78, 90, 58, 27);
             p(&a.opacity_slider.handle, left + 16, 127, width - 174, 36);
