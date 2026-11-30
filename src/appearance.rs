@@ -143,13 +143,11 @@ impl Appearance {
             let props: IAccPropServices =
                 CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER)?;
             for (control, name) in [
-                (&a.targets.handle, "Window to transcribe"),
                 (&a.text.handle, "Confirmed transcript"),
                 (&a.draft.handle, "Live draft"),
                 (&a.shortcut.handle, "Hold-to-type shortcut"),
                 (&a.smaller_button.handle, "Smaller transcript text"),
                 (&a.larger_button.handle, "Larger transcript text"),
-                (&a.save_button.handle, "Save shortcut"),
                 (&a.all_button.handle, "Copy all confirmed text"),
             ] {
                 props.SetHwndPropStr(
@@ -161,6 +159,12 @@ impl Appearance {
                 )?;
             }
             SendMessageW(hwnd(&a.text.handle), EM_SETLIMITTEXT, 0x7fff_fffe, 0);
+            let draft = hwnd(&a.draft.handle);
+            SetWindowLongW(
+                draft,
+                GWL_STYLE,
+                (GetWindowLongW(draft, GWL_STYLE) & !3) | ES_CENTER,
+            );
         }
         self.apply_theme(a);
         self.set_fonts(a)?;
@@ -259,6 +263,15 @@ impl Appearance {
             (&a.larger_button.handle, 0),
             (&a.panel_button.handle, 0),
             (&a.draft_hint.handle, 0),
+            (&a.picker_title.handle, 2),
+            (&a.picker_note.handle, 0),
+            (&a.prev.handle, 0),
+            (&a.next.handle, 0),
+            (&a.back.handle, 0),
+            (&a.card0.handle, 1),
+            (&a.card1.handle, 1),
+            (&a.card2.handle, 1),
+            (&a.cancel.handle, 0),
         ] {
             unsafe {
                 SendMessageW(hwnd(handle), WM_SETFONT, fonts[index].handle as usize, 1);
@@ -329,7 +342,10 @@ impl Appearance {
             288
         }
     }
-    fn layout(&self, a: &App) {
+    pub fn high_contrast(&self) -> bool {
+        self.hc.get()
+    }
+    pub fn layout(&self, a: &App) {
         if self.layout_busy.replace(true) {
             return;
         }
@@ -344,8 +360,9 @@ impl Appearance {
         self.narrow.set(w < 775);
         let small = self.narrow.get();
         let reading = self.reading.get();
-        let controls = !reading;
-        let transcript = !small || reading;
+        let picking = a.picker.open.get();
+        let controls = !reading && !picking;
+        let transcript = (!small || reading) && !picking;
         let rail = if small { w } else { 288 };
         let x = if controls && !small { rail + 24 } else { 22 };
         let rw = w - x - 22;
@@ -362,8 +379,6 @@ impl Appearance {
             &[
                 &a.title.handle,
                 &a.targets.handle,
-                &a.entire_pc.handle,
-                &a.refresh_button.handle,
                 &a.scope.handle,
                 &a.backend.handle,
                 &a.hold_label.handle,
@@ -388,36 +403,97 @@ impl Appearance {
             ],
             transcript,
         );
+        vis(
+            &[
+                &a.panel_button.handle,
+                &a.source_state.handle,
+                &a.status.handle,
+                &a.start_button.handle,
+                &a.stop_button.handle,
+            ],
+            !picking,
+        );
+        vis(
+            &[
+                &a.entire_pc.handle,
+                &a.back.handle,
+                &a.refresh_button.handle,
+                &a.picker_title.handle,
+                &a.picker_note.handle,
+                &a.prev.handle,
+                &a.next.handle,
+            ],
+            picking,
+        );
+        vis(&[&a.cancel.handle], controls && a.editing.get());
+        unsafe {
+            let edit = hwnd(&a.shortcut.handle);
+            let style = GetWindowLongW(edit, GWL_STYLE) as u32;
+            let wanted = if a.editing.get() {
+                style | WS_TABSTOP
+            } else {
+                style & !WS_TABSTOP
+            };
+            if style != wanted {
+                SetWindowLongW(edit, GWL_STYLE, wanted as i32);
+            }
+        }
+        vis(&[&a.draft_hint.handle], false);
+        let count = a.picker.rows();
+        vis(
+            &[&a.prev.handle, &a.next.handle],
+            picking && a.picker.pages() > 1,
+        );
+        for (i, b) in a.cards().iter().enumerate() {
+            vis(&[&b.handle], picking && i < count);
+        }
+        if picking {
+            let m = 24;
+            let gap = 12;
+            let cw = (w - 2 * m - gap) / 2;
+            let ch = (h - 142 - gap) / 2;
+            p(&a.picker_title.handle, m, 18, w - 145, 38);
+            p(&a.picker_note.handle, m, 59, w - 150, 24);
+            p(&a.back.handle, w - 113, 23, 89, 34);
+            let cards = [&a.entire_pc, &a.card0, &a.card1, &a.card2];
+            let mut rects = Vec::new();
+            for (i, b) in cards.iter().enumerate() {
+                let x = m + i as i32 % 2 * (cw + gap);
+                let y = 91 + i as i32 / 2 * (ch + gap);
+                p(&b.handle, x, y, cw, ch);
+                if i > 0 {
+                    rects.push(RECT {
+                        left: px(x + 8, d),
+                        top: px(y + 8, d),
+                        right: px(x + cw - 8, d),
+                        bottom: px(y + ch - 40, d),
+                    });
+                }
+            }
+            p(&a.refresh_button.handle, m, h - 44, 95, 32);
+            p(&a.prev.handle, w - 219, h - 44, 95, 32);
+            p(&a.next.handle, w - 119, h - 44, 95, 32);
+            a.picker.thumbnails(a, &rects);
+            self.layout_busy.set(false);
+            return;
+        }
         let sw = rail - 40;
-        p(&a.title.handle, 20, 19, sw - 83, 28);
-        p(&a.refresh_button.handle, rail - 102, 14, 82, 32);
-        p(&a.entire_pc.handle, 20, 55, sw, 30);
-        let short = h < 560;
-        let list_h = (h - 456 - if small { 48 } else { 0 }).clamp(if short { 42 } else { 72 }, 200);
-        p(&a.targets.handle, 20, 92, sw, list_h);
-        let y = 92 + list_h + 10;
-        p(&a.scope.handle, 20, y, sw, if small { 38 } else { 60 });
-        let y = if small { y - 22 } else { y };
-        let y = if short { y - 5 } else { y };
+        p(&a.title.handle, 20, 24, sw, 28);
+        p(&a.targets.handle, 20, 63, sw, 52);
+        p(&a.scope.handle, 20, 122, sw, 25);
+        p(&a.backend.handle, 20, 152, sw, 38);
+        p(&a.hold_label.handle, 20, 213, sw, 25);
+        p(&a.shortcut.handle, 20, 251, sw - 83, 43);
+        p(&a.save_button.handle, rail - 94, 251, 74, 43);
         p(
-            &a.backend.handle,
+            &a.arm_button.handle,
             20,
-            y + 65,
-            sw,
-            if short { 22 } else { 36 },
+            306,
+            if a.editing.get() { sw - 84 } else { sw },
+            35,
         );
-        let y = if short { y - 23 } else { y };
-        p(&a.hold_label.handle, 20, y + 112, sw, 25);
-        p(&a.shortcut.handle, 20, y + 144, sw - 69, 33);
-        p(&a.save_button.handle, rail - 81, y + 144, 61, 33);
-        p(&a.arm_button.handle, 20, y + 185, sw, 35);
-        p(
-            &a.delivery_status.handle,
-            20,
-            y + 228,
-            sw,
-            (h - y - 234 - if small { 117 } else { 0 }).max(45),
-        );
+        p(&a.cancel.handle, rail - 94, 306, 74, 35);
+        p(&a.delivery_status.handle, 20, 351, sw, 75);
         if transcript {
             p(&a.transcript_label.handle, x, 17, rw - 155, 40);
             p(&a.panel_button.handle, w - 170, 19, 148, 32);
@@ -460,8 +536,28 @@ impl Appearance {
             WM_SIZE => {
                 if wp != SIZE_MINIMIZED as usize {
                     self.layout(a);
+                } else {
+                    a.picker.clear_previews();
                 }
                 None
+            }
+            WM_TIMER if wp == crate::picker::VALIDATE => {
+                a.picker.check(a);
+                Some(0)
+            }
+            WM_TIMER if wp == crate::picker::FADE => {
+                unsafe {
+                    if a.picker
+                        .changed
+                        .get()
+                        .is_none_or(|t| t.elapsed().as_millis() > 160)
+                    {
+                        a.picker.changed.set(None);
+                        KillTimer(win, wp);
+                    }
+                    InvalidateRect(hwnd(&a.targets.handle), null(), 0);
+                }
+                Some(0)
             }
             WM_GETMINMAXINFO => {
                 let info = unsafe { &mut *(lp as *mut MINMAXINFO) };
@@ -497,6 +593,7 @@ impl Appearance {
             }
             REAPPLY => {
                 self.apply_theme(a);
+                self.layout(a);
                 Some(0)
             }
             _ if self.hc.get() => None,
@@ -507,7 +604,7 @@ impl Appearance {
                 unsafe {
                     GetClientRect(win, &mut r);
                     FillRect(wp as HDC, &r, c.canvas.0);
-                    if !self.reading.get() {
+                    if !self.reading.get() && !a.picker.open.get() {
                         if !self.narrow.get() {
                             r.right = px(self.rail(), dpi(win));
                         }
@@ -606,7 +703,10 @@ impl Appearance {
             let mut r = RECT::default();
             GetClientRect(handle, &mut r);
             let enabled = IsWindowEnabled(handle) != 0;
-            let check = handle == hwnd(&a.entire_pc.handle);
+            let pc = handle == hwnd(&a.entire_pc.handle);
+            let card = pc || a.cards().iter().any(|b| hwnd(&b.handle) == handle);
+            let keys = handle == hwnd(&a.shortcut.handle);
+            let source = handle == hwnd(&a.targets.handle);
             let primary = handle == hwnd(&a.start_button.handle) && enabled;
             let pressed = SendMessageW(handle, BM_GETSTATE, 0, 0) & BST_PUSHED as isize != 0;
             let brush = GetStockObject(DC_BRUSH);
@@ -618,8 +718,18 @@ impl Appearance {
             GetCursorPos(&mut cursor);
             ScreenToClient(handle, &mut cursor);
             let hovered = enabled && PtInRect(&r, cursor) != 0;
-            let bg = if check {
-                RAIL
+            let bg = if keys {
+                if a.editing.get() { FIELD } else { RAIL }
+            } else if source && a.picker.changed.get().is_some() {
+                let elapsed = a
+                    .picker
+                    .changed
+                    .get()
+                    .unwrap()
+                    .elapsed()
+                    .as_millis()
+                    .min(160) as u32;
+                rgb(48, 60 + (160 - elapsed) / 5, 71 + (160 - elapsed) / 8)
             } else if pressed {
                 EDGE
             } else if primary {
@@ -631,34 +741,8 @@ impl Appearance {
             };
             fill(&r, bg);
             let mut txt = r;
-            if check {
-                let side = px(17, dpi(handle));
-                let y = (r.bottom - side) / 2;
-                let mut boxrect = RECT {
-                    left: 1,
-                    top: y,
-                    right: 1 + side,
-                    bottom: y + side,
-                };
-                fill(&boxrect, if enabled { EDGE } else { MUTED });
-                InflateRect(&mut boxrect, -2, -2);
-                let checked = SendMessageW(handle, BM_GETCHECK, 0, 0) != 0;
-                fill(&boxrect, if checked { ACCENT } else { RAIL });
-                if checked {
-                    SetBkMode(dc, TRANSPARENT as i32);
-                    SetTextColor(dc, CANVAS);
-                    DrawTextW(
-                        dc,
-                        wide("✓").as_ptr(),
-                        1,
-                        &mut boxrect,
-                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                    );
-                }
-                txt.left = side + px(9, dpi(handle));
-            }
-            let mut name = [0u16; 96];
-            let n = GetWindowTextW(handle, name.as_mut_ptr(), 96);
+            let mut name = [0u16; 512];
+            let n = GetWindowTextW(handle, name.as_mut_ptr(), 512);
             let font = SendMessageW(handle, WM_GETFONT, 0, 0);
             SelectObject(dc, font as _);
             SetBkMode(dc, TRANSPARENT as i32);
@@ -672,13 +756,99 @@ impl Appearance {
                     MUTED
                 },
             );
-            DrawTextW(
-                dc,
-                name.as_ptr(),
-                n,
-                &mut txt,
-                DT_SINGLELINE | DT_VCENTER | if check { DT_LEFT } else { DT_CENTER },
-            );
+            let d = dpi(handle);
+            if card
+                || source
+                || handle == hwnd(&a.start_button.handle)
+                || handle == hwnd(&a.stop_button.handle)
+            {
+                // A shared 24-unit line grid for window, monitor and transport symbols.
+                let unit = if card { px(2, d) } else { px(1, d) };
+                let (x, y) = if card {
+                    (
+                        r.right / 2 - 12 * unit,
+                        (r.bottom - px(38, d)) / 2 - 12 * unit,
+                    )
+                } else {
+                    (px(8, d), r.bottom / 2 - 12 * unit)
+                };
+                let line = |pts: &[(i32, i32)]| {
+                    MoveToEx(dc, x + pts[0].0 * unit, y + pts[0].1 * unit, null_mut());
+                    for &(xx, yy) in &pts[1..] {
+                        LineTo(dc, x + xx * unit, y + yy * unit);
+                    }
+                };
+                let pen = CreatePen(PS_SOLID, px(2, d), if primary { CANVAS } else { ACCENT });
+                let old = SelectObject(dc, pen);
+                if card || source {
+                    line(&[(2, 4), (22, 4), (22, 18), (2, 18), (2, 4)]);
+                    if pc || (source && a.is_entire_pc()) {
+                        line(&[(5, 12), (8, 12), (10, 8), (13, 15), (15, 11), (19, 11)]);
+                        line(&[(12, 18), (12, 21)]);
+                        line(&[(7, 21), (17, 21)]);
+                    } else {
+                        line(&[(2, 8), (22, 8)]);
+                    }
+                } else if handle == hwnd(&a.start_button.handle) {
+                    line(&[(7, 5), (18, 12), (7, 19), (7, 5)])
+                } else {
+                    line(&[(6, 6), (18, 6), (18, 18), (6, 18), (6, 6)])
+                }
+                SelectObject(dc, old);
+                DeleteObject(pen);
+                if card {
+                    txt.top = r.bottom - px(38, d);
+                    txt.left += px(12, d);
+                    txt.right -= px(12, d);
+                } else {
+                    txt.left += px(38, d);
+                    txt.right -= px(3, d);
+                }
+            }
+            if keys {
+                let s = String::from_utf16_lossy(&name[..n as usize]);
+                let mut x = px(2, d);
+                for key in s
+                    .split('+')
+                    .filter(|s| !s.is_empty())
+                    .chain(if s.is_empty() { Some("Not set") } else { None })
+                {
+                    let chars = wide(key);
+                    let mut sz = Default::default();
+                    GetTextExtentPoint32W(dc, chars.as_ptr(), (chars.len() - 1) as i32, &mut sz);
+                    let mut tile = RECT {
+                        left: x,
+                        top: px(6, d),
+                        right: x + sz.cx + px(11, d),
+                        bottom: r.bottom - px(6, d),
+                    };
+                    fill(&tile, if a.editing.get() { ACCENT } else { BUTTON });
+                    SetTextColor(dc, if a.editing.get() { CANVAS } else { INK });
+                    DrawTextW(
+                        dc,
+                        chars.as_ptr(),
+                        (chars.len() - 1) as i32,
+                        &mut tile,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                    x = tile.right + px(4, d);
+                }
+            } else {
+                DrawTextW(
+                    dc,
+                    name.as_ptr(),
+                    n,
+                    &mut txt,
+                    DT_SINGLELINE
+                        | DT_VCENTER
+                        | DT_END_ELLIPSIS
+                        | if card || source {
+                            DT_LEFT | DT_NOPREFIX
+                        } else {
+                            DT_CENTER
+                        },
+                );
+            }
             if GetFocus() == handle {
                 InflateRect(&mut r, -2, -2);
                 SetDCBrushColor(dc, if primary { CANVAS } else { ACCENT });

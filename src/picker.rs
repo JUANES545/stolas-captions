@@ -1,0 +1,296 @@
+use crate::{
+    App,
+    appearance::hwnd,
+    targets::{self, AudioSource, Target},
+};
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT, SIZE},
+    Graphics::Dwm::*,
+    UI::WindowsAndMessaging::*,
+};
+
+struct Thumbnail(isize);
+impl Drop for Thumbnail {
+    fn drop(&mut self) {
+        unsafe {
+            DwmUnregisterThumbnail(self.0);
+        }
+    }
+}
+#[derive(Default)]
+pub struct Picker {
+    pub open: Cell<bool>,
+    items: RefCell<Vec<Target>>,
+    page: Cell<usize>,
+    thumbs: RefCell<Vec<Thumbnail>>,
+    shapes: RefCell<Vec<Option<(i32, i32)>>>,
+    pub selected: RefCell<Option<AudioSource>>,
+    pub changed: Cell<Option<Instant>>,
+}
+const PER_PAGE: usize = 3;
+pub const VALIDATE: usize = 732;
+pub const FADE: usize = 733;
+fn fit(r: RECT, s: SIZE) -> Option<RECT> {
+    let (w, h) = (i64::from(r.right - r.left), i64::from(r.bottom - r.top));
+    if w < 1 || h < 1 || s.cx < 1 || s.cy < 1 {
+        return None;
+    }
+    let (sw, sh) = (i64::from(s.cx), i64::from(s.cy));
+    let (iw, ih) = if w * sh <= h * sw {
+        (w, w * sh / sw)
+    } else {
+        (h * sw / sh, h)
+    };
+    let x = r.left + (w - iw) as i32 / 2;
+    let y = r.top + (h - ih) as i32 / 2;
+    Some(RECT {
+        left: x,
+        top: y,
+        right: x + iw as i32,
+        bottom: y + ih as i32,
+    })
+}
+impl Picker {
+    pub fn rows(&self) -> usize {
+        self.items
+            .borrow()
+            .len()
+            .saturating_sub(self.page.get() * PER_PAGE)
+            .min(PER_PAGE)
+    }
+    pub fn clear_previews(&self) {
+        self.thumbs.borrow_mut().clear();
+        self.shapes.borrow_mut().clear();
+    }
+    pub fn source_title(&self) -> String {
+        match self.selected.borrow().as_ref() {
+            Some(AudioSource::Window(t)) => t.title().into(),
+            Some(AudioSource::EntirePc) => "Entire PC audio".into(),
+            None => "Choose source".into(),
+        }
+    }
+    pub fn pages(&self) -> usize {
+        self.items.borrow().len().div_ceil(PER_PAGE).max(1)
+    }
+    pub fn show(&self, a: &App) {
+        if a.active.borrow().is_some() {
+            return;
+        }
+        a.finish_edit(false);
+        self.open.set(true);
+        self.reload(a);
+        if self.rows() > 0 {
+            a.card0.set_focus();
+        } else {
+            a.back.set_focus();
+        }
+    }
+    pub fn reload(&self, a: &App) {
+        self.clear_previews();
+        self.page.set(0);
+        match targets::list() {
+            Ok(ts) => {
+                self.items.replace(ts);
+            }
+            Err(e) => {
+                self.items.borrow_mut().clear();
+                a.picker_note.set_text(&format!("Cannot list windows: {e}"));
+                a.appearance.layout(a);
+                return;
+            }
+        }
+        self.present(a);
+    }
+    pub fn navigate(&self, a: &App, delta: isize) {
+        let next = self
+            .page
+            .get()
+            .saturating_add_signed(delta)
+            .min(self.pages() - 1);
+        if next != self.page.replace(next) {
+            self.present(a);
+        }
+    }
+    fn present(&self, a: &App) {
+        let items = self.items.borrow();
+        let offset = self.page.get() * PER_PAGE;
+        for (i, b) in a.cards().iter().enumerate() {
+            if let Some(t) = items.get(offset + i) {
+                b.set_text(t.title());
+            }
+        }
+        a.picker_note.set_text(&if self.pages() == 1 {
+            format!("{} windows", items.len())
+        } else {
+            format!(
+                "{} windows   ·   Page {} of {}",
+                items.len(),
+                self.page.get() + 1,
+                self.pages()
+            )
+        });
+        a.prev.set_enabled(offset != 0);
+        a.next.set_enabled(self.page.get() + 1 < self.pages());
+        drop(items);
+        a.appearance.layout(a);
+    }
+    pub fn choose(&self, a: &App, card: Option<usize>) {
+        if !self.open.get() {
+            return;
+        }
+        let source = match card {
+            None => AudioSource::EntirePc,
+            Some(i) => {
+                let Some(t) = self
+                    .items
+                    .borrow()
+                    .get(self.page.get() * PER_PAGE + i)
+                    .cloned()
+                else {
+                    return;
+                };
+                if t.open().is_err() {
+                    self.reload(a);
+                    a.picker_note
+                        .set_text("That window closed. Choose another.");
+                    return;
+                }
+                AudioSource::Window(t)
+            }
+        };
+        self.selected.replace(Some(source));
+        self.close(a);
+        a.targets.set_text(&self.source_title());
+        a.selection();
+        a.scope.set_text(if a.is_entire_pc() {
+            "All apps and notifications"
+        } else {
+            "Includes child processes"
+        });
+        a.status.set_text("Ready");
+        let mut motion = 0i32;
+        unsafe {
+            if !a.appearance.high_contrast()
+                && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut motion).cast(), 0)
+                    != 0
+                && motion != 0
+            {
+                self.changed.set(Some(Instant::now()));
+                SetTimer(hwnd(&a.window.handle), FADE, 16, None);
+            }
+        }
+    }
+    pub fn close(&self, a: &App) {
+        self.clear_previews();
+        self.open.set(false);
+        self.items.borrow_mut().clear();
+        a.appearance.layout(a);
+        a.targets.set_focus();
+    }
+    pub fn check(&self, a: &App) {
+        if self.open.get() {
+            let offset = self.page.get() * PER_PAGE;
+            if self
+                .items
+                .borrow()
+                .iter()
+                .skip(offset)
+                .take(PER_PAGE)
+                .any(|t| t.open().is_err())
+            {
+                self.reload(a);
+            } else if !a.appearance.high_contrast()
+                && unsafe { IsIconic(hwnd(&a.window.handle)) == 0 }
+                && self
+                    .items
+                    .borrow()
+                    .iter()
+                    .skip(offset)
+                    .take(PER_PAGE)
+                    .map(shape)
+                    .ne(self.shapes.borrow().iter().copied())
+            {
+                a.appearance.layout(a);
+            }
+        }
+        if a.active.borrow().is_none() {
+            let gone = matches!(self.selected.borrow().as_ref(),Some(AudioSource::Window(t)) if t.open().is_err());
+            if gone {
+                self.selected.take();
+                a.targets.set_text("Choose source");
+                a.scope.set_text("");
+                a.status.set_text("Window closed. Choose a new source.");
+                a.selection();
+            }
+        }
+    }
+    pub fn thumbnails(&self, a: &App, rects: &[RECT]) {
+        self.clear_previews();
+        let dest = hwnd(&a.window.handle);
+        unsafe {
+            if !self.open.get() || a.appearance.high_contrast() || IsIconic(dest) != 0 {
+                return;
+            }
+            for (target, r) in self
+                .items
+                .borrow()
+                .iter()
+                .skip(self.page.get() * PER_PAGE)
+                .take(PER_PAGE)
+                .zip(rects)
+            {
+                let shape = shape(target);
+                self.shapes.borrow_mut().push(shape);
+                if shape.is_none() || target.open().is_err() {
+                    continue;
+                }
+                let Some(th) = register(dest, target.hwnd(), *r) else {
+                    continue;
+                };
+                self.thumbs.borrow_mut().push(th);
+            }
+        }
+    }
+}
+fn shape(t: &Target) -> Option<(i32, i32)> {
+    let h = t.hwnd();
+    unsafe {
+        let mut affinity = 0;
+        let mut r = RECT::default();
+        let mut cloaked = 0u32;
+        if IsWindowVisible(h) == 0
+            || IsIconic(h) != 0
+            || GetWindowRect(h, &mut r) == 0
+            || (GetWindowDisplayAffinity(h, &mut affinity) != 0 && affinity != 0)
+            || (DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4) >= 0
+                && cloaked != 0)
+        {
+            return None;
+        }
+        Some((r.right - r.left, r.bottom - r.top))
+    }
+}
+unsafe fn register(dest: HWND, source: HWND, r: RECT) -> Option<Thumbnail> {
+    unsafe {
+        let mut h = 0;
+        if DwmRegisterThumbnail(dest, source, &mut h) < 0 {
+            return None;
+        }
+        let th = Thumbnail(h);
+        let mut size = SIZE::default();
+        if DwmQueryThumbnailSourceSize(h, &mut size) < 0 {
+            return None;
+        }
+        let props = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE,
+            rcDestination: fit(r, size)?,
+            fVisible: 1,
+            ..Default::default()
+        };
+        (DwmUpdateThumbnailProperties(h, &props) >= 0).then_some(th)
+    }
+}

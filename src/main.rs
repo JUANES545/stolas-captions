@@ -4,6 +4,7 @@ mod appearance;
 mod audio;
 mod engine;
 mod hold_to_type;
+mod picker;
 mod preview;
 mod targets;
 mod transcript_view;
@@ -21,7 +22,7 @@ use std::{
     },
     thread,
 };
-use targets::{AudioSource, Target};
+use targets::AudioSource;
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 struct Session {
@@ -38,15 +39,37 @@ pub struct App {
     #[nwg_control(text: "Audio source")]
     title: nwg::Label,
     #[nwg_control(text: "Entire PC audio", position: (407, 10), size: (200, 26))]
-    #[nwg_events(OnButtonClick: [App::mode_changed])]
-    entire_pc: nwg::CheckBox,
-    #[nwg_control(position: (16, 40), size: (560, 118))]
-    #[nwg_events(OnListBoxSelect: [App::selection])]
-    targets: nwg::ListBox<Target>,
+    #[nwg_events(OnButtonClick: [App::pick_pc])]
+    entire_pc: nwg::Button,
+    #[nwg_control(text: "Choose source")]
+    #[nwg_events(OnButtonClick: [App::open_picker])]
+    targets: nwg::Button,
+    #[nwg_control(text:"Window")]
+    #[nwg_events(OnButtonClick:[App::pick0])]
+    card0: nwg::Button,
+    #[nwg_control(text:"Window")]
+    #[nwg_events(OnButtonClick:[App::pick1])]
+    card1: nwg::Button,
+    #[nwg_control(text:"Window")]
+    #[nwg_events(OnButtonClick:[App::pick2])]
+    card2: nwg::Button,
+    #[nwg_control(text:"Previous")]
+    #[nwg_events(OnButtonClick:[App::previous])]
+    prev: nwg::Button,
+    #[nwg_control(text:"Next")]
+    #[nwg_events(OnButtonClick:[App::next_page])]
+    next: nwg::Button,
+    #[nwg_control(text:"Back")]
+    #[nwg_events(OnButtonClick:[App::back])]
+    back: nwg::Button,
+    #[nwg_control(text:"Choose audio source")]
+    picker_title: nwg::Label,
+    #[nwg_control(text:"")]
+    picker_note: nwg::Label,
     #[nwg_control(text: "Refresh", position: (585, 40), size: (96, 27))]
     #[nwg_events(OnButtonClick: [App::refresh])]
     refresh_button: nwg::Button,
-    #[nwg_control(text: "Window audio includes its child processes. Chrome can include other tabs.")]
+    #[nwg_control(text: "")]
     scope: nwg::Label,
     #[nwg_control(text: "English / Spanish · Local")]
     backend: nwg::Label,
@@ -78,13 +101,16 @@ pub struct App {
     hold_label: nwg::Label,
     #[nwg_control(position: (16, 561), size: (160, 26), readonly: true, placeholder_text: Some("Press shortcut"))]
     shortcut: nwg::TextInput,
-    #[nwg_control(text: "Save", position: (185, 560), size: (120, 28))]
-    #[nwg_events(OnButtonClick: [App::save_shortcut])]
+    #[nwg_control(text: "Change", position: (185, 560), size: (120, 28))]
+    #[nwg_events(OnButtonClick: [App::edit_or_save])]
     save_button: nwg::Button,
+    #[nwg_control(text:"Cancel")]
+    #[nwg_events(OnButtonClick:[App::cancel_edit])]
+    cancel: nwg::Button,
     #[nwg_control(text: "Arm && listen", position: (314, 560), size: (140, 28), enabled: false)]
     #[nwg_events(OnButtonClick: [App::toggle_arm])]
     arm_button: nwg::Button,
-    #[nwg_control(text: "Off. Arming starts listening to the selected source.", position: (16, 596), size: (665, 46))]
+    #[nwg_control(text: "Off", position: (16, 596), size: (665, 46))]
     delivery_status: nwg::Label,
     #[nwg_control(text: "A−")]
     #[nwg_events(OnButtonClick: [App::smaller])]
@@ -95,7 +121,7 @@ pub struct App {
     #[nwg_control(text: "Reading view")]
     #[nwg_events(OnButtonClick: [App::toggle_panel])]
     panel_button: nwg::Button,
-    #[nwg_control(text: "Words may change until confirmed.")]
+    #[nwg_control(text: "")]
     draft_hint: nwg::Label,
     #[nwg_control(parent: window)]
     #[nwg_events(OnNotice: [App::receive])]
@@ -107,9 +133,65 @@ pub struct App {
     showing_backlog: Cell<bool>,
     display_failed: Cell<bool>,
     appearance: appearance::Appearance,
+    picker: picker::Picker,
+    editing: Cell<bool>,
 }
 
 impl App {
+    fn cards(&self) -> [&nwg::Button; 3] {
+        [&self.card0, &self.card1, &self.card2]
+    }
+    fn open_picker(&self) {
+        self.picker.show(self)
+    }
+    fn back(&self) {
+        self.picker.close(self)
+    }
+    fn pick_pc(&self) {
+        self.picker.choose(self, None)
+    }
+    fn pick0(&self) {
+        self.picker.choose(self, Some(0))
+    }
+    fn pick1(&self) {
+        self.picker.choose(self, Some(1))
+    }
+    fn pick2(&self) {
+        self.picker.choose(self, Some(2))
+    }
+    fn previous(&self) {
+        self.picker.navigate(self, -1)
+    }
+    fn next_page(&self) {
+        self.picker.navigate(self, 1)
+    }
+    fn edit_or_save(&self) {
+        if self.editing.get() {
+            self.save_shortcut();
+            return;
+        }
+        self.editing.set(true);
+        self.save_button.set_text("Save");
+        self.arm_button.set_enabled(false);
+        self.appearance.layout(self);
+        self.shortcut.set_focus();
+    }
+    fn cancel_edit(&self) {
+        self.finish_edit(false);
+        self.save_button.set_focus();
+    }
+    fn finish_edit(&self, saved: bool) {
+        if self.editing.replace(false) {
+            if let Some(ctrl) = self.controller.borrow().as_ref() {
+                self.shortcut.set_text(&ctrl.binding());
+            }
+            self.save_button.set_text("Change");
+            self.delivery_status
+                .set_text(if saved { "Saved · Off" } else { "Off" });
+            self.appearance.layout(self);
+            self.selection();
+        }
+    }
     fn smaller(&self) {
         self.appearance.zoom(self, -1);
     }
@@ -117,28 +199,21 @@ impl App {
         self.appearance.zoom(self, 1);
     }
     fn toggle_panel(&self) {
+        self.finish_edit(false);
         self.appearance.toggle(self);
     }
     fn recorder_message(&self, msg: u32, key: usize, bits: isize) -> Option<isize> {
+        if !self.editing.get() {
+            return None;
+        }
         // The dialog loop normally consumes Esc before the focused edit gets it.
         // Keep Tab/Shift+Tab available for keyboard navigation.
         if msg == WM_GETDLGCODE && key != 0 && key != VK_TAB as usize {
             return Some(4); // DLGC_WANTMESSAGE
         }
-        let instructions = "Press a combination, then Save. Esc restores it; Delete clears it.";
+        let instructions = "Press keys · Esc to cancel · Delete to clear";
         if msg == WM_SETFOCUS {
             self.delivery_status.set_text(instructions);
-            return None;
-        }
-        if msg == WM_KILLFOCUS && !self.armed.get() {
-            if let Some(ctrl) = self.controller.borrow().as_ref() {
-                if self.shortcut.text() == ctrl.binding()
-                    && self.delivery_status.text() == instructions
-                {
-                    self.delivery_status
-                        .set_text("Off. Arming starts listening to the selected source.");
-                }
-            }
             return None;
         }
         if matches!(msg, WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR) {
@@ -172,10 +247,7 @@ impl App {
             self.delivery_status
                 .set_text("Windows-key shortcuts are reserved. Choose another combination.");
         } else if key == VK_ESCAPE && mods == 0 {
-            if let Some(ctrl) = self.controller.borrow().as_ref() {
-                self.shortcut.set_text(&ctrl.binding());
-            }
-            self.delivery_status.set_text("Shortcut change cancelled.");
+            self.cancel_edit();
         } else if key == VK_DELETE && mods == 0 {
             self.shortcut.set_text("");
             self.delivery_status
@@ -184,8 +256,7 @@ impl App {
             match hold_to_type::Binding::shortcut_name(key as u32, mods) {
                 Ok(name) => {
                     self.shortcut.set_text(&name);
-                    self.delivery_status
-                        .set_text("New combination. Press Save to keep it.");
+                    self.delivery_status.set_text("Unsaved shortcut");
                 }
                 Err(e) => self.delivery_status.set_text(&e.to_string()),
             }
@@ -213,9 +284,8 @@ impl App {
             match ctrl.configure(self.shortcut.text().trim()) {
                 Ok(()) => {
                     self.shortcut.set_text(&ctrl.binding());
-                    self.delivery_status.set_text(
-                        "Shortcut saved, not armed. Choose an audio source and arm when ready.",
-                    );
+                    self.finish_edit(true);
+                    self.save_button.set_focus();
                 }
                 Err(e) => {
                     self.shortcut.set_text(&ctrl.binding());
@@ -230,9 +300,7 @@ impl App {
         if self.armed.replace(false) {
             if let Some(ctrl) = self.controller.borrow().as_ref() {
                 match ctrl.arm(false) {
-                    Ok(()) => self
-                        .delivery_status
-                        .set_text("Shortcut off. External typing stopped."),
+                    Ok(()) => self.delivery_status.set_text("Off"),
                     Err(e) => self
                         .delivery_status
                         .set_text(&format!("Cannot unregister shortcut: {e:#}")),
@@ -280,10 +348,8 @@ impl App {
                 return;
             }
             self.shortcut.set_text(&ctrl.binding());
-            self.delivery_status.set_text(&format!(
-                "Armed: {} is reserved until disarmed. Hold it in an editable field to send app audio as text.",
-                ctrl.binding()
-            ));
+            self.delivery_status
+                .set_text("Armed · Hold in a text field");
         }
         self.armed.set(true);
         self.arm_button.set_text("Disarm");
@@ -297,57 +363,17 @@ impl App {
     }
 
     fn refresh(&self) {
-        match targets::list() {
-            Ok(items) => {
-                let count = items.len();
-                if count == 0 {
-                    self.status
-                        .set_text("No windows found. Open an app and refresh.");
-                } else {
-                    self.status.set_text(&format!(
-                        "Available windows: {count}. Select one, then press Start."
-                    ));
-                }
-                self.targets.set_collection(items);
-                self.targets.set_selection(None);
-            }
-            Err(e) => {
-                self.targets.set_collection(Vec::new());
-                self.status.set_text(&e.to_string());
-            }
+        if self.picker.open.get() {
+            self.picker.reload(self);
         }
-        self.selection();
     }
 
     fn is_entire_pc(&self) -> bool {
-        self.entire_pc.check_state() == nwg::CheckBoxState::Checked
+        matches!(*self.picker.selected.borrow(), Some(AudioSource::EntirePc))
     }
 
     fn selected_source(&self) -> Option<AudioSource> {
-        if self.is_entire_pc() {
-            return Some(AudioSource::EntirePc);
-        }
-        self.targets
-            .selection()
-            .and_then(|i| self.targets.collection().get(i).cloned())
-            .map(AudioSource::Window)
-    }
-
-    fn mode_changed(&self) {
-        let all = self.is_entire_pc();
-        self.targets.set_enabled(!all);
-        self.refresh_button.set_enabled(!all);
-        self.scope.set_text(if all {
-            "All apps and notifications. Microphone off."
-        } else {
-            "Window audio includes its child processes. Chrome can include other tabs."
-        });
-        self.status.set_text(if all {
-            "Ready for entire PC audio. Press Start or Arm & listen."
-        } else {
-            "Select a window, then press Start or Arm & listen."
-        });
-        self.selection();
+        self.picker.selected.borrow().clone()
     }
 
     fn source_badge(&self, state: &str) {
@@ -366,11 +392,11 @@ impl App {
     }
 
     fn selection(&self) {
-        let available = self.is_entire_pc() || self.targets.selection().is_some();
+        let available = self.picker.selected.borrow().is_some();
         self.start_button
             .set_enabled(available && self.active.borrow().is_none());
         self.arm_button
-            .set_enabled(available && self.controller.borrow().is_some());
+            .set_enabled(available && !self.editing.get() && self.controller.borrow().is_some());
         if self.active.borrow().is_none() {
             self.source_badge("Idle");
         }
@@ -459,9 +485,9 @@ impl App {
                     if self.stop_button.enabled() {
                         self.source_badge("Listening");
                         self.status.set_text(if self.is_entire_pc() {
-                            "Waiting for audio from the entire PC..."
+                            "Waiting for playback…"
                         } else {
-                            "Waiting for audio from the selected app..."
+                            "Waiting for playback…"
                         });
                     }
                 }
@@ -507,8 +533,7 @@ impl App {
                         continue;
                     }
                     if self.stop_button.enabled() && !self.showing_backlog.get() {
-                        self.status
-                            .set_text("Transcript updated. Listening for more audio...");
+                        self.status.set_text("");
                     }
                 }
                 Some(Update::Done(result)) => {
@@ -517,7 +542,7 @@ impl App {
                     self.draft.clear();
                     self.active.take();
                     self.entire_pc.set_enabled(true);
-                    self.targets.set_enabled(!self.is_entire_pc());
+                    self.targets.set_enabled(true);
                     self.refresh_button.set_enabled(!self.is_entire_pc());
                     self.stop_button.set_enabled(false);
                     self.selection();
@@ -525,7 +550,7 @@ impl App {
                         Ok(()) if self.display_failed.get() => self.status.set_text("Stopped: the last text did not fit. Copy the transcript before restarting."),
                         Ok(()) => self
                             .status
-                            .set_text("Stopped. You can still copy the transcript."),
+                            .set_text("Stopped"),
                         Err(e) => {
                             self.status.set_text("Capture stopped.");
                             if !self.closing.get() {
@@ -626,7 +651,7 @@ mod backlog_ui_tests {
         send.send(Update::Done(Ok(()))).unwrap();
         app.receive();
         assert_eq!(app.text.text(), "Primera frase. Second sentence.");
-        assert!(app.status.text().starts_with("Stopped."));
+        assert!(app.status.text().starts_with("Stopped"));
     }
 }
 
@@ -640,8 +665,27 @@ fn launch() -> anyhow::Result<()> {
     nwg::Font::set_global_family("Segoe UI")?;
     let app = std::rc::Rc::new(App::build_ui(Default::default())?);
     app.appearance.initialize(&app)?;
+    unsafe {
+        let draft = appearance::hwnd(&app.draft.handle);
+        SetWindowPos(
+            draft,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        SetTimer(
+            appearance::hwnd(&app.window.handle),
+            picker::VALIDATE,
+            800,
+            None,
+        );
+    }
     app.init_shortcut();
-    app.refresh();
+    app.status.set_text("Choose an audio source.");
+    app.selection();
     let weak = std::rc::Rc::downgrade(&app);
     let recorder =
         nwg::bind_raw_event_handler(&app.shortcut.handle, 0x10001, move |_, msg, key, bits| {
@@ -665,6 +709,8 @@ fn launch() -> anyhow::Result<()> {
         &app.hold_label.handle,
         &app.delivery_status.handle,
         &app.source_state.handle,
+        &app.picker_title.handle,
+        &app.picker_note.handle,
     ] {
         buttons.push(nwg::bind_raw_event_handler(
             label,
@@ -701,6 +747,15 @@ fn launch() -> anyhow::Result<()> {
         &app.larger_button.handle,
         &app.panel_button.handle,
         &app.entire_pc.handle,
+        &app.targets.handle,
+        &app.card0.handle,
+        &app.card1.handle,
+        &app.card2.handle,
+        &app.back.handle,
+        &app.prev.handle,
+        &app.next.handle,
+        &app.cancel.handle,
+        &app.shortcut.handle,
     ] {
         let weak = std::rc::Rc::downgrade(&app);
         buttons.push(nwg::bind_raw_event_handler(
@@ -708,6 +763,13 @@ fn launch() -> anyhow::Result<()> {
             0x10003,
             move |h, m, w, _| {
                 let a = weak.upgrade()?;
+                if a.picker.open.get() && m == WM_GETDLGCODE && w == VK_ESCAPE as usize {
+                    return Some(4);
+                }
+                if a.picker.open.get() && m == WM_KEYDOWN && w == VK_ESCAPE as usize {
+                    a.back();
+                    return Some(0);
+                }
                 a.appearance.button_message(&a, h.cast(), m, w)
             },
         )?);

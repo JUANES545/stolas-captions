@@ -22,6 +22,7 @@ pub struct Target {
     title: String,
 }
 
+#[derive(Clone)]
 pub enum AudioSource {
     Window(Target),
     EntirePc,
@@ -102,6 +103,12 @@ fn process(pid: u32) -> Result<(OwnedHandle, u64)> {
 }
 
 impl Target {
+    pub fn hwnd(&self) -> HWND {
+        self.window as HWND
+    }
+    pub fn title(&self) -> &str {
+        &self.title
+    }
     pub fn open(&self) -> Result<OwnedHandle> {
         let (handle, birth) = process(self.pid)?;
         let mut pid = 0;
@@ -123,11 +130,26 @@ pub fn exited(handle: &OwnedHandle) -> Result<bool> {
 }
 
 pub fn list() -> Result<Vec<Target>> {
+    // A caller may restrict its own chooser, e.g. for a controlled presentation.
+    // Filter before querying titles or opening processes; malformed filters fail closed.
+    let allowed = std::env::args()
+        .filter_map(|s| s.strip_prefix("--window-pid=").map(str::to_owned))
+        .map(|s| s.parse::<u32>())
+        .collect::<Result<Vec<_>, _>>()?;
+    struct Enumeration {
+        allowed: Vec<u32>,
+        items: Vec<Target>,
+    }
     unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
         unsafe {
+            let state = &mut *(data as *mut Enumeration);
             let mut pid = 0;
             GetWindowThreadProcessId(window, &mut pid);
-            if pid == 0 || pid == std::process::id() || IsWindowVisible(window) == 0 {
+            if pid == 0
+                || pid == std::process::id()
+                || IsWindowVisible(window) == 0
+                || (!state.allowed.is_empty() && !state.allowed.contains(&pid))
+            {
                 return 1;
             }
             let mut title = [0; 512];
@@ -135,7 +157,7 @@ pub fn list() -> Result<Vec<Target>> {
             if n > 0
                 && let Ok((_, created)) = process(pid)
             {
-                (*(data as *mut Vec<Target>)).push(Target {
+                state.items.push(Target {
                     window: window as isize,
                     pid,
                     created,
@@ -145,12 +167,15 @@ pub fn list() -> Result<Vec<Target>> {
         }
         1
     }
-    let mut items: Vec<Target> = Vec::new();
+    let mut state = Enumeration {
+        allowed,
+        items: Vec::new(),
+    };
     ensure!(
-        unsafe { EnumWindows(Some(visit), (&mut items as *mut Vec<Target>) as LPARAM) } != 0,
+        unsafe { EnumWindows(Some(visit), (&raw mut state) as LPARAM) } != 0,
         "Cannot enumerate windows: {}",
         std::io::Error::last_os_error()
     );
-    items.sort_by(|a, b| a.title.cmp(&b.title));
-    Ok(items)
+    state.items.sort_by(|a, b| a.title.cmp(&b.title));
+    Ok(state.items)
 }
