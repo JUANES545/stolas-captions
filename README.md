@@ -16,7 +16,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-Pigment-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-Personal-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
 
 1. Select **Choose source**. Use **Refresh** for newly opened windows or **Back** to keep your current source.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -33,6 +33,14 @@ Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-
 ## Build from source
 
 ### Umbral workspace
+
+**Settings → App icon → Choose image** sets a private PNG or ICO for the
+header, window and running app icon where Windows supports it. Images up to
+4 MiB and 2048 × 2048 are accepted; non-square images are fitted without
+cropping. The app copies the chosen file to `%LOCALAPPDATA%\WindowTranscriber\personal-icon.bin`;
+it never uploads it or changes the executable, installer or pinned shortcut.
+**Use default** removes the local copy. Missing or unreadable preferences do
+not prevent startup. Importing or resetting a picture does not start listening.
 
 The Pigment theme pairs charcoal and graphite with chalk-colored text. Coral
 marks the primary action and active controls; a pale focus ring identifies
@@ -78,7 +86,7 @@ With Inno Setup 6 installed, `.\Build-Setup.ps1` builds the offline per-user ins
 
 Installer verification uses the same executable with `/VERIFYISOLATED`. It
 uses a separate uninstall ID, creates no shortcuts and accepts only a new
-`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-060` directory. Run the test app
+`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-061` directory. Run the test app
 with a fresh `LOCALAPPDATA` to isolate its settings. This verifies installation
 and removal of the packaged files, not an in-place upgrade of a personal copy.
 

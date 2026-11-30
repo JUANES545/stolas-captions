@@ -330,6 +330,12 @@ impl Appearance {
             (&a.settings_button.handle, 0),
             (&a.captions_button.handle, 0),
             (&a.settings_title.handle, 2),
+            (&a.icon_button.handle, 0),
+            (&a.icon_choose.handle, 0),
+            (&a.icon_reset.handle, 0),
+            (&a.icon_hint.handle, 0),
+            (&a.icon_state.handle, 1),
+            (&a.icon_error.handle, 0),
             (&a.opacity_label.handle, 1),
             (&a.opacity_value.handle, 1),
             (&a.opacity_reset.handle, 0),
@@ -534,12 +540,24 @@ impl Appearance {
                 &a.caption_lines.handle,
                 &a.settings_status.handle,
             ],
-            settings,
+            settings && !a.icon_page.get(),
+        );
+        vis(&[&a.icon_button.handle], settings && !a.icon_page.get());
+        vis(
+            &[
+                &a.icon_choose.handle,
+                &a.icon_reset.handle,
+                &a.icon_hint.handle,
+                &a.icon_state.handle,
+                &a.icon_error.handle,
+            ],
+            settings && a.icon_page.get(),
         );
         if settings {
             let left = if small { 22 } else { (w / 8).clamp(32, 152) };
             let width = (w - 2 * left).min(770);
-            p(&a.settings_title.handle, left, 16, width - 100, 40);
+            vis(&[&a.settings_title.handle], true);
+            p(&a.settings_title.handle, left, 16, width - 220, 40);
             vis(&[&a.source_state.handle], true);
             p(&a.source_state.handle, left, 57, width - 100, 22);
             let active = a.active.borrow().is_some();
@@ -547,6 +565,22 @@ impl Appearance {
             if active {
                 p(&a.stop_button.handle, left + width - 85, 24, 85, 34);
             }
+            if a.icon_page.get() {
+                p(&a.icon_state.handle, left + 84, 96, width - 102, 32);
+                p(&a.icon_hint.handle, left + 18, 158, width - 36, 52);
+                p(&a.icon_choose.handle, left + 18, 224, 153, 36);
+                p(&a.icon_reset.handle, left + 182, 224, 134, 36);
+                p(&a.icon_error.handle, left, 290, width, 74);
+                self.layout_busy.set(false);
+                return;
+            }
+            p(
+                &a.icon_button.handle,
+                left + width - if active { 193 } else { 99 },
+                22,
+                96,
+                34,
+            );
             p(&a.opacity_label.handle, left + 18, 90, width - 120, 28);
             p(&a.opacity_value.handle, left + width - 78, 90, 58, 27);
             p(&a.opacity_slider.handle, left + 16, 127, width - 174, 36);
@@ -789,7 +823,10 @@ impl Appearance {
                             r.right = px(self.rail(), dpi(win));
                         }
                         FillRect(wp as HDC, &r, c.rail.0);
-                        if !self.narrow.get() && r.bottom > px(625, dpi(win)) {
+                        if !a.personal_icon.active()
+                            && !self.narrow.get()
+                            && r.bottom > px(625, dpi(win))
+                        {
                             let mut info = BITMAPINFO::default();
                             info.bmiHeader = BITMAPINFOHEADER {
                                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -830,7 +867,12 @@ impl Appearance {
                             (w / 8).clamp(32, 152)
                         };
                         let width = (w - 2 * left).min(770);
-                        for (y, end) in [(129, 229), (249, 413)] {
+                        let cards: &[(i32, i32)] = if a.icon_page.get() {
+                            &[(135, 329)]
+                        } else {
+                            &[(129, 229), (249, 413)]
+                        };
+                        for &(y, end) in cards {
                             let card = RECT {
                                 left: px(left, d),
                                 top: px(y, d),
@@ -838,6 +880,20 @@ impl Appearance {
                                 bottom: px(end, d),
                             };
                             FillRect(wp as HDC, &card, c.field.0);
+                        }
+                        if a.icon_page.get() {
+                            let icon = SendMessageW(win, WM_GETICON, ICON_BIG as usize, 0) as HICON;
+                            DrawIconEx(
+                                wp as HDC,
+                                px(left + 18, d),
+                                px(139, d),
+                                icon,
+                                px(48, d),
+                                px(48, d),
+                                0,
+                                null_mut(),
+                                DI_NORMAL,
+                            );
                         }
                     }
                     client.bottom = px(53, d);
@@ -895,6 +951,8 @@ impl Appearance {
                 let child = lp as HWND;
                 let dc = wp as HDC;
                 let field = [
+                    &a.icon_hint.handle,
+                    &a.icon_state.handle,
                     &a.opacity_label.handle,
                     &a.opacity_value.handle,
                     &a.captions_label.handle,
@@ -929,7 +987,8 @@ impl Appearance {
                 } else {
                     (CANVAS, c.canvas.0)
                 };
-                let color = if child == hwnd(&a.settings_status.handle)
+                let color = if child == hwnd(&a.icon_error.handle)
+                    || child == hwnd(&a.settings_status.handle)
                     || child == hwnd(&a.status.handle) && a.display_failed.get()
                 {
                     crate::palette::ERROR

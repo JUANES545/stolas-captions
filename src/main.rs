@@ -7,6 +7,7 @@ mod floating_captions;
 mod glyph;
 mod hold_to_type;
 mod palette;
+mod personal_icon;
 mod picker;
 mod preferences;
 mod preview;
@@ -50,6 +51,21 @@ pub struct App {
     settings_button: nwg::Button,
     #[nwg_control(text:"Settings")]
     settings_title: nwg::Label,
+    #[nwg_control(text:"App icon")]
+    #[nwg_events(OnButtonClick:[App::icon_settings])]
+    icon_button: nwg::Button,
+    #[nwg_control(text:"Choose image")]
+    #[nwg_events(OnButtonClick:[App::choose_icon])]
+    icon_choose: nwg::Button,
+    #[nwg_control(text:"Use default")]
+    #[nwg_events(OnButtonClick:[App::default_icon])]
+    icon_reset: nwg::Button,
+    #[nwg_control(text:"PNG or ICO · Up to 4 MiB and 2048 × 2048 pixels. Stored on this PC only.")]
+    icon_hint: nwg::Label,
+    #[nwg_control(text:"")]
+    icon_state: nwg::Label,
+    #[nwg_control(text:"")]
+    icon_error: nwg::Label,
     #[nwg_control(text:"Window opacity")]
     opacity_label: nwg::Label,
     #[nwg_control(text:"100%")]
@@ -173,6 +189,8 @@ pub struct App {
     display_failed: Cell<bool>,
     appearance: appearance::Appearance,
     settings_open: Cell<bool>,
+    icon_page: Cell<bool>,
+    personal_icon: personal_icon::PersonalIcon,
     opacity: Cell<u8>,
     opacity_dirty: Cell<bool>,
     floating: floating_captions::FloatingCaptions,
@@ -182,6 +200,73 @@ pub struct App {
 }
 
 impl App {
+    fn icon_settings(&self) {
+        let open = !self.icon_page.get();
+        self.icon_page.set(open);
+        self.settings_title
+            .set_text(if open { "App icon" } else { "Settings" });
+        self.icon_state.set_text(if self.personal_icon.active() {
+            "Personal icon"
+        } else {
+            "Umbral default"
+        });
+        self.appearance.layout(self);
+        if open {
+            self.icon_choose.set_focus()
+        } else {
+            self.icon_button.set_focus()
+        }
+        unsafe {
+            use windows_sys::Win32::Graphics::Gdi::*;
+            RedrawWindow(
+                appearance::hwnd(&self.window.handle),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
+            );
+        }
+    }
+    fn choose_icon(&self) {
+        let result = (|| -> anyhow::Result<bool> {
+            let mut dialog = nwg::FileDialog::default();
+            nwg::FileDialog::builder()
+                .title("Choose a personal app icon")
+                .action(nwg::FileDialogAction::Open)
+                .filters("PNG or ICO (*.png;*.ico)")
+                .build(&mut dialog)?;
+            if !dialog.run(Some(&self.window)) {
+                return Ok(false);
+            }
+            let path = std::path::PathBuf::from(dialog.get_selected_item()?);
+            self.personal_icon
+                .import(appearance::hwnd(&self.window.handle), &path)?;
+            Ok(true)
+        })();
+        match result {
+            Ok(true) => {
+                self.icon_state.set_text("Personal icon");
+                self.icon_error.set_text("");
+            }
+            Ok(false) => (),
+            Err(e) => self
+                .icon_error
+                .set_text(&format!("Cannot use that image: {e:#}")),
+        }
+    }
+    fn default_icon(&self) {
+        match self
+            .personal_icon
+            .reset(appearance::hwnd(&self.window.handle))
+        {
+            Ok(()) => {
+                self.icon_state.set_text("Umbral default");
+                self.icon_error.set_text("");
+            }
+            Err(e) => self
+                .icon_error
+                .set_text(&format!("Cannot reset the icon: {e:#}")),
+        }
+    }
     fn toggle_lines(&self) {
         let single = !self.single_line.get();
         self.single_line.set(single);
@@ -225,6 +310,10 @@ impl App {
         self.caption_controls();
     }
     fn settings_toggle(&self) {
+        if self.icon_page.get() {
+            self.icon_settings();
+            return;
+        }
         if self.picker.open.get() {
             self.picker.close(self);
         }
@@ -849,6 +938,13 @@ fn launch() -> anyhow::Result<()> {
     app.opacity_slider.set_pos(app.opacity.get() as usize);
     app.caption_controls();
     app.appearance.initialize(&app)?;
+    if let Err(e) = app
+        .personal_icon
+        .restore(appearance::hwnd(&app.window.handle))
+    {
+        app.icon_error
+            .set_text(&format!("Saved icon unavailable. Using Umbral: {e:#}"));
+    }
     unsafe {
         let draft = appearance::hwnd(&app.draft.handle);
         SetWindowPos(
@@ -902,6 +998,9 @@ fn launch() -> anyhow::Result<()> {
         &app.captions_label.handle,
         &app.captions_hint.handle,
         &app.settings_status.handle,
+        &app.icon_hint.handle,
+        &app.icon_state.handle,
+        &app.icon_error.handle,
     ] {
         buttons.push(nwg::bind_raw_event_handler(
             label,
@@ -943,6 +1042,9 @@ fn launch() -> anyhow::Result<()> {
         &app.settings_button.handle,
         &app.captions_button.handle,
         &app.opacity_reset.handle,
+        &app.icon_button.handle,
+        &app.icon_choose.handle,
+        &app.icon_reset.handle,
         &app.captions_show.handle,
         &app.captions_lock.handle,
         &app.caption_lines.handle,
