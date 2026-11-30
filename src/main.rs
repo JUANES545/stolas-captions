@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod appearance;
 mod audio;
 mod engine;
 mod hold_to_type;
 mod preview;
 mod targets;
+mod transcript_view;
 
 use audio::Update;
 use native_windows_derive::NwgUi;
@@ -30,10 +32,10 @@ struct Session {
 
 #[derive(Default, NwgUi)]
 pub struct App {
-    #[nwg_control(size: (700, 657), center: true, title: "Window Transcriber", flags: "WINDOW|VISIBLE|MINIMIZE_BOX")]
+    #[nwg_control(size: (1020, 660), center: true, title: "Window Transcriber", flags: "MAIN_WINDOW")]
     #[nwg_events(OnWindowClose: [App::close(SELF, EVT_DATA)])]
     window: nwg::Window,
-    #[nwg_control(text: "Window to transcribe", position: (16, 14), size: (365, 22))]
+    #[nwg_control(text: "Audio source")]
     title: nwg::Label,
     #[nwg_control(text: "Entire PC audio", position: (407, 10), size: (200, 26))]
     #[nwg_events(OnButtonClick: [App::mode_changed])]
@@ -44,9 +46,9 @@ pub struct App {
     #[nwg_control(text: "Refresh", position: (585, 40), size: (96, 27))]
     #[nwg_events(OnButtonClick: [App::refresh])]
     refresh_button: nwg::Button,
-    #[nwg_control(text: "Captures this app and its child processes. In Chrome, this can include other tabs and windows.", position: (16, 164), size: (666, 38))]
+    #[nwg_control(text: "Window audio includes its child processes. Chrome can include other tabs.")]
     scope: nwg::Label,
-    #[nwg_control(text: "", position: (16, 186), size: (665, 17))]
+    #[nwg_control(text: "English / Spanish · Local")]
     backend: nwg::Label,
     #[nwg_control(text: "Start", position: (16, 204), size: (80, 28), enabled: false)]
     #[nwg_events(OnButtonClick: [App::start])]
@@ -56,25 +58,25 @@ pub struct App {
     stop_button: nwg::Button,
     #[nwg_control(position: (197, 204), size: (484, 38))]
     status: nwg::Label,
-    #[nwg_control(text: "Transcript (English / Spanish, automatic)", position: (16, 246), size: (650, 20))]
+    #[nwg_control(text: "Transcript")]
     transcript_label: nwg::Label,
     #[nwg_control(position: (16, 270), size: (665, 145), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
     text: nwg::TextBox,
-    #[nwg_control(text: "Live draft (may change)", position: (16, 423), size: (665, 20))]
+    #[nwg_control(text: "Live draft")]
     draft_label: nwg::Label,
     #[nwg_control(position: (16, 446), size: (665, 40), readonly: true)]
     draft: nwg::TextBox,
     #[nwg_control(text: "Copy selection", position: (16, 496), size: (128, 30))]
     #[nwg_events(OnButtonClick: [App::copy_selection])]
     copy_button: nwg::Button,
-    #[nwg_control(text: "Copy all confirmed", position: (153, 496), size: (160, 30))]
+    #[nwg_control(text: "Copy all", position: (153, 496), size: (160, 30))]
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
-    #[nwg_control(text: "Shortcut: press keys here, then save. Arming starts listening to the selected source.", position: (16, 535), size: (665, 22))]
+    #[nwg_control(text: "Hold to type")]
     hold_label: nwg::Label,
     #[nwg_control(position: (16, 561), size: (160, 26), readonly: true, placeholder_text: Some("Press shortcut"))]
     shortcut: nwg::TextInput,
-    #[nwg_control(text: "Save shortcut", position: (185, 560), size: (120, 28))]
+    #[nwg_control(text: "Save", position: (185, 560), size: (120, 28))]
     #[nwg_events(OnButtonClick: [App::save_shortcut])]
     save_button: nwg::Button,
     #[nwg_control(text: "Arm && listen", position: (314, 560), size: (140, 28), enabled: false)]
@@ -82,6 +84,17 @@ pub struct App {
     arm_button: nwg::Button,
     #[nwg_control(text: "Shortcut off. Nothing is sent outside this window.", position: (16, 596), size: (665, 46))]
     delivery_status: nwg::Label,
+    #[nwg_control(text: "A−")]
+    #[nwg_events(OnButtonClick: [App::smaller])]
+    smaller_button: nwg::Button,
+    #[nwg_control(text: "A+")]
+    #[nwg_events(OnButtonClick: [App::larger])]
+    larger_button: nwg::Button,
+    #[nwg_control(text: "Reading view")]
+    #[nwg_events(OnButtonClick: [App::toggle_panel])]
+    panel_button: nwg::Button,
+    #[nwg_control(text: "Words may change until confirmed.")]
+    draft_hint: nwg::Label,
     #[nwg_control(parent: window)]
     #[nwg_events(OnNotice: [App::receive])]
     notice: nwg::Notice,
@@ -90,9 +103,19 @@ pub struct App {
     armed: Cell<bool>,
     closing: Cell<bool>,
     showing_backlog: Cell<bool>,
+    appearance: appearance::Appearance,
 }
 
 impl App {
+    fn smaller(&self) {
+        self.appearance.zoom(self, -1);
+    }
+    fn larger(&self) {
+        self.appearance.zoom(self, 1);
+    }
+    fn toggle_panel(&self) {
+        self.appearance.toggle(self);
+    }
     fn recorder_message(&self, msg: u32, key: usize, bits: isize) -> Option<isize> {
         // The dialog loop normally consumes Esc before the focused edit gets it.
         // Keep Tab/Shift+Tab available for keyboard navigation.
@@ -376,13 +399,12 @@ impl App {
                 .and_then(|s| s.updates.try_recv().ok());
             match event {
                 Some(Update::Delivery(message)) => self.delivery_status.set_text(&message),
-                Some(Update::Backend(name)) => self.backend.set_text(&name),
+                Some(Update::Backend(name)) => self.backend.set_text(&format!("Local · {name}")),
                 Some(Update::Language(name)) => self
                     .transcript_label
-                    .set_text(&format!("Transcript ({name}, auto-detected)")),
+                    .set_text(&format!("Transcript · {name}")),
                 Some(Update::Ready) => {
-                    self.transcript_label
-                        .set_text("Transcript (English / Spanish, automatic)");
+                    self.transcript_label.set_text("Transcript");
                     self.text.clear();
                     self.draft.clear();
                     if self.stop_button.enabled() {
@@ -413,16 +435,7 @@ impl App {
                 }
                 Some(Update::Text(line, paragraph)) => {
                     self.draft.clear();
-                    let selection = self.text.selection();
-                    let sep = if self.text.text().is_empty() {
-                        ""
-                    } else if paragraph {
-                        "\n\n"
-                    } else {
-                        " "
-                    };
-                    self.text.append(&format!("{sep}{line}"));
-                    self.text.set_selection(selection);
+                    transcript_view::append(&self.text, &line, paragraph);
                     if self.stop_button.enabled() && !self.showing_backlog.get() {
                         self.status
                             .set_text("Transcript updated. Listening for more audio...");
@@ -471,10 +484,7 @@ impl App {
     }
 
     fn copy_all(&self) {
-        let previous = self.text.selection();
-        self.text.set_selection(0..u32::MAX);
-        self.copy_selection();
-        self.text.set_selection(previous);
+        transcript_view::copy_all(&self.text);
     }
 
     fn close(&self, event: &nwg::EventData) {
@@ -532,9 +542,15 @@ mod backlog_ui_tests {
 }
 
 fn launch() -> anyhow::Result<()> {
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
     nwg::init()?;
     nwg::Font::set_global_family("Segoe UI")?;
     let app = std::rc::Rc::new(App::build_ui(Default::default())?);
+    app.appearance.initialize(&app)?;
     app.init_shortcut();
     app.refresh();
     let weak = std::rc::Rc::downgrade(&app);
@@ -542,7 +558,42 @@ fn launch() -> anyhow::Result<()> {
         nwg::bind_raw_event_handler(&app.shortcut.handle, 0x10001, move |_, msg, key, bits| {
             weak.upgrade()?.recorder_message(msg, key, bits)
         })?;
+    let weak = std::rc::Rc::downgrade(&app);
+    let root_handler =
+        nwg::bind_raw_event_handler(&app.window.handle, 0x10002, move |_, m, w, l| {
+            let a = weak.upgrade()?;
+            a.appearance.message(&a, m, w, l)
+        })?;
+    let mut buttons = Vec::new();
+    for h in [
+        &app.start_button.handle,
+        &app.stop_button.handle,
+        &app.refresh_button.handle,
+        &app.copy_button.handle,
+        &app.all_button.handle,
+        &app.arm_button.handle,
+        &app.save_button.handle,
+        &app.smaller_button.handle,
+        &app.larger_button.handle,
+        &app.panel_button.handle,
+        &app.entire_pc.handle,
+    ] {
+        let weak = std::rc::Rc::downgrade(&app);
+        buttons.push(nwg::bind_raw_event_handler(
+            h,
+            0x10003,
+            move |h, m, w, _| {
+                let a = weak.upgrade()?;
+                a.appearance.button_message(&a, h.cast(), m, w)
+            },
+        )?);
+    }
+    app.window.set_visible(true);
     nwg::dispatch_thread_events();
+    for handler in buttons {
+        nwg::unbind_raw_event_handler(&handler)?;
+    }
+    nwg::unbind_raw_event_handler(&root_handler)?;
     nwg::unbind_raw_event_handler(&recorder)?;
     Ok(())
 }
