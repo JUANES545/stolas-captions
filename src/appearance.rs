@@ -270,40 +270,40 @@ impl Appearance {
             unsafe {
                 SendMessageW(hwnd(h), EM_SETMARGINS, 3, (pad | (pad << 16)) as isize);
             }
-            // Native z-order is the tab order. Keep the primary capture flow first
-            // regardless of the derive macro's control creation order.
-            let controls = [
-                &a.entire_pc.handle,
-                &a.targets.handle,
-                &a.refresh_button.handle,
-                &a.start_button.handle,
-                &a.stop_button.handle,
-                &a.panel_button.handle,
-                &a.text.handle,
-                &a.draft.handle,
-                &a.copy_button.handle,
-                &a.all_button.handle,
-                &a.smaller_button.handle,
-                &a.larger_button.handle,
-                &a.shortcut.handle,
-                &a.save_button.handle,
-                &a.arm_button.handle,
-            ];
-            let mut after = HWND_TOP;
-            for control in controls {
-                unsafe {
-                    SetWindowPos(
-                        hwnd(control),
-                        after,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                }
-                after = hwnd(control);
+        }
+        // Native z-order is the tab order. Keep the primary capture flow first
+        // regardless of the derive macro's control creation order.
+        let controls = [
+            &a.entire_pc.handle,
+            &a.targets.handle,
+            &a.refresh_button.handle,
+            &a.start_button.handle,
+            &a.stop_button.handle,
+            &a.panel_button.handle,
+            &a.text.handle,
+            &a.draft.handle,
+            &a.copy_button.handle,
+            &a.all_button.handle,
+            &a.smaller_button.handle,
+            &a.larger_button.handle,
+            &a.shortcut.handle,
+            &a.save_button.handle,
+            &a.arm_button.handle,
+        ];
+        let mut after = HWND_TOP;
+        for control in controls {
+            unsafe {
+                SetWindowPos(
+                    hwnd(control),
+                    after,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
             }
+            after = hwnd(control);
         }
         a.smaller_button.set_enabled(self.zoom.get() > -2);
         a.larger_button.set_enabled(self.zoom.get() < 5);
