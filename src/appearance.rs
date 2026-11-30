@@ -43,13 +43,21 @@ fn px(v: i32, d: i32) -> i32 {
 }
 fn place(h: &nwg::ControlHandle, d: i32, x: i32, y: i32, w: i32, height: i32) {
     unsafe {
+        let handle = hwnd(h);
+        let (x, y, w, height) = (px(x, d), px(y, d), px(w.max(1), d), px(height.max(1), d));
+        let mut r = RECT::default();
+        GetWindowRect(handle, &mut r);
+        MapWindowPoints(null_mut(), GetParent(handle), (&raw mut r).cast(), 2);
+        if (r.left, r.top, r.right - r.left, r.bottom - r.top) == (x, y, w, height) {
+            return;
+        }
         SetWindowPos(
-            hwnd(h),
+            handle,
             null_mut(),
-            px(x, d),
-            px(y, d),
-            px(w.max(1), d),
-            px(height.max(1), d),
+            x,
+            y,
+            w,
+            height,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
     }
@@ -167,7 +175,6 @@ impl Appearance {
     }
     fn set_fonts(&self, a: &App) -> Result<()> {
         let d = dpi(hwnd(&a.window.handle));
-        let old = self.fonts.take();
         let mut fonts = Vec::new();
         for (size, weight) in [
             (15, 400),
@@ -215,6 +222,7 @@ impl Appearance {
             (&a.stop_button.handle, 0),
             (&a.backend.handle, 0),
             (&a.status.handle, 0),
+            (&a.source_state.handle, 0),
             (&a.copy_button.handle, 0),
             (&a.all_button.handle, 0),
             (&a.shortcut.handle, 0),
@@ -231,11 +239,44 @@ impl Appearance {
             }
         }
         self.fonts.replace(fonts);
-        drop(old);
         for h in [&a.text.handle, &a.draft.handle] {
             let pad = px(12, d);
             unsafe {
                 SendMessageW(hwnd(h), EM_SETMARGINS, 3, (pad | (pad << 16)) as isize);
+            }
+            // Native z-order is the tab order. Keep the primary capture flow first
+            // regardless of the derive macro's control creation order.
+            let controls = [
+                &a.entire_pc.handle,
+                &a.targets.handle,
+                &a.refresh_button.handle,
+                &a.start_button.handle,
+                &a.stop_button.handle,
+                &a.panel_button.handle,
+                &a.text.handle,
+                &a.draft.handle,
+                &a.copy_button.handle,
+                &a.all_button.handle,
+                &a.smaller_button.handle,
+                &a.larger_button.handle,
+                &a.shortcut.handle,
+                &a.save_button.handle,
+                &a.arm_button.handle,
+            ];
+            let mut after = HWND_TOP;
+            for control in controls {
+                unsafe {
+                    SetWindowPos(
+                        hwnd(control),
+                        after,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
+                after = hwnd(control);
             }
         }
         a.smaller_button.set_enabled(self.zoom.get() > -2);
@@ -285,7 +326,10 @@ impl Appearance {
         let p = |c: &nwg::ControlHandle, x, y, w, h| place(c, d, x, y, w, h);
         let vis = |hs: &[&nwg::ControlHandle], v| unsafe {
             for c in hs {
-                ShowWindow(hwnd(c), if v { SW_SHOWNA } else { SW_HIDE });
+                let handle = hwnd(c);
+                if (GetWindowLongW(handle, GWL_STYLE) as u32 & WS_VISIBLE != 0) != v {
+                    ShowWindow(handle, if v { SW_SHOWNA } else { SW_HIDE });
+                }
             }
         };
         vis(
@@ -336,12 +380,13 @@ impl Appearance {
             20,
             y + 228,
             sw,
-            (h - y - 234 - if small { 61 } else { 0 }).max(48),
+            (h - y - 234 - if small { 117 } else { 0 }).max(45),
         );
         if transcript {
-            p(&a.transcript_label.handle, x, 17, rw - 160, 40);
+            p(&a.transcript_label.handle, x, 17, rw - 155, 40);
             p(&a.panel_button.handle, w - 170, 19, 148, 32);
-            p(&a.status.handle, x, 68, rw - 165, 45);
+            p(&a.source_state.handle, x, 58, rw - 165, 22);
+            p(&a.status.handle, x, 82, rw - 165, 36);
             p(&a.start_button.handle, w - 181, 66, 76, 34);
             p(&a.stop_button.handle, w - 98, 66, 76, 34);
             p(&a.text.handle, x, 119, rw, (h - 300).max(62));
@@ -354,7 +399,8 @@ impl Appearance {
             p(&a.smaller_button.handle, w - 155, h - 53, 63, 34);
             p(&a.larger_button.handle, w - 86, h - 53, 64, 34);
         } else {
-            p(&a.status.handle, 20, h - 99, w - 40, 43);
+            p(&a.source_state.handle, 20, h - 116, w - 40, 22);
+            p(&a.status.handle, 20, h - 91, w - 40, 35);
             p(&a.start_button.handle, 20, h - 51, 72, 33);
             p(&a.stop_button.handle, 99, h - 51, 72, 33);
             p(&a.panel_button.handle, w - 180, h - 51, 160, 33);
@@ -465,7 +511,9 @@ impl Appearance {
                 } else {
                     (CANVAS, c.canvas.0)
                 };
-                let color = if child == hwnd(&a.draft_label.handle) {
+                let color = if child == hwnd(&a.draft_label.handle)
+                    || child == hwnd(&a.source_state.handle)
+                {
                     ACCENT
                 } else if [
                     &a.scope.handle,
@@ -513,12 +561,18 @@ impl Appearance {
                 SetDCBrushColor(dc, color);
                 FillRect(dc, r, brush);
             };
+            let mut cursor = Default::default();
+            GetCursorPos(&mut cursor);
+            ScreenToClient(handle, &mut cursor);
+            let hovered = enabled && PtInRect(&r, cursor) != 0;
             let bg = if check {
                 RAIL
-            } else if primary {
-                ACCENT
             } else if pressed {
                 EDGE
+            } else if primary {
+                if hovered { rgb(167, 240, 217) } else { ACCENT }
+            } else if hovered {
+                rgb(64, 79, 92)
             } else {
                 BUTTON
             };

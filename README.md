@@ -12,7 +12,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-0.2.1-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Dark-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
 
 1. For one app, select its window from the list; use **Refresh** after opening a new window. For playback across apps, check **Entire PC audio** instead. Neither source starts automatically.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -28,6 +28,14 @@ Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-
 
 ## Build from source
 
+The dark reading workspace uses Segoe UI and a separate draft area. **A−** and
+**A+** adjust transcript and draft text without changing Windows settings.
+**Reading view** hides source and shortcut settings; **Audio settings** brings
+them back. At narrow widths, **Show transcript** switches from setup to reading.
+Start and Stop stay available in either view. Windows high-contrast mode takes
+precedence over the app palette. New text does not force the selection or the
+reading position back to the end when you are reviewing earlier speech.
+
 Install stable Rust for Windows x64. With the GNU toolchain, put `llvm-dlltool.exe` and its dependencies on `PATH` or in `%LOCALAPPDATA%\WindowTranscriber\build-tools`. The build pairs it with Rust's bundled LLVM linker. From this directory in PowerShell:
 
 ```powershell
@@ -38,7 +46,7 @@ With Inno Setup 6 installed, `.\Build-Setup.ps1` builds the offline per-user ins
 
 Installer verification uses the same executable with `/VERIFYISOLATED`. It
 uses a separate uninstall ID, creates no shortcuts and accepts only a new
-`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-021` directory. Run the test app
+`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-030` directory. Run the test app
 with a fresh `LOCALAPPDATA` to isolate its settings. This verifies installation
 and removal of the packaged files, not an in-place upgrade of a personal copy.
 

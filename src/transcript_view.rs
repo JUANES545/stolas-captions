@@ -30,7 +30,10 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) {
             .chain(line.encode_utf16())
             .chain([0])
             .collect();
-        SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
+        let visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0;
+        if visible {
+            SendMessageW(hwnd, WM_SETREDRAW, 0, 0);
+        }
         SendMessageW(hwnd, EM_SETSEL, end as usize, end as isize);
         SendMessageW(hwnd, EM_REPLACESEL, 0, suffix.as_ptr() as isize);
         if follow {
@@ -44,7 +47,9 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) {
         control.set_selection(selection);
         let current = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
         SendMessageW(hwnd, EM_LINESCROLL, 0, wanted - current);
-        SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
+        if visible {
+            SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
+        }
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
     }
 }
