@@ -217,17 +217,19 @@ impl Picker {
                 a.appearance.layout(a);
             }
         }
-        if a.active.borrow().is_none() {
-            let gone = matches!(self.selected.borrow().as_ref(),Some(AudioSource::Window(t)) if t.open().is_err());
-            if gone {
-                self.selected.take();
-                a.targets.set_text("Choose source");
-                a.scope.set_text("");
-                a.status.set_text("Window closed. Choose a new source.");
-                a.selection();
+        let gone = matches!(self.selected.borrow().as_ref(),Some(AudioSource::Window(t)) if t.open().is_err());
+        if gone {
+            if a.active.borrow().is_some() {
+                a.stop();
             }
+            self.selected.take();
+            a.targets.set_text("Choose source");
+            a.scope.set_text("");
+            a.status.set_text("Window closed. Choose a new source.");
+            a.selection();
         }
     }
+
     pub fn thumbnails(&self, a: &App, rects: &[RECT]) {
         self.clear_previews();
         let dest = hwnd(&a.window.handle);
@@ -254,6 +256,24 @@ impl Picker {
                 self.thumbs.borrow_mut().push(th);
             }
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_fits_wide_and_portrait_windows_without_cropping() {
+        let r = RECT {
+            left: 10,
+            top: 15,
+            right: 110,
+            bottom: 115,
+        };
+        let a = fit(r, SIZE { cx: 200, cy: 100 }).unwrap();
+        assert_eq!((a.left, a.top, a.right, a.bottom), (10, 40, 110, 90));
+        let b = fit(r, SIZE { cx: 100, cy: 200 }).unwrap();
+        assert_eq!((b.left, b.top, b.right, b.bottom), (35, 15, 85, 115));
+        assert!(fit(r, SIZE { cx: 0, cy: 100 }).is_none());
     }
 }
 fn shape(t: &Target) -> Option<(i32, i32)> {

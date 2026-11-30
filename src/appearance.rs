@@ -481,19 +481,30 @@ impl Appearance {
         p(&a.title.handle, 20, 24, sw, 28);
         p(&a.targets.handle, 20, 63, sw, 52);
         p(&a.scope.handle, 20, 122, sw, 25);
-        p(&a.backend.handle, 20, 152, sw, 38);
-        p(&a.hold_label.handle, 20, 213, sw, 25);
-        p(&a.shortcut.handle, 20, 251, sw - 83, 43);
-        p(&a.save_button.handle, rail - 94, 251, 74, 43);
+        p(&a.backend.handle, 20, 152, sw, if small { 27 } else { 38 });
+        let lift = if small { (550 - h).clamp(0, 28) } else { 0 };
+        p(&a.hold_label.handle, 20, 213 - lift, sw, 25);
+        p(&a.shortcut.handle, 20, 251 - lift, sw - 83, 43);
+        p(&a.save_button.handle, rail - 94, 251 - lift, 74, 43);
         p(
             &a.arm_button.handle,
             20,
-            306,
+            306 - lift,
             if a.editing.get() { sw - 84 } else { sw },
             35,
         );
-        p(&a.cancel.handle, rail - 94, 306, 74, 35);
-        p(&a.delivery_status.handle, 20, 351, sw, 75);
+        p(&a.cancel.handle, rail - 94, 306 - lift, 74, 35);
+        p(
+            &a.delivery_status.handle,
+            20,
+            351 - lift,
+            sw,
+            if small {
+                (h - 124 - 351 + lift).clamp(1, 75)
+            } else {
+                75
+            },
+        );
         if transcript {
             p(&a.transcript_label.handle, x, 17, rw - 155, 40);
             p(&a.panel_button.handle, w - 170, 19, 148, 32);
