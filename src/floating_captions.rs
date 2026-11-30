@@ -340,13 +340,14 @@ unsafe fn draw(hwnd: HWND, s: &State, dc: HDC) {
         let system = SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&raw mut hc).cast(), 0)
             == 0
             || hc.dwFlags & HCF_HIGHCONTRASTON != 0;
+        SetDCBrushColor(dc, crate::palette::CANVAS);
         FillRect(
             dc,
             &r,
             if system {
                 GetSysColorBrush(COLOR_WINDOW)
             } else {
-                GetStockObject(BLACK_BRUSH) as _
+                GetStockObject(DC_BRUSH) as _
             },
         );
         SetBkMode(dc, TRANSPARENT as i32);
@@ -379,11 +380,11 @@ unsafe fn draw(hwnd: HWND, s: &State, dc: HDC) {
             let fg = if system {
                 GetSysColor(COLOR_WINDOWTEXT)
             } else if label && kind == "Live draft" {
-                0x00c7e48e
+                crate::palette::ACCENT
             } else if label {
-                0x00d0c5b8
+                crate::palette::MUTED
             } else {
-                0x00f8f5f1
+                crate::palette::INK
             };
             SetTextColor(dc, fg);
             let value: Vec<u16> = if label { kind } else { &txt }.encode_utf16().collect();
@@ -401,11 +402,22 @@ unsafe fn draw(hwnd: HWND, s: &State, dc: HDC) {
                 .skip(lines.len().saturating_sub(s.line_count()))
             {
                 let mut bounds = RECT {
-                    left: px(18, d),
+                    left: px(if label { 42 } else { 18 }, d),
                     right: r.right - px(18, d),
                     top: y,
                     bottom: y + tm.tmHeight,
                 };
+                if label {
+                    use crate::glyph::Glyph;
+                    let glyph = if kind == "Live draft" {
+                        Glyph::Live
+                    } else if kind == "Confirmed" {
+                        Glyph::Confirm
+                    } else {
+                        Glyph::Captions
+                    };
+                    glyph.draw(dc, px(18, d), y, px(17, d), fg);
+                }
                 DrawTextW(
                     dc,
                     line.as_ptr(),

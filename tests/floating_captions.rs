@@ -1,5 +1,11 @@
 #[path = "../src/floating_captions.rs"]
 mod floating_captions;
+#[path = "../src/glyph.rs"]
+#[allow(dead_code)]
+mod glyph;
+#[path = "../src/palette.rs"]
+#[allow(dead_code)]
+mod palette;
 
 use anyhow::{Result, ensure};
 use floating_captions::FloatingCaptions;

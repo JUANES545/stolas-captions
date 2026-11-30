@@ -16,17 +16,7 @@ use windows_sys::Win32::{
     },
 };
 
-const fn rgb(r: u32, g: u32, b: u32) -> u32 {
-    r | g << 8 | b << 16
-}
-const CANVAS: u32 = rgb(24, 25, 28);
-const RAIL: u32 = rgb(31, 32, 35);
-const FIELD: u32 = rgb(37, 38, 42);
-const BUTTON: u32 = rgb(51, 52, 57);
-const INK: u32 = rgb(241, 245, 248);
-const MUTED: u32 = rgb(184, 197, 208);
-const ACCENT: u32 = rgb(142, 228, 199);
-const EDGE: u32 = rgb(126, 149, 162);
+use crate::{glyph::Glyph, palette::*};
 const REAPPLY: u32 = WM_APP + 321;
 static MANROPE: &[u8] = include_bytes!("../assets/fonts/Manrope.ttf");
 struct FontRegistration(windows_sys::Win32::Foundation::HANDLE);
@@ -563,9 +553,9 @@ impl Appearance {
             p(&a.opacity_reset.handle, left + width - 147, 127, 129, 34);
             p(&a.captions_label.handle, left + 18, 212, width - 36, 28);
             p(&a.captions_hint.handle, left + 18, 248, width - 36, 48);
-            p(&a.captions_show.handle, left + 18, 306, 113, 36);
-            p(&a.captions_lock.handle, left + 138, 306, 146, 36);
-            p(&a.caption_lines.handle, left + 291, 306, 87, 36);
+            p(&a.captions_show.handle, left + 14, 306, 133, 36);
+            p(&a.captions_lock.handle, left + 153, 306, 165, 36);
+            p(&a.caption_lines.handle, left + 324, 306, 81, 36);
             p(&a.settings_status.handle, left, 365, width, 54);
             self.layout_busy.set(false);
             return;
@@ -607,8 +597,8 @@ impl Appearance {
         p(&a.backend.handle, 20, 152, sw, if small { 27 } else { 38 });
         let lift = if small { (550 - h).clamp(0, 28) } else { 0 };
         p(&a.hold_label.handle, 20, 213 - lift, sw, 25);
-        p(&a.shortcut.handle, 20, 251 - lift, sw - 83, 43);
-        p(&a.save_button.handle, rail - 94, 251 - lift, 74, 43);
+        p(&a.shortcut.handle, 20, 251 - lift, sw - 97, 43);
+        p(&a.save_button.handle, rail - 109, 251 - lift, 89, 43);
         p(
             &a.arm_button.handle,
             20,
@@ -640,8 +630,8 @@ impl Appearance {
             p(&a.draft_label.handle, x, y, 111, 24);
             p(&a.draft_hint.handle, x + 115, y + 2, rw - 115, 24);
             p(&a.draft.handle, x, y + 30, rw, 62);
-            p(&a.copy_button.handle, x, h - 53, 114, 34);
-            p(&a.all_button.handle, x + 120, h - 53, 107, 34);
+            p(&a.copy_button.handle, x, h - 53, 133, 34);
+            p(&a.all_button.handle, x + 140, h - 53, 96, 34);
             p(&a.smaller_button.handle, w - 155, h - 53, 63, 34);
             p(&a.larger_button.handle, w - 86, h - 53, 64, 34);
         } else {
@@ -738,6 +728,55 @@ impl Appearance {
                 Some(0)
             }
             _ if self.hc.get() => None,
+            WM_NOTIFY if lp != 0 => unsafe {
+                let hdr = &*(lp as *const NMHDR);
+                if hdr.hwndFrom != hwnd(&a.opacity_slider.handle) || hdr.code != NM_CUSTOMDRAW {
+                    return None;
+                }
+                let draw = &*(lp as *const NMCUSTOMDRAW);
+                if draw.dwDrawStage == CDDS_PREPAINT {
+                    return Some(CDRF_NOTIFYITEMDRAW as isize);
+                }
+                if draw.dwDrawStage != CDDS_ITEMPREPAINT {
+                    return None;
+                }
+                let dc = draw.hdc;
+                let saved = SaveDC(dc);
+                let fill = |r: &RECT, col| {
+                    SetDCBrushColor(dc, col);
+                    FillRect(dc, r, GetStockObject(DC_BRUSH));
+                };
+                match draw.dwItemSpec as u32 {
+                    TBCD_CHANNEL => {
+                        let mut channel = draw.rc;
+                        let mid = (channel.top + channel.bottom) / 2;
+                        channel.top = mid - 2;
+                        channel.bottom = mid + 2;
+                        fill(&channel, EDGE);
+                        channel.right = channel.left
+                            + (channel.right - channel.left)
+                                * (a.opacity_slider.pos().clamp(70, 100) as i32 - 70)
+                                / 30;
+                        fill(&channel, ACCENT);
+                    }
+                    TBCD_THUMB => {
+                        fill(
+                            &draw.rc,
+                            if GetFocus() == hdr.hwndFrom {
+                                FOCUS
+                            } else {
+                                INK
+                            },
+                        );
+                    }
+                    _ => {
+                        RestoreDC(dc, saved);
+                        return None;
+                    }
+                }
+                RestoreDC(dc, saved);
+                Some(CDRF_SKIPDEFAULT as isize)
+            },
             WM_ERASEBKGND => {
                 let cs = self.colors.borrow();
                 let c = cs.as_ref()?;
@@ -803,6 +842,14 @@ impl Appearance {
                     }
                     client.bottom = px(53, d);
                     FillRect(wp as HDC, &client, c.rail.0);
+                    let rule = RECT {
+                        left: px(18, d),
+                        right: px(49, d),
+                        top: client.bottom - px(2, d),
+                        bottom: client.bottom,
+                    };
+                    SetDCBrushColor(wp as HDC, PIGMENT);
+                    FillRect(wp as HDC, &rule, GetStockObject(DC_BRUSH));
                     let icon = SendMessageW(win, WM_GETICON, ICON_BIG as usize, 0) as HICON;
                     if !icon.is_null() {
                         DrawIconEx(
@@ -836,7 +883,7 @@ impl Appearance {
                         MapWindowPoints(null_mut(), win, (&raw mut r).cast(), 2);
                         InflateRect(&mut r, 2, 2);
                         let brush = GetStockObject(DC_BRUSH);
-                        SetDCBrushColor(wp as HDC, ACCENT);
+                        SetDCBrushColor(wp as HDC, FOCUS);
                         FrameRect(wp as HDC, &r, brush);
                     }
                 }
@@ -882,9 +929,21 @@ impl Appearance {
                 } else {
                     (CANVAS, c.canvas.0)
                 };
-                let color = if child == hwnd(&a.draft_label.handle)
-                    || child == hwnd(&a.source_state.handle)
+                let color = if child == hwnd(&a.settings_status.handle)
+                    || child == hwnd(&a.status.handle) && a.display_failed.get()
                 {
+                    crate::palette::ERROR
+                } else if child == hwnd(&a.status.handle) && a.showing_backlog.get() {
+                    WARNING
+                } else if child == hwnd(&a.source_state.handle) {
+                    if a.active.borrow().is_some() {
+                        SUCCESS
+                    } else {
+                        MUTED
+                    }
+                } else if child == hwnd(&a.backend.handle) {
+                    INFO
+                } else if child == hwnd(&a.draft_label.handle) {
                     ACCENT
                 } else if [
                     &a.scope.handle,
@@ -942,7 +1001,12 @@ impl Appearance {
             let navigation = handle == hwnd(&a.captions_button.handle)
                 || handle == hwnd(&a.settings_button.handle);
             let current = (handle == hwnd(&a.captions_button.handle) && a.floating.is_visible())
-                || (handle == hwnd(&a.settings_button.handle) && a.settings_open.get());
+                || (handle == hwnd(&a.settings_button.handle) && a.settings_open.get())
+                || (handle == hwnd(&a.arm_button.handle) && a.armed.get())
+                || (handle == hwnd(&a.captions_lock.handle) && a.floating.is_click_through())
+                || (card
+                    && a.picker
+                        .selected_card(a.cards().iter().position(|b| hwnd(&b.handle) == handle)));
             let bg = if keys {
                 if a.editing.get() { FIELD } else { RAIL }
             } else if source && a.picker.changed.get().is_some() {
@@ -954,15 +1018,15 @@ impl Appearance {
                     .elapsed()
                     .as_millis()
                     .min(160) as u32;
-                rgb(48, 60 + (160 - elapsed) / 5, 71 + (160 - elapsed) / 8)
+                fade_selection(elapsed)
             } else if current && !pressed {
-                rgb(49, 62, 60)
+                SELECTED
             } else if pressed {
-                EDGE
+                PRESSED
             } else if primary {
-                if hovered { rgb(167, 240, 217) } else { ACCENT }
+                if hovered { ACCENT_HOVER } else { ACCENT }
             } else if hovered {
-                rgb(64, 79, 92)
+                HOVER
             } else {
                 BUTTON
             };
@@ -979,6 +1043,15 @@ impl Appearance {
             } else {
                 fill(&r, bg);
             }
+            if current {
+                let mark = RECT {
+                    left: 2,
+                    top: r.bottom / 3,
+                    right: 2 + px(3, dpi(handle)),
+                    bottom: 2 * r.bottom / 3,
+                };
+                fill(&mark, ACCENT);
+            }
             let mut txt = r;
             let mut name = [0u16; 512];
             let n = GetWindowTextW(handle, name.as_mut_ptr(), 512);
@@ -987,82 +1060,95 @@ impl Appearance {
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(
                 dc,
-                if primary || pressed {
+                if primary && !pressed {
                     CANVAS
                 } else if enabled {
                     INK
                 } else {
-                    MUTED
+                    DISABLED
                 },
             );
             let d = dpi(handle);
-            if navigation
-                || card
-                || source
-                || handle == hwnd(&a.start_button.handle)
-                || handle == hwnd(&a.stop_button.handle)
-            {
-                // A shared 24-unit line grid for window, monitor and transport symbols.
-                let unit = if card { px(2, d) } else { px(1, d) };
-                let (x, y) = if card {
-                    (
-                        r.right / 2 - 12 * unit,
-                        (r.bottom - px(38, d)) / 2 - 12 * unit,
-                    )
+            let glyph = if card || source {
+                Some(if pc || source && a.is_entire_pc() {
+                    Glyph::Monitor
                 } else {
-                    (px(8, d), r.bottom / 2 - 12 * unit)
+                    Glyph::Window
+                })
+            } else {
+                [
+                    (
+                        &a.settings_button.handle,
+                        if a.settings_open.get() {
+                            Glyph::Back
+                        } else {
+                            Glyph::Settings
+                        },
+                    ),
+                    (&a.captions_button.handle, Glyph::Captions),
+                    (&a.start_button.handle, Glyph::Play),
+                    (&a.stop_button.handle, Glyph::Stop),
+                    (&a.refresh_button.handle, Glyph::Refresh),
+                    (&a.panel_button.handle, Glyph::Read),
+                    (&a.copy_button.handle, Glyph::Selection),
+                    (&a.all_button.handle, Glyph::Copy),
+                    (&a.arm_button.handle, Glyph::Keyboard),
+                    (
+                        &a.save_button.handle,
+                        if a.editing.get() {
+                            Glyph::Save
+                        } else {
+                            Glyph::Edit
+                        },
+                    ),
+                    (&a.cancel.handle, Glyph::Cancel),
+                    (&a.prev.handle, Glyph::Back),
+                    (&a.next.handle, Glyph::Next),
+                    (&a.back.handle, Glyph::Back),
+                    (&a.opacity_reset.handle, Glyph::Reset),
+                    (&a.captions_show.handle, Glyph::Captions),
+                    (
+                        &a.captions_lock.handle,
+                        if a.floating.is_click_through() {
+                            Glyph::Unlock
+                        } else {
+                            Glyph::Lock
+                        },
+                    ),
+                    (&a.caption_lines.handle, Glyph::Lines),
+                ]
+                .into_iter()
+                .find(|(h, _)| hwnd(h) == handle)
+                .map(|(_, g)| g)
+            };
+            if let Some(glyph) = glyph {
+                let side = px(if card { 48 } else { 18 }, d);
+                let (x, y) = if card {
+                    ((r.right - side) / 2, (r.bottom - px(38, d) - side) / 2)
+                } else {
+                    (px(7, d), (r.bottom - side) / 2)
                 };
-                let line = |pts: &[(i32, i32)]| {
-                    MoveToEx(dc, x + pts[0].0 * unit, y + pts[0].1 * unit, null_mut());
-                    for &(xx, yy) in &pts[1..] {
-                        LineTo(dc, x + xx * unit, y + yy * unit);
-                    }
-                };
-                let pen = CreatePen(
-                    PS_SOLID,
-                    (1.6 * d as f32 / 96.).round().max(1.) as i32,
-                    if primary {
+                glyph.draw(
+                    dc,
+                    x,
+                    y,
+                    side,
+                    if !enabled {
+                        DISABLED
+                    } else if primary && !pressed {
                         CANVAS
-                    } else if navigation && !current {
-                        MUTED
-                    } else {
+                    } else if current || card || source {
                         ACCENT
+                    } else {
+                        INK
                     },
                 );
-                let old = SelectObject(dc, pen);
-                if navigation {
-                    if handle == hwnd(&a.settings_button.handle) {
-                        line(&[(4, 7), (20, 7)]);
-                        line(&[(9, 4), (9, 10)]);
-                        line(&[(4, 16), (20, 16)]);
-                        line(&[(15, 13), (15, 19)]);
-                    } else {
-                        line(&[(3, 5), (21, 5), (21, 18), (3, 18), (3, 5)]);
-                        line(&[(6, 11), (12, 11)]);
-                        line(&[(6, 14), (17, 14)]);
-                    }
-                } else if card || source {
-                    line(&[(2, 4), (22, 4), (22, 18), (2, 18), (2, 4)]);
-                    if pc || (source && a.is_entire_pc()) {
-                        line(&[(5, 12), (8, 12), (10, 8), (13, 15), (15, 11), (19, 11)]);
-                        line(&[(12, 18), (12, 21)]);
-                        line(&[(7, 21), (17, 21)]);
-                    } else {
-                        line(&[(2, 8), (22, 8)]);
-                    }
-                } else if handle == hwnd(&a.start_button.handle) {
-                    line(&[(7, 5), (18, 12), (7, 19), (7, 5)])
-                } else {
-                    line(&[(6, 6), (18, 6), (18, 18), (6, 18), (6, 6)])
-                }
-                SelectObject(dc, old);
-                DeleteObject(pen);
                 if card {
                     txt.top = r.bottom - px(38, d);
                     txt.left += px(12, d);
                     txt.right -= px(12, d);
                 } else {
-                    txt.left += px(38, d);
+                    txt.left += px(27, d);
                     txt.right -= px(3, d);
                 }
             }
@@ -1112,7 +1198,12 @@ impl Appearance {
             }
             if GetFocus() == handle {
                 InflateRect(&mut r, -2, -2);
-                SetDCBrushColor(dc, if primary { CANVAS } else { ACCENT });
+                SetDCBrushColor(dc, CANVAS);
+                FrameRect(dc, &r, brush);
+                InflateRect(&mut r, -1, -1);
+                SetDCBrushColor(dc, FOCUS);
+                FrameRect(dc, &r, brush);
+                InflateRect(&mut r, -1, -1);
                 FrameRect(dc, &r, brush);
             }
             RestoreDC(dc, saved);

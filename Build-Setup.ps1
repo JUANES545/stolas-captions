@@ -34,5 +34,5 @@ try {
     if (!(Test-Path -LiteralPath $compilerPath)) { throw 'Install Inno Setup 6 or add ISCC.exe to PATH.' }
     & $compilerPath /Q installer\WindowTranscriber.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    Write-Output (Resolve-Path 'dist\WindowTranscriber-Umbral-0.5.2-Setup.exe').Path
+    Write-Output (Resolve-Path 'dist\WindowTranscriber-Umbral-Pigment-Setup.exe').Path
 } finally { Pop-Location }

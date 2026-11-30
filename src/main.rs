@@ -4,7 +4,9 @@ mod appearance;
 mod audio;
 mod engine;
 mod floating_captions;
+mod glyph;
 mod hold_to_type;
+mod palette;
 mod picker;
 mod preferences;
 mod preview;
@@ -218,7 +220,7 @@ impl App {
             .set_click_through(!self.floating.is_click_through())
         {
             self.settings_status
-                .set_text(&format!("Cannot change click-through: {e}"));
+                .set_text(&format!("×  Cannot change click-through: {e}"));
         }
         self.caption_controls();
     }
@@ -283,7 +285,7 @@ impl App {
             Err(e) => {
                 self.opacity_slider.set_pos(self.opacity.get() as usize);
                 self.settings_status
-                    .set_text(&format!("Cannot change opacity: {e}"));
+                    .set_text(&format!("×  Cannot change opacity: {e}"));
             }
         }
     }

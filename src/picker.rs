@@ -55,6 +55,17 @@ fn fit(r: RECT, s: SIZE) -> Option<RECT> {
     })
 }
 impl Picker {
+    pub fn selected_card(&self, index: Option<usize>) -> bool {
+        match (&*self.selected.borrow(), index) {
+            (Some(AudioSource::EntirePc), None) => true,
+            (Some(AudioSource::Window(t)), Some(i)) => self
+                .items
+                .borrow()
+                .get(self.page.get() * PER_PAGE + i)
+                .is_some_and(|other| other.hwnd() == t.hwnd() && other.pid == t.pid),
+            _ => false,
+        }
+    }
     pub fn rows(&self) -> usize {
         self.items
             .borrow()
