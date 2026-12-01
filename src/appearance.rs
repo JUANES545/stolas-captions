@@ -836,7 +836,7 @@ impl Appearance {
                                 biBitCount: 24,
                                 ..Default::default()
                             };
-                            let z = px(96, dpi(win));
+                            let z = px(104, dpi(win));
                             StretchDIBits(
                                 wp as HDC,
                                 r.right - z - px(18, dpi(win)),
