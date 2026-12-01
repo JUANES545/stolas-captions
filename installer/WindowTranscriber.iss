@@ -2,7 +2,7 @@
 AppId={code:SetupId}
 UsePreviousLanguage=no
 AppName=Window Transcriber
-AppVersion=0.9.0
+AppVersion=0.9.1
 SetupIconFile=..\assets\umbral\umbral.ico
 DefaultDirName={code:InstallDir}
 DefaultGroupName=Window Transcriber
@@ -11,7 +11,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=WindowTranscriber-Umbral-0.9.0-Setup
+OutputBaseFilename=WindowTranscriber-Umbral-0.9.1-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no

@@ -72,7 +72,11 @@ fn main() -> Result<()> {
                     prior.map(lang),
                     if prior == prev_es { ctx } else { "" },
                 )?;
-                Ok((l == current::Language::Spanish, t, e.language_confident))
+                Ok((
+                    l == current::Language::Spanish,
+                    t.require_clean()?,
+                    e.language_confident,
+                ))
             }
         };
         let first = reference

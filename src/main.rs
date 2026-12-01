@@ -869,16 +869,30 @@ impl App {
                         self.translate_current(revision);
                     }
                 }
-                Some(Update::Text(line, paragraph, language)) => {
-                    self.draft.clear();
-                    if self.display_failed.get() {
-                        continue;
+                Some(Update::Incomplete(line, stage)) => {
+                    self.clear_pair();
+                    match stage {
+                        audio::CaptionStage::Final(paragraph) => {
+                            if !self.append_final(&line, paragraph) {
+                                continue;
+                            }
+                            if self.stop_button.enabled() {
+                                self.floating.confirm(&line);
+                            }
+                        }
+                        audio::CaptionStage::Draft if self.stop_button.enabled() => {
+                            self.draft.set_text(&line);
+                            self.floating.draft(&line);
+                        }
+                        _ => (),
                     }
-                    if !transcript_view::append(&self.text, &line, paragraph) {
-                        self.display_failed.set(true);
-                        self.stop();
+                    if !self.display_failed.get() {
                         self.status
-                            .set_text("Transcript field is full. Capture is stopping.");
+                            .set_text("Incomplete caption text marked with �.");
+                    }
+                }
+                Some(Update::Text(line, paragraph, language)) => {
+                    if !self.append_final(&line, paragraph) {
                         continue;
                     }
                     if self.stop_button.enabled() {
@@ -929,6 +943,21 @@ impl App {
             }
         }
         self.receive_translation();
+    }
+
+    fn append_final(&self, line: &str, paragraph: bool) -> bool {
+        self.draft.clear();
+        if self.display_failed.get() {
+            return false;
+        }
+        if transcript_view::append(&self.text, line, paragraph) {
+            return true;
+        }
+        self.display_failed.set(true);
+        self.stop();
+        self.status
+            .set_text("Transcript field is full. Capture is stopping.");
+        false
     }
 
     fn copy_selection(&self) {
@@ -1043,10 +1072,47 @@ mod backlog_ui_tests {
         app.stop_button.set_enabled(true);
         app.toggle_translation();
         let src = engine::Language::Spanish;
+        // All three consumers see the same synthetic byte damage; none may
+        // return that text for prompting, translation or external insertion.
+        for stage in [
+            audio::CaptionStage::Draft,
+            audio::CaptionStage::Final(false),
+            audio::CaptionStage::Shortcut,
+        ] {
+            let parts: &[&[u8]] = &[b"inicio \xff ", b"final"];
+            let passage = engine::read_segments(2, |i| Ok(parts[i as usize])).unwrap();
+            assert!(
+                audio::clean_passage(passage, stage, &|update| send.send(update).unwrap())
+                    .is_none()
+            );
+            app.receive();
+            match stage {
+                audio::CaptionStage::Draft => assert_eq!(app.draft.text(), "inicio � final"),
+                audio::CaptionStage::Final(_) => {
+                    assert!(app.text.text().contains("inicio � final"))
+                }
+                audio::CaptionStage::Shortcut => {
+                    assert!(app.delivery_status.text().contains("nothing typed"))
+                }
+            }
+            assert!(app.active.borrow().is_some() && app.stop_button.enabled());
+            assert!(
+                app.caption_draft.borrow().is_none()
+                    && app.caption_final.borrow().is_none()
+                    && app.translation_worker.borrow().is_none()
+            );
+        }
         // Same target bypasses inference. No device or keyboard controller is opened.
         send.send(Update::Text("¿Qué hora es?".into(), false, src))
             .unwrap();
         app.receive();
+        assert!(app.text.text().contains("¿Qué hora es?"));
+        assert!(
+            app.caption_final
+                .borrow()
+                .as_ref()
+                .is_some_and(|(_, text)| text == "¿Qué hora es?")
+        );
         assert!(app.translation_worker.borrow().is_none());
         let token = app.floating.invalidate_translation();
         assert!(app.floating.apply_translation(token, "What time is it?"));

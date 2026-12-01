@@ -183,6 +183,39 @@ fn clean_segments(raw: &str) -> String {
     out.trim().to_owned()
 }
 
+pub enum Passage {
+    Clean(String),
+    DisplayOnly(String),
+}
+impl Passage {
+    // Validation tools should fail, not score or deliver a damaged result.
+    #[allow(dead_code)]
+    pub fn require_clean(self) -> Result<String> {
+        match self {
+            Self::Clean(text) => Ok(text),
+            Self::DisplayOnly(_) => anyhow::bail!("Incomplete decoder text"),
+        }
+    }
+}
+
+pub(crate) fn read_segments<'a>(
+    count: c_int,
+    mut segment: impl FnMut(c_int) -> Result<&'a [u8]>,
+) -> Result<Passage> {
+    ensure!(count >= 0, "Invalid Whisper segment count.");
+    let mut bytes = Vec::new();
+    for i in 0..count {
+        bytes.extend_from_slice(segment(i)?);
+    }
+    // A code point can straddle Whisper segments, but never carry bytes across decodes.
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => Ok(Passage::Clean(clean_segments(text))),
+        Err(_) => Ok(Passage::DisplayOnly(clean_segments(
+            &String::from_utf8_lossy(&bytes),
+        ))),
+    }
+}
+
 fn select_language(es: f32, en: f32, prior: Option<Language>) -> (Language, bool) {
     let best = if es > en {
         Language::Spanish
@@ -335,7 +368,7 @@ impl Engine {
         language: Option<Language>,
         prior: Option<Language>,
         context: &str,
-    ) -> Result<(Language, String)> {
+    ) -> Result<(Language, Passage)> {
         let mut samples: Vec<_> = pcm
             .chunks_exact(2)
             .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
@@ -347,7 +380,7 @@ impl Engine {
         {
             return Ok((
                 language.or(prior).unwrap_or(Language::English),
-                String::new(),
+                Passage::Clean(String::new()),
             ));
         }
         unsafe {
@@ -411,13 +444,12 @@ impl Engine {
                 (self.full)(ctx, p, samples.as_ptr(), samples.len().try_into()?) == 0,
                 "Local transcription failed."
             );
-            let mut result = String::new();
-            for idx in 0..(self.count)(ctx) {
+            let result = read_segments((self.count)(ctx), |idx| {
                 let raw = (self.text)(ctx, idx);
                 ensure!(!raw.is_null(), "Whisper returned an invalid segment.");
-                result.push_str(CStr::from_ptr(raw).to_str()?);
-            }
-            Ok((language, clean_segments(&result)))
+                Ok(CStr::from_ptr(raw).to_bytes())
+            })?;
+            Ok((language, result))
         }
     }
 }
@@ -431,6 +463,38 @@ impl Drop for Engine {
 #[cfg(test)]
 mod quality_tests {
     use super::*;
+    #[test]
+    fn segment_boundary_is_not_a_character_boundary() -> Result<()> {
+        let parts: &[&[u8]] = &[b"caf\xc3", b"\xa9 \xf0\x9f", b"\x99\x82"];
+        assert_eq!(
+            read_segments(3, |i| Ok(parts[i as usize]))?.require_clean()?,
+            "café 🙂"
+        );
+        let reported = b"012345678901234567890123456789012\xff texto";
+        assert_eq!(
+            std::ffi::CString::new(&reported[..])?
+                .to_str()
+                .unwrap_err()
+                .to_string(),
+            "invalid utf-8 sequence of 1 bytes from index 33"
+        );
+        for bytes in [
+            &reported[..],
+            &b"antes \xff despu\xc3\xa9s"[..],
+            &b"antes \xe2\x82"[..],
+        ] {
+            assert!(
+                matches!(read_segments(1, |_| Ok(bytes))?, Passage::DisplayOnly(text) if text == String::from_utf8_lossy(bytes))
+            );
+        }
+        assert_eq!(
+            read_segments(1, |_| Ok("Texto válido �".as_bytes()))?.require_clean()?,
+            "Texto válido �"
+        );
+        assert!(read_segments(1, |_| anyhow::bail!("null segment")).is_err());
+        assert!(read_segments(-1, |_| Ok(b"")).is_err());
+        Ok(())
+    }
     #[test]
     fn only_the_exact_control_marker_is_removed() {
         for (raw, expected) in [

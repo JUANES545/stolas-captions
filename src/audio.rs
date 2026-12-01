@@ -1,5 +1,5 @@
 use crate::{
-    engine::{Engine, Language},
+    engine::{Engine, Language, Passage},
     hold_to_type::{Clip, Source},
     preview::Preview,
     targets::{AudioSource, exited},
@@ -129,7 +129,34 @@ pub enum Update {
     Backlog(&'static str),
     Draft(String, Language),
     Text(String, bool, Language),
+    Incomplete(String, CaptionStage),
     Done(Result<()>),
+}
+
+#[derive(Clone, Copy)]
+pub enum CaptionStage {
+    Draft,
+    Final(bool),
+    Shortcut,
+}
+
+pub fn clean_passage(
+    passage: Passage,
+    stage: CaptionStage,
+    emit: &impl Fn(Update),
+) -> Option<String> {
+    match passage {
+        Passage::Clean(text) => Some(text),
+        Passage::DisplayOnly(text) => {
+            match stage {
+                CaptionStage::Shortcut => emit(Update::Delivery(
+                    "Incomplete speech text; nothing typed.".into(),
+                )),
+                _ => emit(Update::Incomplete(text, stage)),
+            }
+            None
+        }
+    }
 }
 
 pub fn run(
@@ -201,6 +228,9 @@ pub fn run(
                         shortcut_language.or(context_language),
                         "",
                     )?;
+                    let Some(text) = clean_passage(text, CaptionStage::Shortcut, &emit) else {
+                        continue;
+                    };
                     if !text.is_empty() {
                         shortcut_language = Some(language);
                     }
@@ -249,6 +279,24 @@ pub fn run(
                         &context
                     },
                 )?;
+                let stage = if job.final_text {
+                    CaptionStage::Final(job.paragraph)
+                } else {
+                    CaptionStage::Draft
+                };
+                let Some(text) = clean_passage(text, stage, &emit) else {
+                    if job.final_text {
+                        preview = Preview::default();
+                        draft_language = None;
+                        last_estimate = None;
+                        trusted_language = None;
+                        context.clear();
+                    } else {
+                        preview = Preview::default();
+                        draft_busy.store(false, Ordering::Release);
+                    }
+                    continue;
+                };
                 if !early && !text.is_empty() {
                     emit(Update::Language(language.label()));
                 }

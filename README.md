@@ -16,9 +16,11 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-0.9.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-0.9.1-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
+
+Characters split between decoder segments are reassembled. If a passage still contains unreadable bytes, captions mark them with `�` and keep the readable text. That passage is not translated, typed or used as a prompt. Capture continues.
 
 The local [Silero v6.2 speech detector](https://huggingface.co/ggml-org/whisper-vad) (MIT, 885,098 bytes) loads once before capture. It skips a decode only when no frame reaches a low speech-probability threshold; it never cuts up the audio passed to Whisper. Captions keep up to 200 ms of preceding packets and the existing final buffer. Hold-to-type keeps its original key-down/up sample boundaries. Whisper's exact `[BLANK_AUDIO]` marker is removed before the result is used anywhere.
 

@@ -22,12 +22,14 @@ fn synthetic_speech_and_latest_revision() -> Result<()> {
             Path::new(&std::env::var("UMBRAL_TEST_PCM")?).join(format!("{name}.pcm")),
         )?;
         let (detected, text) = asr.decode(&pcm, None, None, "")?;
+        let text = text.require_clean()?;
         ensure!(
             detected == source && text.to_lowercase().contains(original),
             "Unexpected ASR: {text}"
         );
         ensure!(pair(detected, source).is_none());
         let (fixed, fixed_text) = asr.decode(&pcm, Some(source), Some(target), "")?;
+        let fixed_text = fixed_text.require_clean()?;
         ensure!(
             fixed == source
                 && !asr.language_confident

@@ -389,7 +389,10 @@ fn synthetic_fields() -> Result<()> {
     s.packet(start, &voice);
     let clip = s.drain(clock(), false).0.pop().context("No live clip.")?;
     let first = if let Some(engine) = engine.as_mut() {
-        engine.decode(&clip.pcm, None, None, "")?.1
+        engine
+            .decode(&clip.pcm, None, None, "")?
+            .1
+            .require_clean()?
     } else {
         "Prueba número uno".into()
     };
