@@ -344,6 +344,9 @@ impl Appearance {
             (&a.captions_show.handle, 0),
             (&a.captions_lock.handle, 0),
             (&a.caption_lines.handle, 0),
+            (&a.translate.handle, 0),
+            (&a.translate_target.handle, 0),
+            (&a.translate_position.handle, 0),
             (&a.style_button.handle, 0),
             (&a.style_text.handle, 0),
             (&a.style_outline.handle, 0),
@@ -548,6 +551,9 @@ impl Appearance {
                 &a.captions_show.handle,
                 &a.captions_lock.handle,
                 &a.caption_lines.handle,
+                &a.translate.handle,
+                &a.translate_target.handle,
+                &a.translate_position.handle,
                 &a.style_button.handle,
                 &a.settings_status.handle,
             ],
@@ -641,7 +647,10 @@ impl Appearance {
             p(&a.captions_show.handle, left + 14, 306, 133, 36);
             p(&a.captions_lock.handle, left + 153, 306, 165, 36);
             p(&a.caption_lines.handle, left + 324, 306, 81, 36);
-            p(&a.settings_status.handle, left, 365, width, 54);
+            p(&a.translate.handle, left + 14, 364, 148, 36);
+            p(&a.translate_target.handle, left + 168, 364, 117, 36);
+            p(&a.translate_position.handle, left + 291, 364, 114, 36);
+            p(&a.settings_status.handle, left, 414, width, 54);
             self.layout_busy.set(false);
             return;
         }
@@ -923,7 +932,7 @@ impl Appearance {
                         } else if a.icon_page.get() {
                             &[(135, 329)]
                         } else {
-                            &[(129, 229), (249, 413)]
+                            &[(129, 229), (249, 464)]
                         };
                         for &(y, end) in cards {
                             let card = RECT {

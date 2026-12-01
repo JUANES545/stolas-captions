@@ -1,0 +1,59 @@
+#[path = "../src/engine.rs"]
+mod engine;
+#[path = "../src/translation.rs"]
+mod translation;
+
+use anyhow::{Result, ensure};
+use engine::{Engine, Language};
+use std::{path::Path, sync::mpsc, time::Duration};
+use translation::{Worker, pair};
+
+#[test]
+#[ignore = "requires packaged models and synthetic PCM; see Test-Translation.ps1"]
+fn synthetic_speech_and_latest_revision() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("portable-streaming");
+    let mut asr = Engine::load(&root)?;
+    println!("ASR: {}", asr.backend);
+    for (name, source, target, original, translated) in [
+        ("en", Language::English, Language::Spanish, "train", "tren"),
+        ("es", Language::Spanish, Language::English, "tren", "train"),
+    ] {
+        let pcm = std::fs::read(
+            Path::new(&std::env::var("UMBRAL_TEST_PCM")?).join(format!("{name}.pcm")),
+        )?;
+        let (detected, text) = asr.decode(&pcm, None, None, "")?;
+        ensure!(
+            detected == source && text.to_lowercase().contains(original),
+            "Unexpected ASR: {text}"
+        );
+        ensure!(pair(detected, source).is_none());
+        let (signal, ready) = mpsc::channel();
+        let worker = Worker::new(
+            root.join("translation"),
+            pair(detected, target).unwrap(),
+            move || {
+                let _ = signal.send(());
+            },
+        )?;
+        // A slow first result must not build an unbounded queue of drafts.
+        for revision in 1..=32 {
+            worker.submit(revision, &text);
+        }
+        let mut count = 0;
+        loop {
+            ready.recv_timeout(Duration::from_secs(30))?;
+            let (revision, result) = worker.results.recv()?;
+            let result = result?;
+            count += 1;
+            if revision == 32 {
+                ensure!(
+                    count <= 2 && result.to_lowercase().contains(translated),
+                    "Unexpected translation: {result}"
+                );
+                println!("{}: {text} => {result}", detected.label());
+                break;
+            }
+        }
+    }
+    Ok(())
+}

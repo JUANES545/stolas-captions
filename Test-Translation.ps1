@@ -1,0 +1,41 @@
+$ErrorActionPreference = 'Stop'
+Push-Location $PSScriptRoot
+$previous = $env:UMBRAL_TEST_PCM
+$fixtures = Join-Path "$PSScriptRoot\target" ("translation-" + [Guid]::NewGuid().ToString('N'))
+try {
+    [void][IO.Directory]::CreateDirectory($fixtures)
+    $env:UMBRAL_TEST_PCM = $fixtures
+    Add-Type -AssemblyName System.Speech
+    $voice = [System.Speech.Synthesis.SpeechSynthesizer]::new()
+    $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000, 'Sixteen', 'Mono')
+    try {
+        foreach ($sample in @(
+            @('en','en-US','The blue train arrives tomorrow morning at the station.'),
+            @('es','es-ES','El tren azul llega a la estación mañana por la mañana.')
+        )) {
+            $v = $voice.GetInstalledVoices() | Where-Object { $_.Enabled -and $_.VoiceInfo.Culture.Name -eq $sample[1] } | Select-Object -First 1
+            if (!$v) { throw "Missing local synthetic voice: $($sample[1])" }
+            $voice.SelectVoice($v.VoiceInfo.Name)
+            $stream = [IO.File]::Create("$fixtures\$($sample[0]).pcm")
+            try {
+                $voice.SetOutputToAudioStream($stream, $format)
+                $voice.Speak($sample[2])
+            } finally { $voice.SetOutputToNull(); $stream.Dispose() }
+        }
+    } finally { $voice.Dispose() }
+    if ((rustc -vV) -contains 'host: x86_64-pc-windows-gnu') {
+        $env:Path = "$(rustc --print sysroot)\lib\rustlib\x86_64-pc-windows-gnu\bin;$env:LOCALAPPDATA\WindowTranscriber\build-tools;$env:Path"
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = '-C dlltool=llvm-dlltool.exe -C linker=rust-lld.exe -C linker-flavor=ld.lld'
+    }
+    cargo test --release --locked --test local_translation -- --ignored --nocapture
+    if ($LASTEXITCODE) { throw 'Synthetic translation test failed.' }
+    cargo test --release --locked --bin WindowTranscriber -- floating_captions::
+    if ($LASTEXITCODE) { throw 'Offscreen caption tests failed.' }
+    cargo test --release --locked --bin WindowTranscriber -- --ignored --exact backlog_ui_tests::stop_drops_late_captions_but_keeps_final_transcript
+    if ($LASTEXITCODE) { throw 'Private-desktop Stop test failed.' }
+} finally {
+    $env:UMBRAL_TEST_PCM = $previous
+    foreach ($name in 'en.pcm','es.pcm') { [IO.File]::Delete((Join-Path $fixtures $name)) }
+    if ([IO.Directory]::Exists($fixtures)) { [IO.Directory]::Delete($fixtures) }
+    Pop-Location
+}

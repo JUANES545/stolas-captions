@@ -1,5 +1,5 @@
 use crate::{
-    engine::Engine,
+    engine::{Engine, Language},
     hold_to_type::{Clip, Source},
     preview::Preview,
     targets::{AudioSource, exited},
@@ -127,8 +127,8 @@ pub enum Update {
     Delivery(String),
     Activity(&'static str),
     Backlog(&'static str),
-    Draft(String),
-    Text(String, bool),
+    Draft(String, Language),
+    Text(String, bool, Language),
     Done(Result<()>),
 }
 
@@ -228,7 +228,7 @@ pub fn run(
                         && text.split_whitespace().count() >= 3)
                         .then_some(language);
                     if text.is_empty() {
-                        emit(Update::Draft(String::new()));
+                        emit(Update::Draft(String::new(), language));
                         emit(Update::Activity(
                             "Audio received, but no speech recognized.",
                         ));
@@ -236,14 +236,14 @@ pub fn run(
                         let words: Vec<_> = text.split_whitespace().collect();
                         context = words[words.len().saturating_sub(32)..].join(" ");
                         context_language = Some(language);
-                        emit(Update::Text(text, job.paragraph));
+                        emit(Update::Text(text, job.paragraph, language));
                     }
                 } else {
                     if job.audio.len() >= SECOND * 2 {
                         draft_language = Some(language);
                     }
                     if let Some(text) = preview.update(&text, end, cut) {
-                        emit(Update::Draft(text));
+                        emit(Update::Draft(text, language));
                     }
                     draft_busy.store(false, Ordering::Release);
                 }

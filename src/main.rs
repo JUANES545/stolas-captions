@@ -14,6 +14,8 @@ mod preferences;
 mod preview;
 mod targets;
 mod transcript_view;
+mod translation;
+mod translation_settings;
 
 use audio::Update;
 use native_windows_derive::NwgUi;
@@ -90,6 +92,15 @@ pub struct App {
     #[nwg_control(text:"Lines: 2")]
     #[nwg_events(OnButtonClick:[App::toggle_lines])]
     caption_lines: nwg::Button,
+    #[nwg_control(text:"Translation: off")]
+    #[nwg_events(OnButtonClick:[App::toggle_translation])]
+    translate: nwg::Button,
+    #[nwg_control(text:"Target: ES")]
+    #[nwg_events(OnButtonClick:[App::switch_target])]
+    translate_target: nwg::Button,
+    #[nwg_control(text:"Below")]
+    #[nwg_events(OnButtonClick:[App::switch_position])]
+    translate_position: nwg::Button,
     #[nwg_control(text:"Subtitle style")]
     #[nwg_events(OnButtonClick:[App::subtitle_settings])]
     style_button: nwg::Button,
@@ -227,6 +238,12 @@ pub struct App {
     opacity: Cell<u8>,
     opacity_dirty: Cell<bool>,
     floating: floating_captions::FloatingCaptions,
+    translation_on: Cell<bool>,
+    target_en: Cell<bool>,
+    translation_above: Cell<bool>,
+    translation_worker: RefCell<Option<translation::Worker>>,
+    caption_draft: RefCell<Option<(engine::Language, String)>>,
+    caption_final: RefCell<Option<(engine::Language, String)>>,
     single_line: Cell<bool>,
     picker: picker::Picker,
     editing: Cell<bool>,
@@ -753,6 +770,7 @@ impl App {
     }
 
     fn stop(&self) {
+        self.clear_pair();
         self.disarm();
         self.arm_button.set_enabled(false);
         if let Some(s) = &*self.active.borrow() {
@@ -781,7 +799,7 @@ impl App {
                     .transcript_label
                     .set_text(&format!("Transcript · {name}")),
                 Some(Update::Ready) => {
-                    self.floating.clear();
+                    self.clear_pair();
                     self.display_failed.set(false);
                     self.transcript_label.set_text("Transcript");
                     self.text.clear();
@@ -810,12 +828,15 @@ impl App {
                         self.status.set_text(message);
                     }
                 }
-                Some(Update::Draft(mut line)) => {
+                Some(Update::Draft(mut line, mut language)) => {
                     // A burst of tentative guesses needs only one paint. Never
                     // cross an activity, language, final, error or stop event.
                     loop {
                         match pop() {
-                            Some(Update::Draft(newer)) => line = newer,
+                            Some(Update::Draft(newer, lang)) => {
+                                line = newer;
+                                language = lang;
+                            }
                             other => {
                                 next = other;
                                 break;
@@ -823,9 +844,14 @@ impl App {
                         }
                     }
                     self.draft.set_text(&line);
-                    self.floating.draft(&line);
+                    if self.stop_button.enabled() {
+                        let revision = self.floating.draft(&line);
+                        self.caption_draft
+                            .replace((!line.trim().is_empty()).then_some((language, line)));
+                        self.translate_current(revision);
+                    }
                 }
-                Some(Update::Text(line, paragraph)) => {
+                Some(Update::Text(line, paragraph, language)) => {
                     self.draft.clear();
                     if self.display_failed.get() {
                         continue;
@@ -837,13 +863,18 @@ impl App {
                             .set_text("Transcript field is full. Capture is stopping.");
                         continue;
                     }
-                    self.floating.confirm(&line);
+                    if self.stop_button.enabled() {
+                        let revision = self.floating.confirm(&line);
+                        self.caption_draft.take();
+                        self.caption_final.replace(Some((language, line)));
+                        self.translate_current(revision);
+                    }
                     if self.stop_button.enabled() && !self.showing_backlog.get() {
                         self.status.set_text("");
                     }
                 }
                 Some(Update::Done(result)) => {
-                    self.floating.clear();
+                    self.clear_pair();
                     self.showing_backlog.set(false);
                     self.disarm();
                     self.draft.clear();
@@ -879,6 +910,7 @@ impl App {
                 None => break,
             }
         }
+        self.receive_translation();
     }
 
     fn copy_selection(&self) {
@@ -919,6 +951,61 @@ mod backlog_ui_tests {
     use super::*;
 
     #[test]
+    #[ignore = "uses a private, non-input desktop and synthetic events only"]
+    fn stop_drops_late_captions_but_keeps_final_transcript() {
+        use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
+        // Never switch the input desktop. Attach this new test thread only;
+        // if isolation is unavailable, fail before creating any UI.
+        let name: Vec<_> = format!("Umbral-test-{}\0", std::process::id())
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let original = GetThreadDesktop(GetCurrentThreadId());
+            let isolated = CreateDesktopW(
+                name.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS,
+                std::ptr::null(),
+            );
+            assert!(!isolated.is_null());
+            assert_ne!(SetThreadDesktop(isolated), 0);
+            assert_ne!(GetThreadDesktop(GetCurrentThreadId()), original);
+        }
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        let (send, updates) = mpsc::channel();
+        app.active.replace(Some(Session {
+            stop: Arc::new(AtomicBool::new(false)),
+            updates,
+            shortcut_only: false,
+        }));
+        app.stop_button.set_enabled(true);
+        app.toggle_translation();
+        let src = engine::Language::Spanish;
+        // Same target bypasses inference. No device or keyboard controller is opened.
+        send.send(Update::Text("¿Qué hora es?".into(), false, src))
+            .unwrap();
+        app.receive();
+        assert!(app.translation_worker.borrow().is_none());
+        let token = app.floating.invalidate_translation();
+        assert!(app.floating.apply_translation(token, "What time is it?"));
+        app.switch_position();
+        app.stop();
+        send.send(Update::Draft("Tarde".into(), src)).unwrap();
+        send.send(Update::Text("Son las tres.".into(), false, src))
+            .unwrap();
+        app.receive();
+        assert!(app.caption_draft.borrow().is_none() && app.caption_final.borrow().is_none());
+        assert!(!app.floating.apply_translation(token, "Late"));
+        assert!(app.text.text().contains("Son las tres."));
+        send.send(Update::Done(Ok(()))).unwrap();
+        app.receive();
+        assert!(app.active.borrow().is_none() && app.translation_worker.borrow().is_none());
+    }
+
+    #[test]
     #[ignore = "native controls with synthetic text only"]
     fn full_field_does_not_report_success_or_replace_existing_text() {
         nwg::init().unwrap();
@@ -949,8 +1036,12 @@ mod backlog_ui_tests {
         }));
         app.stop_button.set_enabled(true);
         send.send(Update::Backlog("Catching up.")).unwrap();
-        send.send(Update::Text("Primera frase.".into(), false))
-            .unwrap();
+        send.send(Update::Text(
+            "Primera frase.".into(),
+            false,
+            engine::Language::Spanish,
+        ))
+        .unwrap();
         send.send(Update::Activity("Listening")).unwrap();
         app.receive();
         assert_eq!(app.status.text(), "Catching up.");
@@ -958,8 +1049,12 @@ mod backlog_ui_tests {
         send.send(Update::Backlog("")).unwrap();
         app.receive();
         assert!(app.status.text().starts_with("Caught up."));
-        send.send(Update::Text("Second sentence.".into(), false))
-            .unwrap();
+        send.send(Update::Text(
+            "Second sentence.".into(),
+            false,
+            engine::Language::English,
+        ))
+        .unwrap();
         send.send(Update::Done(Ok(()))).unwrap();
         app.receive();
         assert_eq!(app.text.text(), "Primera frase. Second sentence.");
@@ -1099,6 +1194,9 @@ fn launch() -> anyhow::Result<()> {
         &app.captions_show.handle,
         &app.captions_lock.handle,
         &app.caption_lines.handle,
+        &app.translate.handle,
+        &app.translate_target.handle,
+        &app.translate_position.handle,
         &app.style_button.handle,
         &app.style_text.handle,
         &app.style_outline.handle,

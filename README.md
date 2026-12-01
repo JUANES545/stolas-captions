@@ -16,7 +16,11 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-0.7.0-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-0.8.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `engine` and `translation` beside the executable.
+
+In **Settings**, turn on **Translation**, select **Target: ES** or **Target: EN**, and choose **Above** or **Below**. Translation starts off. The floating strip shows only the original when it already matches the target. Copies, exports and keyboard delivery keep the original text. Neither speech nor subtitles leave the PC.
+
+Translation uses the unmodified [Bergamot Spanish–English and English–Spanish tiny11 v1 models](https://data.statmt.org/bergamot/models/esen/) (curator: Roman Grundkiewicz, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), the [Bergamot WASM engine](https://github.com/browsermt/bergamot-translator/tree/4917c1124e394acd8deb78100b7c81a69999ffe8) (MPL 2.0), and a bundled Node.js runtime. Model catalog entries and license texts ship with the app. Inference uses the CPU and loads one direction at a time; the first line can take longer. No model downloads occur at runtime.
 
 1. Select **Choose source**. Use **Refresh** for newly opened windows or **Back** to keep your current source.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.

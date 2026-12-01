@@ -38,6 +38,7 @@ try {
     Copy-Item 'models\ggml-base.bin','target\release\WindowTranscriber.exe','README.md','WHISPER-NOTICES.txt' -Destination $out
     [void][IO.Directory]::CreateDirectory((Join-Path $out 'licenses'))
     Copy-Item 'assets\fonts\Manrope-OFL.txt' (Join-Path $out 'licenses')
+    & .\Get-Translation.ps1
     $exe = Join-Path $out 'WindowTranscriber.exe'
     if ($VerifyStartup) {
         $app = Start-Process -FilePath $exe -WorkingDirectory $out -PassThru
