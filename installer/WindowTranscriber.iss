@@ -2,7 +2,7 @@
 AppId={code:SetupId}
 UsePreviousLanguage=no
 AppName=Window Transcriber
-AppVersion=0.6.5
+AppVersion=0.7.0
 SetupIconFile=..\assets\umbral\umbral.ico
 DefaultDirName={code:InstallDir}
 DefaultGroupName=Window Transcriber
@@ -11,7 +11,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=WindowTranscriber-Umbral-0.6.5-Setup
+OutputBaseFilename=WindowTranscriber-Umbral-0.7.0-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no
@@ -57,7 +57,7 @@ end;
 function InstallDir(Param: String): String;
 begin
   if Isolated then
-    Result := ExpandConstant('{localappdata}\Temp\WindowTranscriber-verify-065')
+    Result := ExpandConstant('{localappdata}\Temp\WindowTranscriber-verify-070')
   else Result := ExpandConstant('{localappdata}\Programs\Window Transcriber');
 end;
 

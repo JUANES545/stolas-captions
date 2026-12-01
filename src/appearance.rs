@@ -129,7 +129,7 @@ impl Appearance {
             // An initial desktop-sized window must also fit a small/high-DPI work area.
             let win = hwnd(&a.window.handle);
             let instance = GetWindowLongPtrW(win, GWLP_HINSTANCE) as _;
-            for (slot, side) in [(ICON_SMALL, 16), (ICON_BIG, 32)] {
+            for (slot, side) in [(ICON_SMALL, 16), (ICON_BIG, 48)] {
                 let icon = LoadImageW(
                     instance,
                     1usize as _,
@@ -344,6 +344,17 @@ impl Appearance {
             (&a.captions_show.handle, 0),
             (&a.captions_lock.handle, 0),
             (&a.caption_lines.handle, 0),
+            (&a.style_button.handle, 0),
+            (&a.style_text.handle, 0),
+            (&a.style_outline.handle, 0),
+            (&a.style_width.handle, 0),
+            (&a.style_shadow.handle, 0),
+            (&a.style_smaller.handle, 0),
+            (&a.style_larger.handle, 0),
+            (&a.style_reset.handle, 0),
+            (&a.style_size.handle, 1),
+            (&a.style_error.handle, 0),
+            (&a.style_preview.handle, 1),
             (&a.settings_status.handle, 0),
         ] {
             unsafe {
@@ -397,7 +408,6 @@ impl Appearance {
     }
     pub fn zoom(&self, a: &App, delta: i32) {
         self.zoom.set((self.zoom.get() + delta).clamp(-2, 5));
-        a.floating.set_zoom(19 + self.zoom.get() * 2);
         if let Err(e) = self.set_fonts(a) {
             a.status.set_text(&format!("Cannot resize text: {e}"));
         }
@@ -523,7 +533,7 @@ impl Appearance {
         for (i, b) in a.cards().iter().enumerate() {
             vis(&[&b.handle], picking && i < count);
         }
-        place(&a.brand.handle, d, 54, 13, (w - 329).clamp(105, 220), 28);
+        place(&a.brand.handle, d, 66, 13, (w - 341).clamp(95, 220), 28);
         place(&a.captions_button.handle, d, w - 244, 9, 119, 33);
         place(&a.settings_button.handle, d, w - 117, 9, 96, 33);
         vis(
@@ -538,11 +548,30 @@ impl Appearance {
                 &a.captions_show.handle,
                 &a.captions_lock.handle,
                 &a.caption_lines.handle,
+                &a.style_button.handle,
                 &a.settings_status.handle,
             ],
-            settings && !a.icon_page.get(),
+            settings && !a.icon_page.get() && !a.style_page.get(),
         );
-        vis(&[&a.icon_button.handle], settings && !a.icon_page.get());
+        vis(
+            &[&a.icon_button.handle],
+            settings && !a.icon_page.get() && !a.style_page.get(),
+        );
+        vis(
+            &[
+                &a.style_text.handle,
+                &a.style_outline.handle,
+                &a.style_width.handle,
+                &a.style_shadow.handle,
+                &a.style_smaller.handle,
+                &a.style_larger.handle,
+                &a.style_size.handle,
+                &a.style_reset.handle,
+                &a.style_error.handle,
+                &a.style_preview.handle,
+            ],
+            settings && a.style_page.get(),
+        );
         vis(
             &[
                 &a.icon_choose.handle,
@@ -557,13 +586,34 @@ impl Appearance {
             let left = if small { 22 } else { (w / 8).clamp(32, 152) };
             let width = (w - 2 * left).min(770);
             vis(&[&a.settings_title.handle], true);
-            p(&a.settings_title.handle, left, 16, width - 220, 40);
+            p(
+                &a.settings_title.handle,
+                left,
+                16,
+                width - if a.style_page.get() { 100 } else { 220 },
+                40,
+            );
             vis(&[&a.source_state.handle], true);
             p(&a.source_state.handle, left, 57, width - 100, 22);
             let active = a.active.borrow().is_some();
             vis(&[&a.stop_button.handle], active);
             if active {
                 p(&a.stop_button.handle, left + width - 85, 24, 85, 34);
+            }
+            if a.style_page.get() {
+                let half = (width - 12) / 2;
+                p(&a.style_preview.handle, left, 87, width, 122);
+                p(&a.style_text.handle, left, 224, half, 38);
+                p(&a.style_outline.handle, left + half + 12, 224, half, 38);
+                p(&a.style_width.handle, left, 272, half, 38);
+                p(&a.style_shadow.handle, left + half + 12, 272, half, 38);
+                p(&a.style_size.handle, left, 328, 104, 28);
+                p(&a.style_smaller.handle, left + 110, 321, 82, 38);
+                p(&a.style_larger.handle, left + 200, 321, 82, 38);
+                p(&a.style_reset.handle, left, 374, 170, 38);
+                p(&a.style_error.handle, left, 420, width, 52);
+                self.layout_busy.set(false);
+                return;
             }
             if a.icon_page.get() {
                 p(&a.icon_state.handle, left + 84, 96, width - 102, 32);
@@ -585,7 +635,8 @@ impl Appearance {
             p(&a.opacity_value.handle, left + width - 78, 90, 58, 27);
             p(&a.opacity_slider.handle, left + 16, 127, width - 174, 36);
             p(&a.opacity_reset.handle, left + width - 147, 127, 129, 34);
-            p(&a.captions_label.handle, left + 18, 212, width - 36, 28);
+            p(&a.captions_label.handle, left + 18, 212, width - 180, 28);
+            p(&a.style_button.handle, left + width - 148, 203, 134, 36);
             p(&a.captions_hint.handle, left + 18, 248, width - 36, 48);
             p(&a.captions_show.handle, left + 14, 306, 133, 36);
             p(&a.captions_lock.handle, left + 153, 306, 165, 36);
@@ -787,10 +838,10 @@ impl Appearance {
                         channel.top = mid - 2;
                         channel.bottom = mid + 2;
                         fill(&channel, EDGE);
-                        channel.right = channel.left
-                            + (channel.right - channel.left)
-                                * (a.opacity_slider.pos().clamp(70, 100) as i32 - 70)
-                                / 30;
+                        let mut thumb = RECT::default();
+                        SendMessageW(hdr.hwndFrom, TBM_GETTHUMBRECT, 0, (&raw mut thumb) as isize);
+                        channel.right =
+                            ((thumb.left + thumb.right) / 2).clamp(channel.left, channel.right);
                         fill(&channel, ACCENT);
                     }
                     TBCD_THUMB => {
@@ -867,7 +918,9 @@ impl Appearance {
                             (w / 8).clamp(32, 152)
                         };
                         let width = (w - 2 * left).min(770);
-                        let cards: &[(i32, i32)] = if a.icon_page.get() {
+                        let cards: &[(i32, i32)] = if a.style_page.get() {
+                            &[]
+                        } else if a.icon_page.get() {
                             &[(135, 329)]
                         } else {
                             &[(129, 229), (249, 413)]
@@ -900,7 +953,7 @@ impl Appearance {
                     FillRect(wp as HDC, &client, c.rail.0);
                     let rule = RECT {
                         left: px(18, d),
-                        right: px(49, d),
+                        right: px(60, d),
                         top: client.bottom - px(2, d),
                         bottom: client.bottom,
                     };
@@ -911,10 +964,10 @@ impl Appearance {
                         DrawIconEx(
                             wp as HDC,
                             px(18, d),
-                            px(11, d),
+                            px(5, d),
                             icon,
-                            px(31, d),
-                            px(31, d),
+                            px(42, d),
+                            px(42, d),
                             0,
                             null_mut(),
                             DI_NORMAL,
@@ -987,7 +1040,8 @@ impl Appearance {
                 } else {
                     (CANVAS, c.canvas.0)
                 };
-                let color = if child == hwnd(&a.icon_error.handle)
+                let color = if child == hwnd(&a.style_error.handle)
+                    || child == hwnd(&a.icon_error.handle)
                     || child == hwnd(&a.settings_status.handle)
                     || child == hwnd(&a.status.handle) && a.display_failed.get()
                 {

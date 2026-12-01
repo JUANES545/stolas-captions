@@ -2,6 +2,7 @@
 
 mod appearance;
 mod audio;
+mod caption_settings;
 mod engine;
 mod floating_captions;
 mod glyph;
@@ -89,6 +90,36 @@ pub struct App {
     #[nwg_control(text:"Lines: 2")]
     #[nwg_events(OnButtonClick:[App::toggle_lines])]
     caption_lines: nwg::Button,
+    #[nwg_control(text:"Subtitle style")]
+    #[nwg_events(OnButtonClick:[App::subtitle_settings])]
+    style_button: nwg::Button,
+    #[nwg_control(text:"Preview: A new chapter begins.")]
+    style_preview: nwg::Label,
+    #[nwg_control(text:"Text color")]
+    #[nwg_events(OnButtonClick:[App::text_color])]
+    style_text: nwg::Button,
+    #[nwg_control(text:"Outline color")]
+    #[nwg_events(OnButtonClick:[App::outline_color])]
+    style_outline: nwg::Button,
+    #[nwg_control(text:"Outline width")]
+    #[nwg_events(OnButtonClick:[App::outline_width])]
+    style_width: nwg::Button,
+    #[nwg_control(text:"Shadow")]
+    #[nwg_events(OnButtonClick:[App::caption_shadow])]
+    style_shadow: nwg::Button,
+    #[nwg_control(text:"Smaller")]
+    #[nwg_events(OnButtonClick:[App::smaller_captions])]
+    style_smaller: nwg::Button,
+    #[nwg_control(text:"Larger")]
+    #[nwg_events(OnButtonClick:[App::larger_captions])]
+    style_larger: nwg::Button,
+    #[nwg_control(text:"Size")]
+    style_size: nwg::Label,
+    #[nwg_control(text:"Restore defaults")]
+    #[nwg_events(OnButtonClick:[App::reset_captions])]
+    style_reset: nwg::Button,
+    #[nwg_control(text:"")]
+    style_error: nwg::Label,
     #[nwg_control(text:"")]
     settings_status: nwg::Label,
     #[nwg_control(text: "Audio source")]
@@ -190,6 +221,8 @@ pub struct App {
     appearance: appearance::Appearance,
     settings_open: Cell<bool>,
     icon_page: Cell<bool>,
+    style_page: Cell<bool>,
+    caption_style: Cell<floating_captions::CaptionStyle>,
     personal_icon: personal_icon::PersonalIcon,
     opacity: Cell<u8>,
     opacity_dirty: Cell<bool>,
@@ -310,6 +343,10 @@ impl App {
         self.caption_controls();
     }
     fn settings_toggle(&self) {
+        if self.style_page.get() {
+            self.subtitle_settings();
+            return;
+        }
         if self.icon_page.get() {
             self.icon_settings();
             return;
@@ -358,6 +395,16 @@ impl App {
             Ok(()) => {
                 self.opacity.set(value);
                 self.opacity_value.set_text(&format!("{value}%"));
+                unsafe {
+                    use windows_sys::Win32::Graphics::Gdi::*;
+                    // Trackbars otherwise invalidate only the thumb's old and new bounds.
+                    RedrawWindow(
+                        appearance::hwnd(&self.opacity_slider.handle),
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        RDW_INVALIDATE | RDW_UPDATENOW,
+                    );
+                }
                 self.opacity_dirty.set(true);
                 if unsafe {
                     SetTimer(
@@ -937,6 +984,7 @@ fn launch() -> anyhow::Result<()> {
     app.opacity.set(opacity.unwrap_or(100));
     app.opacity_slider.set_pos(app.opacity.get() as usize);
     app.caption_controls();
+    app.load_caption_style();
     app.appearance.initialize(&app)?;
     if let Err(e) = app
         .personal_icon
@@ -1000,6 +1048,9 @@ fn launch() -> anyhow::Result<()> {
         &app.settings_status.handle,
         &app.icon_hint.handle,
         &app.icon_state.handle,
+        &app.style_size.handle,
+        &app.style_preview.handle,
+        &app.style_error.handle,
         &app.icon_error.handle,
     ] {
         buttons.push(nwg::bind_raw_event_handler(
@@ -1048,6 +1099,14 @@ fn launch() -> anyhow::Result<()> {
         &app.captions_show.handle,
         &app.captions_lock.handle,
         &app.caption_lines.handle,
+        &app.style_button.handle,
+        &app.style_text.handle,
+        &app.style_outline.handle,
+        &app.style_width.handle,
+        &app.style_shadow.handle,
+        &app.style_smaller.handle,
+        &app.style_larger.handle,
+        &app.style_reset.handle,
         &app.card1.handle,
         &app.card2.handle,
         &app.back.handle,
@@ -1121,6 +1180,19 @@ fn launch() -> anyhow::Result<()> {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
     }
+    let weak = std::rc::Rc::downgrade(&app);
+    buttons.push(nwg::bind_raw_event_handler(
+        &app.style_preview.handle,
+        0x10007,
+        move |h, msg, wp, _| {
+            let a = weak.upgrade()?;
+            if !a.appearance.high_contrast() && matches!(msg, WM_PAINT | WM_PRINTCLIENT) {
+                a.paint_style_preview(h.cast(), msg, wp);
+                return Some(0);
+            }
+            None
+        },
+    )?);
     app.window.set_visible(true);
     nwg::dispatch_thread_events();
     for handler in buttons {

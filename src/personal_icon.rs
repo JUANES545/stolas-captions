@@ -156,7 +156,7 @@ impl PersonalIcon {
     fn apply(&self, win: HWND, icons: Option<[Icon; 2]>) {
         unsafe {
             let d = GetDpiForWindow(win).max(96);
-            for (i, (slot, side)) in [(ICON_SMALL, 16), (ICON_BIG, 32)].into_iter().enumerate() {
+            for (i, (slot, side)) in [(ICON_SMALL, 16), (ICON_BIG, 48)].into_iter().enumerate() {
                 let h = icons.as_ref().map(|list| list[i].0).unwrap_or_else(|| {
                     LoadImageW(
                         GetWindowLongPtrW(win, GWLP_HINSTANCE) as _,

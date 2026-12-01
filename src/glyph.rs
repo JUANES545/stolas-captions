@@ -23,8 +23,6 @@ pub enum Glyph {
     Unlock,
     Lines,
     Reset,
-    Live,
-    Confirm,
 }
 impl Glyph {
     pub fn draw(self, dc: HDC, x: i32, y: i32, side: i32, ink: u32) {
@@ -95,7 +93,7 @@ impl Glyph {
                 &[(4, 16), (15, 5), (19, 9), (8, 20), (3, 21), (4, 16)],
                 &[(13, 7), (17, 11)],
             ],
-            Self::Save | Self::Confirm => &[&[(3, 12), (9, 18), (21, 5)]],
+            Self::Save => &[&[(3, 12), (9, 18), (21, 5)]],
             Self::Cancel => &[&[(5, 5), (19, 19)], &[(19, 5), (5, 19)]],
             Self::Lock | Self::Unlock => &[
                 &[(4, 10), (20, 10), (20, 21), (4, 21), (4, 10)],
@@ -103,15 +101,6 @@ impl Glyph {
                 &[(12, 14), (12, 17)],
             ],
             Self::Lines => &[&[(3, 8), (21, 8)], &[(3, 16), (16, 16)]],
-            Self::Live => &[&[
-                (2, 12),
-                (6, 12),
-                (9, 6),
-                (13, 18),
-                (16, 10),
-                (18, 12),
-                (22, 12),
-            ]],
         };
         unsafe {
             let pen = CreatePen(PS_SOLID, ((side + 7) / 12).max(1), ink);

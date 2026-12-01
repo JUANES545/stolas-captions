@@ -1,5 +1,5 @@
 //! Win32 COLORREF values (BGR in memory-independent numeric notation).
-const fn color(hex: u32) -> u32 {
+pub(crate) const fn color(hex: u32) -> u32 {
     ((hex & 255) << 16) | (hex & 0xff00) | ((hex >> 16) & 255)
 }
 pub const CANVAS: u32 = color(0x18171a);

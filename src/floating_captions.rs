@@ -159,12 +159,6 @@ impl FloatingCaptions {
             self.0.refresh();
         }
     }
-    pub fn set_zoom(&self, points: i32) {
-        self.set_style(CaptionStyle {
-            size: points.clamp(12, 36) as u8,
-            ..self.0.style.get()
-        });
-    }
     pub fn set_lines(&self, lines: u8) {
         self.0.lines.set(lines.clamp(1, 2));
         self.0.reposition();

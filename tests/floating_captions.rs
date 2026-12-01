@@ -8,7 +8,7 @@ mod glyph;
 mod palette;
 
 use anyhow::{Result, ensure};
-use floating_captions::FloatingCaptions;
+use floating_captions::{CaptionStyle, FloatingCaptions};
 use std::{
     cell::Cell,
     ptr::{null, null_mut},
@@ -65,7 +65,10 @@ fn caption_state_is_opt_in() -> Result<()> {
     let c = FloatingCaptions::default();
     c.draft("provisional");
     c.confirm("final");
-    c.set_zoom(36);
+    c.set_style(CaptionStyle {
+        size: 36,
+        ..Default::default()
+    });
     c.set_lines(1);
     c.set_click_through(true)?;
     ensure!(c.is_click_through() && !c.is_visible());
@@ -137,7 +140,10 @@ fn overlay_routes_clicks_and_preserves_focus() -> Result<()> {
         overlay.draft("provisional");
         overlay.draft("");
         ensure!(title(h) == "Confirmed: segunda hipótesis");
-        overlay.set_zoom(24);
+        overlay.set_style(CaptionStyle {
+            size: 24,
+            ..Default::default()
+        });
         let mut r = RECT::default();
         GetWindowRect(h, &mut r);
         overlay.set_lines(1);

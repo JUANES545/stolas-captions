@@ -16,7 +16,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-0.6.5-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-0.7.0-Setup.exe`. The installer includes the model, native runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin` and the entire `engine` folder beside the executable.
 
 1. Select **Choose source**. Use **Refresh** for newly opened windows or **Back** to keep your current source.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
@@ -57,6 +57,12 @@ the strip, or enable click-through. Restore the main window and choose
 window is minimized. Drafts are replaced, not duplicated; stopping capture
 clears the strip. Opening the app does not open the strip automatically.
 
+Open **Settings → Subtitle style** to preview a sample without listening.
+Choose text and outline colors, outline width, shadow, and type size from
+12 to 36 pt. Changes apply to the open captions and are saved for your Windows
+user. **Restore defaults** brings back light lettering with a dark outline.
+The transcript's text size is independent.
+
 The **Window opacity** slider affects the entire main window (including its
 Windows frame), not the separate strip. It previews 70–100%, remembers the
 last choice locally, and has a **Reset to 100%** button. High contrast takes
@@ -89,7 +95,7 @@ With Inno Setup 6 installed, `.\Build-Setup.ps1` builds the offline per-user ins
 
 Installer verification uses the same executable with `/VERIFYISOLATED`. It
 uses a separate uninstall ID, creates no shortcuts and accepts only a new
-`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-065` directory. Run the test app
+`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-070` directory. Run the test app
 with a fresh `LOCALAPPDATA` to isolate its settings. This verifies installation
 and removal of the packaged files, not an in-place upgrade of a personal copy.
 
