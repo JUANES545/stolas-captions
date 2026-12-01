@@ -16,7 +16,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-0.9.1-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-0.9.2-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -53,6 +53,8 @@ cropping. The app copies the chosen file to `%LOCALAPPDATA%\WindowTranscriber\pe
 it never uploads it or changes the executable, installer or pinned shortcut.
 **Use default** removes the local copy. Missing or unreadable preferences do
 not prevent startup. Importing or resetting a picture does not start listening.
+
+The Start menu shortcut uses a separate copy of the bundled icon, named by its artwork hash. If a taskbar pin still shows the old black cat after upgrading, unpin **Window Transcriber** and pin it again **from Start**. Setup does not edit existing taskbar pins.
 
 The Pigment theme pairs charcoal and graphite with chalk-colored text. Coral
 marks the primary action and active controls; a pale focus ring identifies

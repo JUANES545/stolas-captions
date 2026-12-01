@@ -1,8 +1,10 @@
+#define ShortcutIcon "Umbral-" + Copy(GetSHA256OfFile(SourcePath + "\..\assets\umbral\umbral.ico"), 1, 8) + ".ico"
+
 [Setup]
 AppId={code:SetupId}
 UsePreviousLanguage=no
 AppName=Window Transcriber
-AppVersion=0.9.1
+AppVersion=0.9.2
 SetupIconFile=..\assets\umbral\umbral.ico
 DefaultDirName={code:InstallDir}
 DefaultGroupName=Window Transcriber
@@ -11,7 +13,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=WindowTranscriber-Umbral-0.9.1-Setup
+OutputBaseFilename=WindowTranscriber-Umbral-0.9.2-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no
@@ -21,6 +23,7 @@ UninstallDisplayIcon={app}\WindowTranscriber.exe
 WizardStyle=modern
 
 [Files]
+Source: "..\assets\umbral\umbral.ico"; DestDir: "{app}"; DestName: "{#ShortcutIcon}"; Flags: ignoreversion
 Source: "..\portable-streaming\WindowTranscriber.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\portable-streaming\ggml-base.bin"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\portable-streaming\ggml-silero-v6.2.0.bin"; DestDir: "{app}"; Flags: ignoreversion
@@ -31,7 +34,7 @@ Source: "..\WHISPER-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\portable-streaming\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Window Transcriber"; Filename: "{app}\WindowTranscriber.exe"; Check: not Isolated
+Name: "{group}\Window Transcriber"; Filename: "{app}\WindowTranscriber.exe"; IconFilename: "{app}\{#ShortcutIcon}"; IconIndex: 0; Check: not Isolated
 Name: "{group}\Uninstall Window Transcriber"; Filename: "{uninstallexe}"; Check: not Isolated
 
 [Code]
