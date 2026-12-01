@@ -1,4 +1,4 @@
-use super::{last_lines, px, wide};
+use super::{TranslationPosition, last_lines, px, wide};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -176,6 +176,10 @@ const BLEND: BLENDFUNCTION = BLENDFUNCTION {
     SourceConstantAlpha: 255,
     AlphaFormat: AC_SRC_ALPHA as u8,
 };
+pub(super) fn secondary_points(primary: u8) -> u8 {
+    ((primary as u16 * 85 + 50) / 100).max(12) as u8
+}
+
 impl Surface {
     fn new(w: i32, h: i32) -> Result<Self> {
         ensure!(
@@ -233,64 +237,102 @@ impl Surface {
         grabbable: bool,
         hc: bool,
     ) -> Result<Self> {
+        Self::render_pair(w, h, dpi, style, lines, text, draft, grabbable, hc, None)
+    }
+
+    pub(super) fn render_pair(
+        w: i32,
+        h: i32,
+        dpi: i32,
+        style: CaptionStyle,
+        lines: usize,
+        text: &str,
+        draft: bool,
+        grabbable: bool,
+        hc: bool,
+        translation: Option<(TranslationPosition, &str)>,
+    ) -> Result<Self> {
         let style = style.validate()?;
         let dpi = dpi.clamp(72, 768);
         let mut s = Self::new(w, h)?;
         s.pixels().fill(0);
-        let font = unsafe {
-            CreateFontW(
-                -((style.size as i32 * dpi + 36) / 72),
-                0,
-                0,
-                0,
-                700,
-                draft as u32,
-                0,
-                0,
-                DEFAULT_CHARSET as u32,
-                OUT_DEFAULT_PRECIS as u32,
-                CLIP_DEFAULT_PRECIS as u32,
-                ANTIALIASED_QUALITY as u32,
-                0,
-                wide("Segoe UI").as_ptr(),
-            )
-        };
-        ensure!(!font.is_null(), "Cannot allocate caption font.");
-        let ok = unsafe {
-            let old = SelectObject(s.dc, font);
-            SetBkMode(s.dc, TRANSPARENT as i32);
-            SetTextColor(s.dc, 0xffffff);
-            let inset = px(12, dpi).min((w - 1) / 2);
-            let width = w - inset * 2;
-            let value: Vec<_> = text.encode_utf16().collect();
-            let rows = last_lines(s.dc, &value, width);
-            let mut tm = TEXTMETRICW::default();
-            GetTextMetricsW(s.dc, &mut tm);
-            let rows = &rows[rows.len().saturating_sub(lines.clamp(1, 2))..];
-            let mut y = (h - rows.len() as i32 * tm.tmHeight) / 2;
-            let mut success = true;
-            for row in rows {
-                let mut r = RECT {
-                    left: inset,
-                    top: y,
-                    right: w - inset,
-                    bottom: y + tm.tmHeight,
+        let draw_block =
+            |text: &str, points: u8, weight: i32, top: i32, height: i32| -> Result<()> {
+                if text.is_empty() {
+                    return Ok(());
+                }
+                let font = unsafe {
+                    CreateFontW(
+                        -((points as i32 * dpi + 36) / 72),
+                        0,
+                        0,
+                        0,
+                        weight,
+                        draft as u32,
+                        0,
+                        0,
+                        DEFAULT_CHARSET as u32,
+                        OUT_DEFAULT_PRECIS as u32,
+                        CLIP_DEFAULT_PRECIS as u32,
+                        ANTIALIASED_QUALITY as u32,
+                        0,
+                        wide("Segoe UI").as_ptr(),
+                    )
                 };
-                success &= DrawTextW(
-                    s.dc,
-                    row.as_ptr(),
-                    row.len() as i32,
-                    &mut r,
-                    DT_CENTER | DT_SINGLELINE | DT_NOPREFIX,
-                ) != 0;
-                y += tm.tmHeight;
-            }
-            SelectObject(s.dc, old);
-            DeleteObject(font);
+                ensure!(!font.is_null(), "Cannot allocate caption font.");
+                let ok = unsafe {
+                    let old = SelectObject(s.dc, font);
+                    SetBkMode(s.dc, TRANSPARENT as i32);
+                    SetTextColor(s.dc, 0xffffff);
+                    let inset = px(12, dpi).min((w - 1) / 2);
+                    let width = w - inset * 2;
+                    let value: Vec<_> = text.encode_utf16().collect();
+                    let rows = last_lines(s.dc, &value, width);
+                    let mut tm = TEXTMETRICW::default();
+                    GetTextMetricsW(s.dc, &mut tm);
+                    let rows = &rows[rows.len().saturating_sub(lines.clamp(1, 2))..];
+                    let mut y = top + (height - rows.len() as i32 * tm.tmHeight) / 2;
+                    let mut success = true;
+                    for row in rows {
+                        let mut r = RECT {
+                            left: inset,
+                            top: y.max(top),
+                            right: w - inset,
+                            bottom: (y + tm.tmHeight).min(top + height),
+                        };
+                        success &= DrawTextW(
+                            s.dc,
+                            row.as_ptr(),
+                            row.len() as i32,
+                            &mut r,
+                            DT_CENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        ) != 0;
+                        y += tm.tmHeight;
+                    }
+                    SelectObject(s.dc, old);
+                    DeleteObject(font);
+                    success
+                };
+                ensure!(ok, "Cannot render caption text.");
+                Ok(())
+            };
+        if let Some((pos, translated)) = translation {
+            let secondary = secondary_points(style.size);
+            let gap = px(6, dpi).min(h / 3);
+            let main_h = (h - gap) * (style.size as i32) / (style.size as i32 + secondary as i32);
+            let sub_h = h - gap - main_h;
+            let (main_y, sub_y) = match pos {
+                TranslationPosition::Above => (sub_h + gap, 0),
+                TranslationPosition::Below => (0, main_h + gap),
+            };
+            draw_block(text, style.size, 700, main_y, main_h)?;
+            draw_block(translated, secondary, 600, sub_y, sub_h)?;
+        } else {
+            draw_block(text, style.size, 700, 0, h)?;
+        }
+        unsafe {
             GdiFlush();
-            success
-        };
-        ensure!(ok, "Cannot render caption text.");
+        }
         let mask: Vec<u8> = s.pixels().iter().map(|p| (*p & 255) as u8).collect();
         if hc {
             let rgb = |cr: u32| (cr >> 16 & 255) | (cr & 0xff00) | ((cr & 255) << 16);
@@ -467,6 +509,50 @@ fn box_blur(mask: &[u8], w: usize, h: usize, r: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bilingual_rows_swap_without_replacing_or_reflowing_the_original() -> Result<()> {
+        let style = CaptionStyle {
+            size: 24,
+            ..CaptionStyle::default()
+        };
+        for dpi in [96, 144, 192] {
+            for lines in [1, 2] {
+                let (w, h) = (px(340, dpi), px(54 + 90 * lines as i32, dpi));
+                let (src, t) = (
+                    "Una frase suficientemente larga para que ocupe dos líneas.",
+                    "Different words wrap independently.",
+                );
+                let render = |position, translation| {
+                    Surface::render_pair(
+                        w,
+                        h,
+                        dpi,
+                        style,
+                        lines,
+                        src,
+                        false,
+                        false,
+                        false,
+                        Some((position, translation)),
+                    )
+                };
+                let gap = px(6, dpi);
+                let main_h = (h - gap) * 24 / (24 + secondary_points(24) as i32);
+                let sub_h = h - gap - main_h;
+                let mut pending = render(TranslationPosition::Below, "")?;
+                let mut above = render(TranslationPosition::Above, t)?;
+                let mut below = render(TranslationPosition::Below, t)?;
+                let orig = &below.pixels()[..(w * main_h) as usize];
+                assert!(orig.iter().any(|&p| p == 0xffffffff));
+                assert_eq!(orig, &pending.pixels()[..(w * main_h) as usize]);
+                assert_eq!(orig, &above.pixels()[((sub_h + gap) * w) as usize..]);
+                let translated = &above.pixels()[..(w * sub_h) as usize];
+                assert!(translated.iter().any(|&p| p == 0xffffffff));
+                assert_eq!(translated, &below.pixels()[((main_h + gap) * w) as usize..]);
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn style_roundtrip_and_invalid_values() {
         let s = CaptionStyle {

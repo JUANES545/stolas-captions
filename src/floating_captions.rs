@@ -3,6 +3,11 @@ mod renderer;
 use anyhow::{Context, Result, ensure};
 use renderer::Surface;
 pub use renderer::{CaptionShadow, CaptionStyle};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TranslationPosition {
+    Above,
+    Below,
+}
 use std::{
     cell::{Cell, RefCell},
     mem::size_of,
@@ -34,6 +39,9 @@ struct State {
     drag: Cell<Option<(i32, i32)>>,
     confirmed: RefCell<String>,
     draft: RefCell<String>,
+    position: Cell<Option<TranslationPosition>>,
+    revision: Cell<u64>,
+    translation: RefCell<String>,
 }
 
 /// UI-thread owned, unowned top-level window: minimizing the main window does not hide it.
@@ -164,19 +172,59 @@ impl FloatingCaptions {
         self.0.reposition();
         self.0.refresh();
     }
-    pub fn draft(&self, text: &str) {
-        self.0.draft.replace(tail(text));
+    pub fn set_translation_position(&self, position: Option<TranslationPosition>) {
+        let previous = self.0.position.replace(position);
+        if previous == position {
+            return;
+        }
+        if previous.is_none() || position.is_none() {
+            self.0.invalidate();
+        }
+        self.0.reposition();
         self.0.refresh();
     }
-    pub fn confirm(&self, text: &str) {
+
+    pub fn invalidate_translation(&self) -> u64 {
+        let revision = self.0.invalidate();
+        self.0.refresh();
+        revision
+    }
+
+    pub fn apply_translation(&self, revision: u64, text: &str) -> bool {
+        let s = &self.0;
+        if revision != s.revision.get()
+            || s.position.get().is_none()
+            || (s.draft.borrow().is_empty() && s.confirmed.borrow().is_empty())
+        {
+            return false;
+        }
+        let translated = tail(text);
+        let original = s.content().1;
+        let translated = if original == translated {
+            String::new()
+        } else {
+            translated
+        };
+        if translated != *s.translation.borrow() {
+            s.translation.replace(translated);
+            s.refresh();
+        }
+        true
+    }
+
+    pub fn draft(&self, text: &str) -> u64 {
+        self.0.draft.replace(tail(text));
+        self.invalidate_translation()
+    }
+    pub fn confirm(&self, text: &str) -> u64 {
         self.0.draft.borrow_mut().clear();
         self.0.confirmed.replace(tail(text));
-        self.0.refresh();
+        self.invalidate_translation()
     }
     pub fn clear(&self) {
         self.0.draft.borrow_mut().clear();
         self.0.confirmed.borrow_mut().clear();
-        self.0.refresh();
+        self.invalidate_translation();
     }
 }
 
@@ -209,6 +257,12 @@ fn work_area(monitor: HMONITOR) -> Option<RECT> {
 }
 
 impl State {
+    fn invalidate(&self) -> u64 {
+        self.translation.borrow_mut().clear();
+        let next = self.revision.get().wrapping_add(1);
+        self.revision.set(next);
+        next
+    }
     fn font_points(&self) -> i32 {
         self.style.get().size as i32
     }
@@ -229,10 +283,20 @@ impl State {
         if hwnd.is_null() || unsafe { IsWindowVisible(hwnd) == 0 } {
             return;
         }
-        let (kind, txt) = self.content();
+        let name = self.accessible_text();
         unsafe {
-            SetWindowTextW(hwnd, wide(&format!("{kind}: {txt}")).as_ptr());
+            SetWindowTextW(hwnd, wide(&name).as_ptr());
             InvalidateRect(hwnd, null(), 0);
+        }
+    }
+    fn accessible_text(&self) -> String {
+        let (kind, txt) = self.content();
+        let original = format!("{kind}: {txt}");
+        let t = self.translation.borrow();
+        match self.position.get().filter(|_| !t.is_empty()) {
+            Some(TranslationPosition::Above) => format!("Translation: {t}\n{original}"),
+            Some(TranslationPosition::Below) => format!("{original}\nTranslation: {t}"),
+            None => original,
         }
     }
     fn paint(&self) -> Result<Surface> {
@@ -243,7 +307,8 @@ impl State {
             "Cannot measure caption window."
         );
         let (kind, text) = self.content();
-        Surface::render(
+        let translated = self.translation.borrow();
+        Surface::render_pair(
             r.right,
             r.bottom,
             unsafe { GetDpiForWindow(hwnd).max(96) } as i32,
@@ -253,6 +318,7 @@ impl State {
             kind == "Live draft",
             !self.locked.get(),
             renderer::high_contrast(),
+            self.position.get().map(|pos| (pos, translated.as_str())),
         )
     }
     fn place(&self, area: RECT, location: Option<(i32, i32)>) {
@@ -263,9 +329,19 @@ impl State {
         unsafe {
             let d = GetDpiForWindow(hwnd).max(96) as i32;
             let w = px(744, d).min(area.right - area.left).max(1);
-            let h = px(40 + self.font_points() * 2 * self.line_count() as i32, d)
-                .min(area.bottom - area.top)
-                .max(1);
+            let secondary = if self.position.get().is_some() {
+                8 + renderer::secondary_points(self.style.get().size) as i32
+                    * 2
+                    * self.line_count() as i32
+            } else {
+                0
+            };
+            let h = px(
+                40 + self.font_points() * 2 * self.line_count() as i32 + secondary,
+                d,
+            )
+            .min(area.bottom - area.top)
+            .max(1);
             let (x, y) = location.unwrap_or((
                 area.left + (area.right - area.left - w) / 2,
                 area.bottom - h - px(32, d),
@@ -349,6 +425,36 @@ fn last_lines(dc: HDC, text: &[u16], width: i32) -> Vec<&[u16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_translation_only_changes_the_current_pair() {
+        let c = FloatingCaptions::default();
+        c.set_translation_position(Some(TranslationPosition::Above));
+        let draft = c.draft("Vamos");
+        let confirmed = c.confirm("¡Vamos!");
+        assert!(!c.apply_translation(draft, "We go"));
+        assert!(c.apply_translation(confirmed, "Let's go!"));
+        assert_eq!(
+            c.0.accessible_text(),
+            "Translation: Let's go!\nConfirmed: ¡Vamos!"
+        );
+        c.set_translation_position(Some(TranslationPosition::Below));
+        assert_eq!(
+            c.0.accessible_text(),
+            "Confirmed: ¡Vamos!\nTranslation: Let's go!"
+        );
+        let language_change = c.invalidate_translation();
+        assert!(!c.apply_translation(confirmed, "Let's go!"));
+        assert!(c.apply_translation(language_change, "¡Vamos!"));
+        assert_eq!(c.0.accessible_text(), "Confirmed: ¡Vamos!");
+        c.set_translation_position(None);
+        c.set_translation_position(Some(TranslationPosition::Below));
+        assert!(!c.apply_translation(language_change, "stale"));
+        let next = c.draft("New sentence");
+        c.clear();
+        assert!(!c.apply_translation(next, "Frase nueva"));
+        assert_eq!(c.0.accessible_text(), "Captions: Waiting for speech…");
+        assert!(!c.is_visible());
+    }
     #[test]
     fn long_captions_keep_the_latest_words_and_valid_utf16() {
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
