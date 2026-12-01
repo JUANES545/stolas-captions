@@ -136,6 +136,7 @@ pub fn run(
     target: AudioSource,
     stop: Arc<AtomicBool>,
     source: Source,
+    spoken: std::sync::Arc<std::sync::Mutex<crate::preferences::Spoken>>,
     emit: impl Fn(Update) + Sync,
 ) -> Result<()> {
     let root = std::env::current_exe()?
@@ -172,14 +173,37 @@ pub fn run(
             let mut context = String::new();
             let mut context_language = None;
             let mut draft_language = None;
+            let mut last_estimate = None;
             let mut trusted_language = None;
             let mut preview = Preview::default();
+            let mut last_mode = None;
+            let mut shortcut_language = None;
             for job in &rx {
+                let mode = *spoken
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Spoken-language setting unavailable"))?;
+                if last_mode.replace(mode) != Some(mode) {
+                    context.clear();
+                    context_language = None;
+                    shortcut_language = None;
+                    draft_language = None;
+                    last_estimate = None;
+                    trusted_language = None;
+                    preview = Preview::default();
+                }
                 if let Some(clip) = job.delivery {
                     if !clip.is_valid() {
                         continue;
                     }
-                    let (_, text) = engine.decode(&clip.pcm, None, None, "")?;
+                    let (language, text) = engine.decode(
+                        &clip.pcm,
+                        mode.fixed(),
+                        shortcut_language.or(context_language),
+                        "",
+                    )?;
+                    if !text.is_empty() {
+                        shortcut_language = Some(language);
+                    }
                     if let Err(e) = source.deliver(clip, text) {
                         emit(Update::Delivery(format!("{e:#}")));
                     }
@@ -191,7 +215,10 @@ pub fn run(
                 // A short fragment may not distinguish the languages. Wait for 1.2 s
                 // for the first estimate and always reconsider on the final passage.
                 let early = !job.final_text && job.audio.len() < SECOND * 6 / 5;
-                if early && (trusted_language.is_none() || default_ms != "600") {
+                if early
+                    && mode.fixed().is_none()
+                    && (trusted_language.is_none() || default_ms != "600")
+                {
                     draft_busy.store(false, Ordering::Release);
                     continue;
                 }
@@ -211,17 +238,23 @@ pub fn run(
                     draft_busy.store(false, Ordering::Release);
                     continue;
                 };
+                let prior = last_estimate.or(context_language);
                 let (language, text) = engine.decode(
                     &job.audio[start..end],
-                    known,
-                    context_language,
-                    if early { "" } else { &context },
+                    mode.fixed().or(known),
+                    prior,
+                    if early || prior != context_language {
+                        ""
+                    } else {
+                        &context
+                    },
                 )?;
-                if !early {
+                if !early && !text.is_empty() {
                     emit(Update::Language(language.label()));
                 }
                 if job.final_text {
                     draft_language = None;
+                    last_estimate = None;
                     preview = Preview::default();
                     trusted_language = (engine.language_confident
                         && job.audio.len() >= 2 * SECOND
@@ -239,7 +272,13 @@ pub fn run(
                         emit(Update::Text(text, job.paragraph, language));
                     }
                 } else {
-                    if job.audio.len() >= SECOND * 2 {
+                    if !text.is_empty() && !early {
+                        last_estimate = Some(language);
+                    }
+                    if job.audio.len() >= SECOND * 2
+                        && engine.language_confident
+                        && !text.is_empty()
+                    {
                         draft_language = Some(language);
                     }
                     if let Some(text) = preview.update(&text, end, cut) {
@@ -321,6 +360,7 @@ fn capture(
     let mut paragraph = false;
     let mut last_voice = None::<Instant>;
     let mut packet = Vec::new();
+    let mut pre_roll = VecDeque::<u8>::new();
     let mut backlog = Backlog::new(tx);
     let mut delayed = false;
     let mut capacity_stop = false;
@@ -344,6 +384,7 @@ fn capture(
                         let signal = has_signal(bytes);
                         if signal {
                             if pending.is_empty() {
+                                pending.extend(pre_roll.drain(..));
                                 paragraph = last_voice
                                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
                             }
@@ -355,6 +396,10 @@ fn capture(
                         }
                         if signal || !pending.is_empty() {
                             pending.extend_from_slice(bytes);
+                        } else {
+                            let keep = SECOND / 5;
+                            pre_roll.extend(&bytes[bytes.len().saturating_sub(keep)..]);
+                            pre_roll.drain(..pre_roll.len().saturating_sub(keep));
                         }
                         if pending.len() >= BLOCK {
                             // Prefer a quiet frame near the limit; carry subsequent audio into the next decode.

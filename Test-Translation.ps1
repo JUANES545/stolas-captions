@@ -33,9 +33,20 @@ try {
     if ($LASTEXITCODE) { throw 'Offscreen caption tests failed.' }
     cargo test --release --locked --bin WindowTranscriber -- --ignored --exact backlog_ui_tests::stop_drops_late_captions_but_keeps_final_transcript
     if ($LASTEXITCODE) { throw 'Private-desktop Stop test failed.' }
+    $appData = $env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA = $fixtures
+        cargo test --release --locked --bin WindowTranscriber -- --ignored --exact backlog_ui_tests::spoken_language_keyboard_and_persistence
+        if ($LASTEXITCODE) { throw 'Private-desktop language preference test failed.' }
+    } finally { $env:LOCALAPPDATA = $appData }
 } finally {
     $env:UMBRAL_TEST_PCM = $previous
     foreach ($name in 'en.pcm','es.pcm') { [IO.File]::Delete((Join-Path $fixtures $name)) }
+    $settings = Join-Path $fixtures 'WindowTranscriber'
+    if ([IO.Directory]::Exists($settings)) {
+        [IO.File]::Delete((Join-Path $settings 'spoken-language.txt'))
+        [IO.Directory]::Delete($settings)
+    }
     if ([IO.Directory]::Exists($fixtures)) { [IO.Directory]::Delete($fixtures) }
     Pop-Location
 }

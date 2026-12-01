@@ -56,6 +56,24 @@ fn active_hold_streams_and_cancelled_hold_drops() {
 }
 
 #[test]
+fn quiet_onset_stays_inside_shortcut_bounds() {
+    let s = Source::default();
+    let start = 2 * SECOND;
+    s.0.lock()
+        .unwrap()
+        .holds
+        .push_back(hold(start, start + 8 * FRAME));
+    let quiet: Vec<_> = (1i16..=7).flat_map(i16::to_le_bytes).collect();
+    s.packet(start - 3 * FRAME, &quiet);
+    assert!(s.drain(start + 4 * FRAME, false).0.is_empty());
+    let speech: Vec<_> = (40i16..=47).flat_map(i16::to_le_bytes).collect();
+    s.packet(start + 4 * FRAME, &speech);
+    let clips = s.drain(start + SECOND, true).0;
+    assert_eq!(clips.len(), 1);
+    assert_eq!(clips[0].pcm, [&quiet[6..], &speech[..8]].concat());
+}
+
+#[test]
 fn shortcut_rejects_typing_and_reserved_keys() {
     for bad in [
         "A",

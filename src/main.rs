@@ -101,6 +101,10 @@ pub struct App {
     #[nwg_control(text:"Below")]
     #[nwg_events(OnButtonClick:[App::switch_position])]
     translate_position: nwg::Button,
+    #[nwg_control(text:"Spoken language: Auto")]
+    #[nwg_events(OnButtonClick:[App::next_spoken_language])]
+    spoken_button: nwg::Button,
+    spoken: Arc<std::sync::Mutex<preferences::Spoken>>,
     #[nwg_control(text:"Subtitle style")]
     #[nwg_events(OnButtonClick:[App::subtitle_settings])]
     style_button: nwg::Button,
@@ -250,6 +254,19 @@ pub struct App {
 }
 
 impl App {
+    fn next_spoken_language(&self) {
+        let mode = {
+            let mut mode = self.spoken.lock().unwrap();
+            *mode = mode.next();
+            *mode
+        };
+        self.spoken_button
+            .set_text(&format!("Spoken language: {}", mode.label()));
+        if let Err(e) = mode.save() {
+            self.settings_status
+                .set_text(&format!("Language changed for this session only: {e:#}"));
+        }
+    }
     fn icon_settings(&self) {
         let open = !self.icon_page.get();
         self.icon_page.set(open);
@@ -758,13 +775,14 @@ impl App {
             .as_ref()
             .map(|c| c.source())
             .unwrap_or_default();
+        let spoken = self.spoken.clone();
         thread::spawn(move || {
             let emit = |event| {
                 if send.send(event).is_ok() {
                     notice.notice();
                 }
             };
-            let result = audio::run(target, stop, source, &emit);
+            let result = audio::run(target, stop, source, spoken, &emit);
             emit(Update::Done(result));
         });
     }
@@ -950,9 +968,7 @@ fn main() {
 mod backlog_ui_tests {
     use super::*;
 
-    #[test]
-    #[ignore = "uses a private, non-input desktop and synthetic events only"]
-    fn stop_drops_late_captions_but_keeps_final_transcript() {
+    fn private_desktop() {
         use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
         // Never switch the input desktop. Attach this new test thread only;
         // if isolation is unavailable, fail before creating any UI.
@@ -973,6 +989,49 @@ mod backlog_ui_tests {
             assert_ne!(SetThreadDesktop(isolated), 0);
             assert_ne!(GetThreadDesktop(GetCurrentThreadId()), original);
         }
+    }
+
+    #[test]
+    #[ignore = "requires private test profile and non-input desktop; see Test-Translation.ps1"]
+    fn spoken_language_keyboard_and_persistence() {
+        let profile =
+            std::env::var_os("UMBRAL_TEST_PCM").expect("Missing synthetic test directory");
+        assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(profile));
+        private_desktop();
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        unsafe {
+            ShowWindow(appearance::hwnd(&app.window.handle), SW_SHOWNOACTIVATE);
+        }
+        app.settings_toggle();
+        let hwnd = appearance::hwnd(&app.spoken_button.handle);
+        unsafe {
+            assert_ne!(GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_TABSTOP, 0);
+            assert_ne!(IsWindowVisible(hwnd), 0);
+        }
+        assert!(preferences::Spoken::load().unwrap() == preferences::Spoken::Auto);
+        for expected in [
+            preferences::Spoken::Spanish,
+            preferences::Spoken::English,
+            preferences::Spoken::Auto,
+        ] {
+            unsafe {
+                SendMessageW(hwnd, WM_KEYDOWN, VK_SPACE as usize, 0);
+                SendMessageW(hwnd, WM_KEYUP, VK_SPACE as usize, 0);
+            }
+            assert_eq!(
+                app.spoken_button.text(),
+                format!("Spoken language: {}", expected.label())
+            );
+            assert!(preferences::Spoken::load().unwrap() == expected);
+            assert!(!app.target_en.get() && !app.translation_on.get());
+        }
+    }
+
+    #[test]
+    #[ignore = "uses a private, non-input desktop and synthetic events only"]
+    fn stop_drops_late_captions_but_keeps_final_transcript() {
+        private_desktop();
         nwg::init().unwrap();
         let app = App::build_ui(Default::default()).unwrap();
         let (send, updates) = mpsc::channel();
@@ -1079,6 +1138,16 @@ fn launch() -> anyhow::Result<()> {
     app.opacity.set(opacity.unwrap_or(100));
     app.opacity_slider.set_pos(app.opacity.get() as usize);
     app.caption_controls();
+    match preferences::Spoken::load() {
+        Ok(mode) => {
+            *app.spoken.lock().unwrap() = mode;
+            app.spoken_button
+                .set_text(&format!("Spoken language: {}", mode.label()));
+        }
+        Err(e) => app
+            .settings_status
+            .set_text(&format!("Using automatic spoken language: {e:#}")),
+    }
     app.load_caption_style();
     app.appearance.initialize(&app)?;
     if let Err(e) = app
@@ -1196,6 +1265,7 @@ fn launch() -> anyhow::Result<()> {
         &app.caption_lines.handle,
         &app.translate.handle,
         &app.translate_target.handle,
+        &app.spoken_button.handle,
         &app.translate_position.handle,
         &app.style_button.handle,
         &app.style_text.handle,

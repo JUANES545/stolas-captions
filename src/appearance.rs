@@ -346,6 +346,7 @@ impl Appearance {
             (&a.caption_lines.handle, 0),
             (&a.translate.handle, 0),
             (&a.translate_target.handle, 0),
+            (&a.spoken_button.handle, 0),
             (&a.translate_position.handle, 0),
             (&a.style_button.handle, 0),
             (&a.style_text.handle, 0),
@@ -553,6 +554,7 @@ impl Appearance {
                 &a.caption_lines.handle,
                 &a.translate.handle,
                 &a.translate_target.handle,
+                &a.spoken_button.handle,
                 &a.translate_position.handle,
                 &a.style_button.handle,
                 &a.settings_status.handle,
@@ -650,7 +652,8 @@ impl Appearance {
             p(&a.translate.handle, left + 14, 364, 148, 36);
             p(&a.translate_target.handle, left + 168, 364, 117, 36);
             p(&a.translate_position.handle, left + 291, 364, 114, 36);
-            p(&a.settings_status.handle, left, 414, width, 54);
+            p(&a.spoken_button.handle, left + 14, 410, 260, 34);
+            p(&a.settings_status.handle, left, 449, width, 45);
             self.layout_busy.set(false);
             return;
         }

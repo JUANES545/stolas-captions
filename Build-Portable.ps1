@@ -39,6 +39,15 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $out 'licenses'))
     Copy-Item 'assets\fonts\Manrope-OFL.txt' (Join-Path $out 'licenses')
     & .\Get-Translation.ps1
+    $vad = Join-Path $out 'ggml-silero-v6.2.0.bin'
+    if (!(Test-Path $vad)) {
+        curl.exe -fsSL --retry 2 'https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin' -o "$vad.part"
+        if ($LASTEXITCODE) { throw 'Speech detector download failed.' }
+        Move-Item "$vad.part" $vad
+    }
+    if ((Get-FileHash $vad).Hash -ne '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987') { throw 'Unexpected Silero checksum.' }
+    curl.exe -fsSL --retry 2 'https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/LICENSE' -o "$out\licenses\Silero-MIT.txt"
+    if ($LASTEXITCODE) { throw 'Speech detector license download failed.' }
     $exe = Join-Path $out 'WindowTranscriber.exe'
     if ($VerifyStartup) {
         $app = Start-Process -FilePath $exe -WorkingDirectory $out -PassThru

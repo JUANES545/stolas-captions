@@ -227,8 +227,11 @@ impl Source {
                     if super::audio::has_signal(part) {
                         h.last_voice = *stamp + to as u64 * FRAME;
                     }
-                    if h.last_voice != 0 {
-                        h.pcm.extend_from_slice(part);
+                    h.pcm.extend_from_slice(part);
+                    if h.last_voice == 0 {
+                        // Pre-roll is clipped to the hold's timestamp range above.
+                        let excess = h.pcm.len().saturating_sub(super::audio::SECOND / 5);
+                        h.pcm.drain(..excess);
                     }
                 }
                 if to < frames && !h.closed && !finish {
@@ -242,7 +245,7 @@ impl Source {
             let done = finish || (h.closed && now.saturating_sub(h.confirmed) >= SECOND / 5);
             if done
                 || h.pcm.len() >= 4 * 32_000
-                || h.confirmed.saturating_sub(h.last_voice) >= SECOND / 2
+                || (h.last_voice != 0 && h.confirmed.saturating_sub(h.last_voice) >= SECOND / 2)
             {
                 if super::audio::has_signal(&h.pcm) {
                     clips.push(Clip {

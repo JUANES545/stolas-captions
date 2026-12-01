@@ -27,6 +27,13 @@ fn synthetic_speech_and_latest_revision() -> Result<()> {
             "Unexpected ASR: {text}"
         );
         ensure!(pair(detected, source).is_none());
+        let (fixed, fixed_text) = asr.decode(&pcm, Some(source), Some(target), "")?;
+        ensure!(
+            fixed == source
+                && !asr.language_confident
+                && fixed_text.to_lowercase().contains(original),
+            "Fixed language unexpectedly detected or changed: {fixed_text}"
+        );
         let (signal, ready) = mpsc::channel();
         let worker = Worker::new(
             root.join("translation"),

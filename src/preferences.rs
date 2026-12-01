@@ -5,6 +5,50 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 pub const SAVE_TIMER: usize = 734;
+use crate::engine::Language;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Spoken {
+    #[default]
+    Auto,
+    Spanish,
+    English,
+}
+impl Spoken {
+    pub fn fixed(self) -> Option<Language> {
+        match self {
+            Self::Auto => None,
+            Self::Spanish => Some(Language::Spanish),
+            Self::English => Some(Language::English),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        self.fixed().map_or("Auto", Language::label)
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Spanish,
+            Self::Spanish => Self::English,
+            Self::English => Self::Auto,
+        }
+    }
+    pub fn load() -> Result<Self> {
+        let raw = match fs::read_to_string(path()?.with_file_name("spoken-language.txt")) {
+            Ok(s) => s,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Self::Auto),
+            Err(e) => return Err(e.into()),
+        };
+        match raw.trim() {
+            "Auto" => Ok(Self::Auto),
+            "Spanish" => Ok(Self::Spanish),
+            "English" => Ok(Self::English),
+            _ => anyhow::bail!("Invalid saved spoken language"),
+        }
+    }
+    pub fn save(self) -> Result<()> {
+        save_value(path()?.with_file_name("spoken-language.txt"), self.label())
+    }
+}
 fn path() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LocalAppData unavailable")?)
@@ -23,10 +67,12 @@ pub fn load() -> Result<u8> {
     Ok(n)
 }
 pub fn save(n: u8) -> Result<()> {
-    let file = path()?;
+    save_value(path()?, &n.to_string())
+}
+fn save_value(file: PathBuf, value: &str) -> Result<()> {
     fs::create_dir_all(file.parent().unwrap())?;
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, n.to_string())?;
+    fs::write(&tmp, value)?;
     fs::rename(tmp, file)?;
     Ok(())
 }

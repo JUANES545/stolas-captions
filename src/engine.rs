@@ -90,9 +90,114 @@ pub struct Engine {
     count: unsafe extern "C" fn(Ptr) -> c_int,
     text: unsafe extern "C" fn(Ptr, c_int) -> *const c_char,
     free: unsafe extern "C" fn(Ptr),
+    vad: Option<Vad>,
     _whisper: Library,
     _ggml: Library,
     _cuda: Option<Library>,
+}
+
+#[repr(C)]
+struct VadParams {
+    threads: c_int,
+    gpu: bool,
+    device: c_int,
+}
+struct Vad {
+    ctx: NonNull<c_void>,
+    detect: unsafe extern "C" fn(Ptr, *const f32, c_int) -> bool,
+    count: unsafe extern "C" fn(Ptr) -> c_int,
+    probs: unsafe extern "C" fn(Ptr) -> *const f32,
+    free: unsafe extern "C" fn(Ptr),
+}
+impl Drop for Vad {
+    fn drop(&mut self) {
+        unsafe { (self.free)(self.ctx.as_ptr()) }
+    }
+}
+impl Vad {
+    fn load(lib: &Library, path: &Path) -> Result<Self> {
+        let path = CString::new(path.to_str().context("Invalid speech detector path")?)?;
+        unsafe {
+            let open = lib.get::<unsafe extern "C" fn(*const c_char, VadParams) -> Ptr>(
+                b"whisper_vad_init_from_file_with_params",
+            )?;
+            let detect = *lib.get(b"whisper_vad_detect_speech")?;
+            let count = *lib.get(b"whisper_vad_n_probs")?;
+            let probs = *lib.get(b"whisper_vad_probs")?;
+            let free = *lib.get(b"whisper_vad_free")?;
+            let ctx = NonNull::new(open(
+                path.as_ptr(),
+                VadParams {
+                    threads: 1,
+                    gpu: false,
+                    device: 0,
+                },
+            ))
+            .context("Cannot load the packaged Silero speech detector")?;
+            Ok(Self {
+                ctx,
+                detect,
+                count,
+                probs,
+                free,
+            })
+        }
+    }
+    fn has_voice(&self, samples: &[f32]) -> Result<bool> {
+        unsafe {
+            let ctx = self.ctx.as_ptr();
+            ensure!(
+                (self.detect)(ctx, samples.as_ptr(), samples.len().try_into()?),
+                "Local speech detector failed"
+            );
+            let n = (self.count)(ctx);
+            let p = (self.probs)(ctx);
+            ensure!(
+                n > 0 && n as usize <= samples.len() && !p.is_null(),
+                "Invalid speech detector output"
+            );
+            Ok(std::slice::from_raw_parts(p, n as usize)
+                .iter()
+                .any(|&v| v >= 0.15))
+        }
+    }
+}
+
+fn clean_segments(raw: &str) -> String {
+    if !raw.contains("[BLANK_AUDIO]") {
+        return raw.trim().to_owned();
+    }
+    let mut parts = raw.split("[BLANK_AUDIO]");
+    let mut out = parts.next().unwrap().to_owned();
+    for next in parts.filter(|s| !s.is_empty()) {
+        let next = if out.ends_with(char::is_whitespace) {
+            next.trim_start()
+        } else {
+            next
+        };
+        if out.ends_with(char::is_alphanumeric) && next.starts_with(char::is_alphanumeric) {
+            out.push(' ');
+        }
+        out.push_str(next);
+    }
+    out.trim().to_owned()
+}
+
+fn select_language(es: f32, en: f32, prior: Option<Language>) -> (Language, bool) {
+    let best = if es > en {
+        Language::Spanish
+    } else {
+        Language::English
+    };
+    let confident = es.max(en) >= 0.75 && (es - en).abs() >= 0.5;
+    (
+        if confident {
+            best
+        } else {
+            prior.unwrap_or(best)
+        },
+        confident,
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -130,6 +235,9 @@ unsafe extern "C" fn engine_log(_: c_int, text: *const c_char, _: Ptr) {
 }
 impl Engine {
     pub fn load(root: &Path) -> Result<Self> {
+        Self::load_with_detector(root, true)
+    }
+    pub fn load_with_detector(root: &Path, use_detector: bool) -> Result<Self> {
         let dir = root.join("engine");
         let model = CString::new(
             root.join("ggml-base.bin")
@@ -177,6 +285,9 @@ impl Engine {
             let open = lib.get::<unsafe extern "C" fn(*const c_char, ContextParams) -> Ptr>(
                 b"whisper_init_from_file_with_params",
             )?;
+            let vad = use_detector
+                .then(|| Vad::load(&lib, &root.join("ggml-silero-v6.2.0.bin")))
+                .transpose()?;
             let ctx = NonNull::new(open(model.as_ptr(), options)).or_else(|| {
                 if !options.gpu { return None; }
                 options.gpu = false;
@@ -210,6 +321,7 @@ impl Engine {
                 count,
                 text,
                 free,
+                vad,
                 _whisper: lib,
                 _ggml: ggml,
                 _cuda: cuda,
@@ -229,6 +341,15 @@ impl Engine {
             .map(|p| i16::from_le_bytes([p[0], p[1]]) as f32 / 32768.)
             .collect();
         samples.resize(samples.len().max(17600), 0.);
+        self.language_confident = false;
+        if let Some(vad) = &self.vad
+            && !vad.has_voice(&samples)?
+        {
+            return Ok((
+                language.or(prior).unwrap_or(Language::English),
+                String::new(),
+            ));
+        }
         unsafe {
             let mut p = (self.params)(0); // greedy
             let ctx = self.ctx.as_ptr();
@@ -270,12 +391,9 @@ impl Engine {
                 };
                 let es = score(Language::Spanish)?;
                 let en = score(Language::English)?;
-                self.language_confident = es.max(en) >= 0.75 && (es - en).abs() >= 0.5;
-                if es > en {
-                    Language::Spanish
-                } else {
-                    Language::English
-                }
+                let (selected, confident) = select_language(es, en, prior);
+                self.language_confident = confident;
+                selected
             };
             p.language = language.code().as_ptr();
             p.translate = false;
@@ -299,7 +417,7 @@ impl Engine {
                 ensure!(!raw.is_null(), "Whisper returned an invalid segment.");
                 result.push_str(CStr::from_ptr(raw).to_str()?);
             }
-            Ok((language, result.trim().to_owned()))
+            Ok((language, clean_segments(&result)))
         }
     }
 }
@@ -307,5 +425,34 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         unsafe { (self.free)(self.ctx.as_ptr()) }
+    }
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+    #[test]
+    fn only_the_exact_control_marker_is_removed() {
+        for (raw, expected) in [
+            (" [BLANK_AUDIO][BLANK_AUDIO] ", ""),
+            (
+                "[BLANK_AUDIO] Sí, sí, marketing. [BLANK_AUDIO]",
+                "Sí, sí, marketing.",
+            ),
+            ("web[BLANK_AUDIO][BLANK_AUDIO]app", "web app"),
+            ("uno  dos [BLANK_AUDIO] tres", "uno  dos tres"),
+            (
+                "[blank_audio] [música] ¡no, no!",
+                "[blank_audio] [música] ¡no, no!",
+            ),
+        ] {
+            assert_eq!(clean_segments(raw), expected);
+        }
+    }
+    #[test]
+    fn uncertain_switch_retains_prior_but_strong_switch_wins() {
+        let prev = Some(Language::Spanish);
+        assert!(select_language(0.13, 0.2, prev) == (Language::Spanish, false));
+        assert!(select_language(0.08, 0.88, prev) == (Language::English, true));
     }
 }

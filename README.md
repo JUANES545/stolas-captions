@@ -16,7 +16,11 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-0.8.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-0.9.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+
+**Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
+
+The local [Silero v6.2 speech detector](https://huggingface.co/ggml-org/whisper-vad) (MIT, 885,098 bytes) loads once before capture. It skips a decode only when no frame reaches a low speech-probability threshold; it never cuts up the audio passed to Whisper. Captions keep up to 200 ms of preceding packets and the existing final buffer. Hold-to-type keeps its original key-down/up sample boundaries. Whisper's exact `[BLANK_AUDIO]` marker is removed before the result is used anywhere.
 
 In **Settings**, turn on **Translation**, select **Target: ES** or **Target: EN**, and choose **Above** or **Below**. Translation starts off. The floating strip shows only the original when it already matches the target. Copies, exports and keyboard delivery keep the original text. Neither speech nor subtitles leave the PC.
 
@@ -28,7 +32,9 @@ Translation uses the unmodified [Bergamot Spanish–English and English–Spanis
 
 The app runs offline after setup. It keeps audio and text in memory, with no recording files or transcript history. Text you copy goes to the Windows clipboard; your clipboard history or sync settings can retain it.
 
-The transcript label shows the detected language. At a cold start the first estimate waits for about 1.2 seconds of audio. On CUDA, after a confidently identified passage, a provisional estimate can use its language after about 0.6 seconds of new audio. This guess does not set the detected language or become final text: the next language check uses the new audio. The final pass rechecks the whole passage, including short speech when you stop. English stays English and Spanish stays Spanish. Mixing languages inside one uninterrupted passage is less reliable than switching between turns.
+In Auto, the first language estimate waits for about 1.2 seconds of audio. On CUDA a draft can reuse a confident previous estimate after about 0.6 seconds. Auto checks again on the final passage; fixed Spanish or English skips detection entirely. Switching between turns is more reliable than mixing languages within one turn.
+
+**0.9.0 file replay:** `Test-SpeechQuality.ps1` compares the actual 0.8.0 decoder, the language/marker changes alone and the full release. Two passes per configuration used the same Whisper base model, RTX 5070 Ti, ten short synthetic speech clips and three non-speech clips (silence, chime, noise). All three scored 4 word errors over 108 reference words with no omissions; the repeated Spanish *sí* lost its written accents. Non-speech word counts (final/draft, including repeated drafts) were 8/18, 4/10 and 0/0 respectively. Median/p95 time to a correct first word from clip start was 626/2316, 623/2321 and 627/2318 ms. Final latency after clip end was 1158/1165, 1154/1163 and 1161/1176 ms. These are warm decoder timings on a simulated 600 ms draft schedule with the 1100 ms final quiet period, not capture-to-screen measurements or a guarantee for other voices or hardware.
 
 **Hold to type:** the keycaps show your saved shortcut (default **Ctrl+Shift+-**, main keyboard hyphen). Select **Change**, press a new combination, then **Save**, or **Cancel** to keep the previous one. Only the focused field in edit mode records a combination. **Delete** followed by **Save** clears it. **Arm & listen** starts local listening; saving never arms the shortcut. In a destination text field, hold the shortcut while the source plays and release it to finish. Disarm when done.
 
