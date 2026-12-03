@@ -176,6 +176,9 @@ pub(super) struct Caret {
 }
 
 impl Destination {
+    pub(super) fn field(&self) -> HWND {
+        self.focus.field
+    }
     pub fn is_web(&self) -> bool {
         self.web.is_some()
     }

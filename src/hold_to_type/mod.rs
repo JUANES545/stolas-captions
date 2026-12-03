@@ -1,9 +1,11 @@
 mod destination;
+mod indicator;
 #[cfg(test)]
 mod tests;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use destination::Destination;
+use indicator::{Indicator, Phase};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -411,6 +413,17 @@ struct Entry {
     pending: String,
     pending_tag: Option<Tag>,
 }
+fn phase_for(ticket: &Weak<Ticket>, active: Option<&Tag>, same_focus: bool) -> Option<Phase> {
+    let tag = ticket.upgrade()?;
+    if !same_focus || !tag.valid.load(Ordering::Acquire) {
+        return None;
+    }
+    Some(if active.is_some_and(|a| Arc::ptr_eq(a, &tag)) {
+        Phase::Listening
+    } else {
+        Phase::Finishing
+    })
+}
 struct Com;
 impl Drop for Com {
     fn drop(&mut self) {
@@ -449,6 +462,9 @@ fn listen(
         hooks.0.push(hook);
     }
     binding.register()?;
+    let mut indicator = Indicator::new()
+        .map_err(|e| src.0.lock().unwrap().notes.push(e.to_string()))
+        .ok();
     let (tx, rx) = mpsc::channel::<Delivery>();
     src.0.lock().unwrap().output = Some(tx);
     ready.send(Ok(()))?;
@@ -549,6 +565,18 @@ fn listen(
                 _ => {
                     tag.valid.store(false, Ordering::Release);
                 }
+            }
+        }
+        if let Some(badge) = indicator.as_mut() {
+            // Entries own only weak tickets. The capture tail, a queued decode or a pending
+            // browser insert keeps Finishing alive; the badge must never extend that lifetime.
+            let next = entries.iter().rev().find_map(|e| {
+                phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
+                    .map(|phase| (phase, e.target.field()))
+            });
+            if let Err(e) = badge.update(next) {
+                src.0.lock().unwrap().notes.push(e.to_string());
+                indicator = None;
             }
         }
         if let Ok(d) = rx.try_recv() {

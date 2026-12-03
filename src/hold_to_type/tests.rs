@@ -7,6 +7,27 @@ use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatt
 use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL};
 pub(super) static FIXTURE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+#[test]
+fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
+    let src = Source::default();
+    let h = hold(0, 4 * SECOND);
+    let ticket = Arc::downgrade(&h.tag);
+    assert_eq!(
+        phase_for(&ticket, Some(&h.tag), true),
+        Some(Phase::Listening)
+    );
+    src.0.lock().unwrap().holds.push_back(h);
+    src.packet(0, &vec![1; 128000]);
+    let clips = src.drain(5 * SECOND, true).0;
+    assert_eq!(clips.len(), 1);
+    assert_eq!(phase_for(&ticket, None, true), Some(Phase::Finishing));
+    assert_eq!(phase_for(&ticket, None, false), None);
+    clips[0].tag.valid.store(false, Ordering::Release);
+    assert_eq!(phase_for(&ticket, None, true), None);
+    drop(clips);
+    assert!(ticket.upgrade().is_none());
+    assert_eq!(phase_for(&ticket, None, true), None);
+}
 fn hold(start: u64, confirmed: u64) -> Hold {
     Hold {
         tag: Arc::new(Ticket {
