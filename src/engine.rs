@@ -184,6 +184,7 @@ fn clean_segments(raw: &str) -> String {
 }
 
 pub enum Passage {
+    NoVoice,
     Clean(String),
     DisplayOnly(String),
 }
@@ -192,6 +193,7 @@ impl Passage {
     #[allow(dead_code)]
     pub fn require_clean(self) -> Result<String> {
         match self {
+            Self::NoVoice => Ok(String::new()),
             Self::Clean(text) => Ok(text),
             Self::DisplayOnly(_) => anyhow::bail!("Incomplete decoder text"),
         }
@@ -380,7 +382,7 @@ impl Engine {
         {
             return Ok((
                 language.or(prior).unwrap_or(Language::English),
-                Passage::Clean(String::new()),
+                Passage::NoVoice,
             ));
         }
         unsafe {

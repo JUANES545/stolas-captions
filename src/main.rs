@@ -824,11 +824,7 @@ impl App {
                     self.draft.clear();
                     if self.stop_button.enabled() {
                         self.source_badge("Listening");
-                        self.status.set_text(if self.is_entire_pc() {
-                            "Waiting for playback…"
-                        } else {
-                            "Waiting for playback…"
-                        });
+                        self.status.set_text("Waiting for playback…");
                     }
                 }
                 Some(Update::Backlog(message)) => {

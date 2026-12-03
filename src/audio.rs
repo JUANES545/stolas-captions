@@ -120,6 +120,37 @@ pub(crate) fn has_signal(pcm: &[u8]) -> bool {
         .any(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() > 16)
 }
 
+#[derive(Default)]
+struct PlaybackMonitor {
+    packet: Option<Instant>,
+    signal: Option<Instant>,
+    reported: Option<&'static str>,
+}
+
+impl PlaybackMonitor {
+    fn observe(&mut self, now: Instant, signal: bool) {
+        self.packet = Some(now);
+        if signal {
+            self.signal = Some(now);
+        }
+    }
+
+    fn transition(&mut self, start: Instant, now: Instant) -> Option<&'static str> {
+        let window = Duration::from_secs(5);
+        let recent = |t: Option<Instant>| t.is_some_and(|t| now.duration_since(t) < window);
+        let state = if recent(self.signal) {
+            "Receiving playback audio..."
+        } else if now.duration_since(start) < window {
+            return None;
+        } else if recent(self.packet) {
+            "Playback packets are silent or too quiet."
+        } else {
+            "No playback packets from Windows."
+        };
+        (self.reported.replace(state) != Some(state)).then_some(state)
+    }
+}
+
 pub enum Update {
     Ready,
     Backend(String),
@@ -146,6 +177,7 @@ pub fn clean_passage(
     emit: &impl Fn(Update),
 ) -> Option<String> {
     match passage {
+        Passage::NoVoice => Some(String::new()),
         Passage::Clean(text) => Some(text),
         Passage::DisplayOnly(text) => {
             match stage {
@@ -205,6 +237,7 @@ pub fn run(
             let mut preview = Preview::default();
             let mut last_mode = None;
             let mut shortcut_language = None;
+            let mut last_empty_draft = None;
             for job in &rx {
                 let mode = *spoken
                     .lock()
@@ -284,6 +317,12 @@ pub fn run(
                 } else {
                     CaptionStage::Draft
                 };
+                let no_voice = matches!(text, Passage::NoVoice);
+                let empty_status = if no_voice {
+                    "Playback received; no voice detected."
+                } else {
+                    "Voice detected; no words recognized."
+                };
                 let Some(text) = clean_passage(text, stage, &emit) else {
                     if job.final_text {
                         preview = Preview::default();
@@ -301,6 +340,7 @@ pub fn run(
                     emit(Update::Language(language.label()));
                 }
                 if job.final_text {
+                    last_empty_draft = None;
                     draft_language = None;
                     last_estimate = None;
                     preview = Preview::default();
@@ -310,9 +350,7 @@ pub fn run(
                         .then_some(language);
                     if text.is_empty() {
                         emit(Update::Draft(String::new(), language));
-                        emit(Update::Activity(
-                            "Audio received, but no speech recognized.",
-                        ));
+                        emit(Update::Activity(empty_status));
                     } else {
                         let words: Vec<_> = text.split_whitespace().collect();
                         context = words[words.len().saturating_sub(32)..].join(" ");
@@ -320,6 +358,13 @@ pub fn run(
                         emit(Update::Text(text, job.paragraph, language));
                     }
                 } else {
+                    if text.is_empty() {
+                        if last_empty_draft.replace(empty_status) != Some(empty_status) {
+                            emit(Update::Activity(empty_status));
+                        }
+                    } else if last_empty_draft.take().is_some() {
+                        emit(Update::Activity("Receiving playback audio..."));
+                    }
                     if !text.is_empty() && !early {
                         last_estimate = Some(language);
                     }
@@ -402,7 +447,8 @@ fn capture(
     );
     client.start_stream()?;
     emit(Update::Ready);
-    let mut last_signal = None;
+    let start = Instant::now();
+    let mut monitor = PlaybackMonitor::default();
     let mut pending = Vec::with_capacity(BLOCK);
     let mut next_preview = step;
     let mut paragraph = false;
@@ -425,11 +471,15 @@ fn capture(
                     while let Some(n) = capture.get_next_packet_size()?.filter(|&n| n > 0) {
                         packet.resize(n as usize * 2, 0);
                         let (frames, info) = capture.read_from_device(&mut packet)?;
+                        if frames == 0 {
+                            break;
+                        }
                         let bytes = &packet[..frames as usize * 2];
                         if !info.flags.timestamp_error && info.timestamp != 0 {
                             source.packet(info.timestamp, bytes);
                         }
                         let signal = has_signal(bytes);
+                        monitor.observe(Instant::now(), signal);
                         if signal {
                             if pending.is_empty() {
                                 pending.extend(pre_roll.drain(..));
@@ -437,10 +487,6 @@ fn capture(
                                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(2));
                             }
                             last_voice = Some(Instant::now());
-                            if last_signal.is_none() {
-                                emit(Update::Activity("Receiving playback audio..."));
-                            }
-                            last_signal = Some(Instant::now());
                         }
                         if signal || !pending.is_empty() {
                             pending.extend_from_slice(bytes);
@@ -478,7 +524,9 @@ fn capture(
             }
             deliver_clips(source, false, &mut backlog, &emit);
             if !pending.is_empty()
-                && last_signal.is_some_and(|t| t.elapsed() >= Duration::from_millis(1100))
+                && monitor
+                    .signal
+                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(1100))
             {
                 flush(&mut pending, &mut backlog, paragraph);
                 next_preview = step;
@@ -497,11 +545,8 @@ fn capture(
                     ""
                 }));
             }
-            if last_signal.is_some_and(|t| t.elapsed() >= Duration::from_secs(5)) {
-                last_signal = None;
-                emit(Update::Activity(
-                    "No playback from this source. Check that the audio is playing and unmuted.",
-                ));
+            if let Some(message) = monitor.transition(start, Instant::now()) {
+                emit(Update::Activity(message));
             }
         })
     })();
@@ -560,6 +605,33 @@ fn deliver_clips(source: &Source, finish: bool, queue: &mut Backlog, emit: &impl
 #[cfg(test)]
 mod overload_tests {
     use super::*;
+
+    #[test]
+    fn startup_silence_is_reported_without_prior_signal_and_recovers() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut m = PlaybackMonitor::default();
+        assert_eq!(m.transition(start, at(4)), None);
+        assert_eq!(
+            m.transition(start, at(5)),
+            Some("No playback packets from Windows.")
+        );
+        m.observe(at(6), has_signal(&[0, 0, 8, 0]));
+        assert_eq!(
+            m.transition(start, at(6)),
+            Some("Playback packets are silent or too quiet.")
+        );
+        assert_eq!(m.transition(start, at(7)), None);
+        m.observe(at(8), has_signal(&[0, 64]));
+        assert_eq!(
+            m.transition(start, at(8)),
+            Some("Receiving playback audio...")
+        );
+        assert_eq!(
+            m.transition(start, at(13)),
+            Some("No playback packets from Windows.")
+        );
+    }
 
     #[test]
     fn burst_survives_stalled_decoder() {

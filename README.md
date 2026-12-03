@@ -10,13 +10,15 @@ Window thumbnails are local, live compositions provided by Windows DWM: the app 
 
 ## Open the app
 
+For a call, **Entire PC audio** listens to playback (the other participants), not your microphone. If no caption appears, check the status while the other person speaks: **No playback packets** means Windows hasn't supplied frames; **silent or too quiet** means frames arrived without signal above the capture threshold. **No voice detected** means audio reached the speech detector; **no words recognized** means it reached the recognizer. These states use no transcript logs. If there are no packets or only silence, check that playback is audible and verify the call application's speaker output. The app does not switch devices or turn on the microphone.
+
 Use Windows x64 build 20348 or later (including Windows 11). The native Rust app needs neither .NET nor Rust installed to run. The whisper.cpp engine needs the [Microsoft Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). In the prepared checkout, open:
 
 ```
 portable-streaming\WindowTranscriber.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-0.9.2-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\WindowTranscriber-Umbral-0.10.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 

@@ -14,6 +14,22 @@ fn synthetic_speech_and_latest_revision() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("portable-streaming");
     let mut asr = Engine::load(&root)?;
     println!("ASR: {}", asr.backend);
+    // Signal above the capture threshold is not necessarily a voice.
+    let chime: Vec<_> = (0..32_000)
+        .flat_map(|i| {
+            let t = i as f32 / 16_000.;
+            let sample =
+                (3000. * (-5. * t).exp() * (t * 740. * std::f32::consts::TAU).sin()) as i16;
+            sample.to_le_bytes()
+        })
+        .collect();
+    ensure!(
+        matches!(
+            asr.decode(&chime, None, None, "")?.1,
+            engine::Passage::NoVoice
+        ),
+        "Synthetic chime was not classified as non-voice"
+    );
     for (name, source, target, original, translated) in [
         ("en", Language::English, Language::Spanish, "train", "tren"),
         ("es", Language::Spanish, Language::English, "tren", "train"),
