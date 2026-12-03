@@ -232,6 +232,7 @@ pub struct App {
     armed: Cell<bool>,
     closing: Cell<bool>,
     showing_backlog: Cell<bool>,
+    deferred_activity: Cell<Option<&'static str>>,
     display_failed: Cell<bool>,
     appearance: appearance::Appearance,
     settings_open: Cell<bool>,
@@ -818,6 +819,7 @@ impl App {
                     .set_text(&format!("Transcript · {name}")),
                 Some(Update::Ready) => {
                     self.clear_pair();
+                    self.deferred_activity.take();
                     self.display_failed.set(false);
                     self.transcript_label.set_text("Transcript");
                     self.text.clear();
@@ -831,15 +833,21 @@ impl App {
                     self.showing_backlog.set(!message.is_empty());
                     if self.stop_button.enabled() {
                         self.status.set_text(if message.is_empty() {
-                            "Caught up. Listening for more audio..."
+                            self.deferred_activity
+                                .take()
+                                .unwrap_or("Caught up. Listening for more audio...")
                         } else {
                             message
                         });
                     }
                 }
                 Some(Update::Activity(message)) => {
-                    if self.stop_button.enabled() && !self.showing_backlog.get() {
-                        self.status.set_text(message);
+                    if self.stop_button.enabled() {
+                        if self.showing_backlog.get() {
+                            self.deferred_activity.set(Some(message));
+                        } else {
+                            self.status.set_text(message);
+                        }
                     }
                 }
                 Some(Update::Draft(mut line, mut language)) => {
@@ -904,6 +912,7 @@ impl App {
                 Some(Update::Done(result)) => {
                     self.clear_pair();
                     self.showing_backlog.set(false);
+                    self.deferred_activity.take();
                     self.disarm();
                     self.draft.clear();
                     self.active.take();
@@ -1067,7 +1076,25 @@ mod backlog_ui_tests {
         }));
         app.stop_button.set_enabled(true);
         app.toggle_translation();
+        send.send(Update::Ready).unwrap();
+        send.send(Update::Activity("No playback packets from Windows."))
+            .unwrap();
+        app.receive();
+        assert_eq!(app.status.text(), "No playback packets from Windows.");
+        send.send(Update::Backlog("Catching up.")).unwrap();
+        send.send(Update::Activity(
+            "Playback packets are silent or too quiet.",
+        ))
+        .unwrap();
+        app.receive();
+        assert_eq!(app.status.text(), "Catching up.");
+        send.send(Update::Backlog("")).unwrap();
         let src = engine::Language::Spanish;
+        app.receive();
+        assert_eq!(
+            app.status.text(),
+            "Playback packets are silent or too quiet."
+        );
         // All three consumers see the same synthetic byte damage; none may
         // return that text for prompting, translation or external insertion.
         for stage in [
@@ -1169,7 +1196,7 @@ mod backlog_ui_tests {
         assert_eq!(app.text.text(), "Primera frase.");
         send.send(Update::Backlog("")).unwrap();
         app.receive();
-        assert!(app.status.text().starts_with("Caught up."));
+        assert_eq!(app.status.text(), "Listening");
         send.send(Update::Text(
             "Second sentence.".into(),
             false,
