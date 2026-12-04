@@ -310,7 +310,7 @@ impl Appearance {
             (&a.copy_button.handle, 0),
             (&a.all_button.handle, 0),
             (&a.shortcut.handle, 0),
-            (&a.arm_button.handle, 0),
+            (&a.sounds_button.handle, 0),
             (&a.save_button.handle, 0),
             (&a.delivery_status.handle, 0),
             (&a.smaller_button.handle, 0),
@@ -389,7 +389,7 @@ impl Appearance {
             &a.larger_button.handle,
             &a.shortcut.handle,
             &a.save_button.handle,
-            &a.arm_button.handle,
+            &a.sounds_button.handle,
         ];
         let mut after = HWND_TOP;
         for control in controls {
@@ -474,7 +474,7 @@ impl Appearance {
                 &a.hold_label.handle,
                 &a.shortcut.handle,
                 &a.save_button.handle,
-                &a.arm_button.handle,
+                &a.sounds_button.handle,
                 &a.delivery_status.handle,
             ],
             controls,
@@ -697,7 +697,7 @@ impl Appearance {
         p(&a.shortcut.handle, 20, 251 - lift, sw - 97, 43);
         p(&a.save_button.handle, rail - 109, 251 - lift, 89, 43);
         p(
-            &a.arm_button.handle,
+            &a.sounds_button.handle,
             20,
             306 - lift,
             if a.editing.get() { sw - 84 } else { sw },
@@ -1127,7 +1127,7 @@ impl Appearance {
                 || handle == hwnd(&a.settings_button.handle);
             let current = (handle == hwnd(&a.captions_button.handle) && a.floating.is_visible())
                 || (handle == hwnd(&a.settings_button.handle) && a.settings_open.get())
-                || (handle == hwnd(&a.arm_button.handle) && a.armed.get())
+                || (handle == hwnd(&a.sounds_button.handle) && !a.muted.get())
                 || (handle == hwnd(&a.captions_lock.handle) && a.floating.is_click_through())
                 || (card
                     && a.picker
@@ -1217,7 +1217,7 @@ impl Appearance {
                     (&a.panel_button.handle, Glyph::Read),
                     (&a.copy_button.handle, Glyph::Selection),
                     (&a.all_button.handle, Glyph::Copy),
-                    (&a.arm_button.handle, Glyph::Keyboard),
+                    (&a.sounds_button.handle, Glyph::Keyboard),
                     (
                         &a.save_button.handle,
                         if a.editing.get() {

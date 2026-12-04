@@ -395,6 +395,15 @@ mod tests {
             assert_eq!(observed[..70_000], long[..70_000]);
             assert_eq!(&observed[70_000..], &[b'o' as u16, b'k' as u16, 0]);
             let style = unsafe { GetWindowLongW(field, GWL_STYLE) };
+            for restricted in [ES_PASSWORD, ES_READONLY] {
+                unsafe {
+                    SetWindowLongW(field, GWL_STYLE, style | restricted);
+                }
+                assert!(
+                    native_edit(field).is_err(),
+                    "Protected fields must not start a hold"
+                );
+            }
             unsafe {
                 SetWindowLongW(field, GWL_STYLE, style | ES_UPPERCASE);
             }

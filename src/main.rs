@@ -209,9 +209,9 @@ pub struct App {
     #[nwg_control(text:"Cancel")]
     #[nwg_events(OnButtonClick:[App::cancel_edit])]
     cancel: nwg::Button,
-    #[nwg_control(text: "Arm && listen", position: (314, 560), size: (140, 28), enabled: false)]
-    #[nwg_events(OnButtonClick: [App::toggle_arm])]
-    arm_button: nwg::Button,
+    #[nwg_control(text: "Shortcut sounds: on", position: (314, 560), size: (140, 28))]
+    #[nwg_events(OnButtonClick: [App::toggle_sounds])]
+    sounds_button: nwg::Button,
     #[nwg_control(text: "Off", position: (16, 596), size: (665, 46))]
     delivery_status: nwg::Label,
     #[nwg_control(text: "A−")]
@@ -231,6 +231,7 @@ pub struct App {
     active: RefCell<Option<Session>>,
     controller: RefCell<Option<hold_to_type::Controller>>,
     armed: Cell<bool>,
+    muted: Cell<bool>,
     closing: Cell<bool>,
     showing_backlog: Cell<bool>,
     deferred_activity: Cell<Option<&'static str>>,
@@ -509,9 +510,10 @@ impl App {
             self.save_shortcut();
             return;
         }
+        self.disarm();
         self.editing.set(true);
         self.save_button.set_text("Save");
-        self.arm_button.set_enabled(false);
+        self.sounds_button.set_enabled(false);
         self.appearance.layout(self);
         self.shortcut.set_focus();
     }
@@ -528,6 +530,7 @@ impl App {
             self.delivery_status
                 .set_text(if saved { "Saved · Off" } else { "Off" });
             self.appearance.layout(self);
+            self.register_shortcut();
             self.selection();
         }
     }
@@ -604,10 +607,31 @@ impl App {
     }
 
     fn init_shortcut(&self) {
+        self.init_shortcut_with(|c| c.arm(true));
+    }
+    fn init_shortcut_with(
+        &self,
+        register: impl FnOnce(&hold_to_type::Controller) -> anyhow::Result<()>,
+    ) {
         match hold_to_type::Controller::open() {
             Ok(controller) => {
                 self.shortcut.set_text(&controller.binding());
+                let notice = self.notice.sender();
+                controller.source().setup(move || notice.notice());
+                let sounds = preferences::sound_enabled();
+                self.muted.set(!sounds.as_ref().copied().unwrap_or(false));
+                controller.source().mute(self.muted.get());
+                self.sounds_button.set_text(if self.muted.get() {
+                    "Shortcut sounds: off"
+                } else {
+                    "Shortcut sounds: on"
+                });
                 self.controller.replace(Some(controller));
+                self.register_shortcut_with(register);
+                if let Err(e) = sounds {
+                    self.status
+                        .set_text(&format!("Shortcut sounds disabled: {e:#}"));
+                }
             }
             Err(e) => {
                 self.delivery_status
@@ -619,15 +643,20 @@ impl App {
     }
 
     fn save_shortcut(&self) {
-        if let Some(ctrl) = self.controller.borrow().as_ref() {
-            match ctrl.configure(self.shortcut.text().trim()) {
+        let configured = self
+            .controller
+            .borrow()
+            .as_ref()
+            .map(|ctrl| (ctrl.configure(self.shortcut.text().trim()), ctrl.binding()));
+        if let Some((result, binding)) = configured {
+            match result {
                 Ok(()) => {
-                    self.shortcut.set_text(&ctrl.binding());
+                    self.shortcut.set_text(&binding);
                     self.finish_edit(true);
                     self.save_button.set_focus();
                 }
                 Err(e) => {
-                    self.shortcut.set_text(&ctrl.binding());
+                    self.shortcut.set_text(&binding);
                     self.delivery_status
                         .set_text(&format!("Previous shortcut kept. {e:#}"));
                 }
@@ -645,7 +674,6 @@ impl App {
                         .set_text(&format!("Cannot unregister shortcut: {e:#}")),
                 }
             }
-            self.arm_button.set_text("Arm && listen");
             self.shortcut.set_enabled(true);
             self.save_button.set_enabled(true);
             if self.active.borrow().is_some() {
@@ -654,20 +682,30 @@ impl App {
         }
     }
 
-    fn toggle_arm(&self) {
-        if self.armed.get() {
-            self.disarm();
-            let shortcut_only = self
-                .active
-                .borrow()
-                .as_ref()
-                .is_some_and(|s| s.shortcut_only);
-            if shortcut_only {
-                self.stop();
-            }
-            return;
+    fn toggle_sounds(&self) {
+        let muted = !self.muted.get();
+        self.muted.set(muted);
+        if let Some(ctrl) = self.controller.borrow().as_ref() {
+            ctrl.source().mute(muted);
         }
-        if self.selected_source().is_none() {
+        self.sounds_button.set_text(if muted {
+            "Shortcut sounds: off"
+        } else {
+            "Shortcut sounds: on"
+        });
+        if let Err(e) = preferences::save_sound(!muted) {
+            self.delivery_status
+                .set_text(&format!("Sounds changed for this session only: {e:#}"));
+        }
+    }
+    fn register_shortcut(&self) {
+        self.register_shortcut_with(|c| c.arm(true));
+    }
+    fn register_shortcut_with(
+        &self,
+        register: impl FnOnce(&hold_to_type::Controller) -> anyhow::Result<()>,
+    ) {
+        if self.armed.get() || self.editing.get() || self.closing.get() {
             return;
         }
         {
@@ -675,30 +713,25 @@ impl App {
             let Some(ctrl) = controller.as_ref() else {
                 return;
             };
+            if ctrl.binding().is_empty() {
+                self.delivery_status.set_text("Shortcut off");
+                return;
+            }
             if self.shortcut.text() != ctrl.binding() {
                 self.delivery_status.set_text(
                     "Save the new shortcut first, or press Esc in the field to restore it.",
                 );
                 return;
             }
-            if let Err(e) = ctrl.arm(true) {
+            if let Err(e) = register(ctrl) {
                 self.delivery_status
-                    .set_text(&format!("Cannot arm shortcut: {e:#}"));
+                    .set_text(&format!("Shortcut unavailable: {e:#}"));
                 return;
             }
             self.shortcut.set_text(&ctrl.binding());
-            self.delivery_status
-                .set_text("Armed · Hold in a text field");
+            self.delivery_status.set_text("Hold in a text field");
         }
         self.armed.set(true);
-        self.arm_button.set_text("Disarm");
-        self.shortcut.set_enabled(false);
-        self.save_button.set_enabled(false);
-        if self.active.borrow().is_none() {
-            self.begin(true);
-        } else {
-            self.source_badge("Listening");
-        }
     }
 
     fn refresh(&self) {
@@ -722,7 +755,7 @@ impl App {
             "Window audio"
         };
         let shortcut = if self.armed.get() {
-            " · Shortcut armed"
+            " · Shortcut on"
         } else {
             ""
         };
@@ -734,8 +767,11 @@ impl App {
         let available = self.picker.selected.borrow().is_some();
         self.start_button
             .set_enabled(available && self.active.borrow().is_none());
-        self.arm_button
-            .set_enabled(available && !self.editing.get() && self.controller.borrow().is_some());
+        if let Some(ctrl) = self.controller.borrow().as_ref() {
+            ctrl.source().select(self.selected_source());
+        }
+        self.sounds_button
+            .set_enabled(!self.editing.get() && self.controller.borrow().is_some());
         if self.active.borrow().is_none() {
             self.source_badge("Idle");
         }
@@ -784,7 +820,8 @@ impl App {
                     notice.notice();
                 }
             };
-            let result = audio::run(target, stop, source, spoken, &emit);
+            let result = audio::run(target, shortcut_only, stop, source.clone(), spoken, &emit);
+            source.seal(result.is_err());
             emit(Update::Done(result));
         });
     }
@@ -792,7 +829,7 @@ impl App {
     fn stop(&self) {
         self.clear_pair();
         self.disarm();
-        self.arm_button.set_enabled(false);
+        self.sounds_button.set_enabled(false);
         if let Some(s) = &*self.active.borrow() {
             s.stop.store(true, Ordering::Release);
             self.stop_button.set_enabled(false);
@@ -802,7 +839,20 @@ impl App {
         }
     }
 
+    fn receive_shortcut(&self, source: &hold_to_type::Source, start: impl FnOnce()) {
+        let (request, notes) = source.events();
+        if request && self.armed.get() && self.active.borrow().is_none() {
+            start();
+        }
+        for note in notes {
+            self.delivery_status.set_text(&note);
+        }
+    }
     fn receive(&self) {
+        let shortcuts = self.controller.borrow().as_ref().map(|c| c.source());
+        if let Some(src) = shortcuts {
+            self.receive_shortcut(&src, || self.begin(true));
+        }
         let mut next = None;
         loop {
             let pop = || {
@@ -819,6 +869,16 @@ impl App {
                     .transcript_label
                     .set_text(&format!("Transcript · {name}")),
                 Some(Update::Ready) => {
+                    if self
+                        .active
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.shortcut_only)
+                    {
+                        self.source_badge("Hold to type");
+                        self.status.set_text("");
+                        continue;
+                    }
                     self.clear_pair();
                     self.deferred_activity.take();
                     self.display_failed.set(false);
@@ -914,7 +974,14 @@ impl App {
                     self.clear_pair();
                     self.showing_backlog.set(false);
                     self.deferred_activity.take();
-                    self.disarm();
+                    let automatic = self
+                        .active
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.shortcut_only);
+                    if let Some(c) = self.controller.borrow().as_ref() {
+                        c.source().finished();
+                    }
                     self.draft.clear();
                     self.active.take();
                     if self.settings_open.get() {
@@ -925,6 +992,7 @@ impl App {
                     self.refresh_button.set_enabled(!self.is_entire_pc());
                     self.stop_button.set_enabled(false);
                     self.selection();
+                    self.register_shortcut();
                     match result {
                         Ok(()) if self.display_failed.get() => self.status.set_text("Stopped: the last text did not fit. Copy the transcript before restarting."),
                         Ok(()) => self
@@ -932,7 +1000,8 @@ impl App {
                             .set_text("Stopped"),
                         Err(e) => {
                             self.status.set_text("Capture stopped.");
-                            if !self.closing.get() {
+                            if automatic {self.delivery_status.set_text(&format!("Shortcut capture stopped: {e:#}"));}
+                            else if !self.closing.get() {
                                 nwg::modal_error_message(
                                     &self.window,
                                     "Cannot continue",
@@ -988,6 +1057,8 @@ impl App {
             self.closing.set(true);
             self.stop();
         } else {
+            self.closing.set(true);
+            self.disarm();
             nwg::stop_thread_dispatch();
         }
     }
@@ -1017,6 +1088,56 @@ fn main() {
 mod backlog_ui_tests {
     use super::*;
 
+    #[test]
+    fn automatic_requests_work_visible_or_minimized_without_starting_idle_capture() {
+        private_desktop();
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        let hwnd = appearance::hwnd(&app.window.handle);
+        let source = hold_to_type::Source::default();
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = wakes.clone();
+        source.setup(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        app.armed.set(true);
+        for mode in [SW_SHOWNOACTIVATE, SW_SHOWMINNOACTIVE] {
+            unsafe {
+                ShowWindow(hwnd, mode);
+                if mode == SW_SHOWNOACTIVATE {
+                    SetActiveWindow(hwnd);
+                    assert_eq!(GetActiveWindow(), hwnd);
+                }
+            }
+            assert_eq!(unsafe { IsIconic(hwnd) } != 0, mode == SW_SHOWMINNOACTIVE);
+            source.select(None);
+            assert_eq!(
+                source.fixture_press().unwrap_err().to_string(),
+                "Choose an audio source"
+            );
+            let starts = Cell::new(0);
+            app.receive_shortcut(&source, || starts.set(1));
+            assert_eq!(starts.get(), 0);
+            source.select(Some(AudioSource::EntirePc));
+            source.fixture_press().unwrap();
+            app.receive_shortcut(&source, || starts.set(starts.get() + 1));
+            app.receive_shortcut(&source, || starts.set(starts.get() + 1));
+            assert_eq!(starts.get(), 1);
+            let (_, updates) = mpsc::channel();
+            app.active.replace(Some(Session {
+                stop: Arc::new(AtomicBool::new(false)),
+                updates,
+                shortcut_only: false,
+            }));
+            source.fixture_press().unwrap();
+            app.receive_shortcut(&source, || panic!("must reuse the continuous stream"));
+            assert!(!app.active.take().unwrap().stop.load(Ordering::Acquire));
+            source.seal(true);
+            source.finished();
+        }
+        assert_eq!(wakes.load(Ordering::Relaxed), 4);
+    }
+
     fn private_desktop() {
         use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
         // Never switch the input desktop. Attach this new test thread only;
@@ -1038,6 +1159,50 @@ mod backlog_ui_tests {
             assert_ne!(SetThreadDesktop(isolated), 0);
             assert_ne!(GetThreadDesktop(GetCurrentThreadId()), original);
         }
+    }
+
+    #[test]
+    #[ignore = "requires private test profile and non-input desktop; see Test-Translation.ps1"]
+    fn startup_registers_saved_binding_without_capture_or_global_input() -> anyhow::Result<()> {
+        let fixtures =
+            std::env::var_os("STOLAS_TEST_PCM").expect("private fixture directory required");
+        assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(fixtures));
+        private_desktop();
+        nwg::init()?;
+        let app = App::build_ui(Default::default())?;
+        let dir = crate::profile::directory()?;
+        std::fs::create_dir_all(&dir)?;
+        assert!(preferences::load_source()?.is_none());
+        preferences::save_source(&AudioSource::EntirePc)?;
+        assert!(matches!(
+            preferences::load_source()?,
+            Some(AudioSource::EntirePc)
+        ));
+        std::fs::write(dir.join("shortcut-source.txt"), "window 0 0 0")?;
+        assert!(preferences::load_source()?.is_none());
+        let file = dir.join("hold-shortcut.txt");
+        std::fs::write(&file, "F8")?;
+        app.init_shortcut_with(|c| {
+            assert_eq!(c.binding(), "F8");
+            anyhow::bail!("Occupied fixture")
+        });
+        assert!(!app.armed.get() && app.delivery_status.text().contains("Occupied fixture"));
+        app.register_shortcut_with(|c| {
+            assert_eq!(c.binding(), "F8");
+            Ok(())
+        });
+        assert!(app.armed.get() && app.active.borrow().is_none());
+        app.toggle_sounds();
+        assert!(!preferences::sound_enabled()?);
+        app.disarm();
+        app.controller.borrow().as_ref().unwrap().configure("")?;
+        app.init_shortcut_with(|_| panic!("disabled shortcut attempted registration"));
+        assert!(
+            !app.armed.get()
+                && app.delivery_status.text() == "Shortcut off"
+                && app.active.borrow().is_none()
+        );
+        Ok(())
     }
 
     #[test]
@@ -1283,7 +1448,22 @@ fn launch() -> anyhow::Result<()> {
         );
     }
     app.init_shortcut();
-    app.status.set_text("Choose an audio source.");
+    match preferences::load_source() {
+        Ok(Some(target)) => {
+            app.picker.selected.replace(Some(target));
+            app.targets.set_text(&app.picker.source_title());
+            app.scope.set_text(if app.is_entire_pc() {
+                "All apps and notifications"
+            } else {
+                "Includes child processes"
+            });
+            app.status.set_text("Ready");
+        }
+        Ok(None) => app.status.set_text("Choose an audio source."),
+        Err(e) => app
+            .status
+            .set_text(&format!("Choose an audio source: {e:#}")),
+    }
     app.selection();
     let weak = std::rc::Rc::downgrade(&app);
     let recorder =
@@ -1353,7 +1533,7 @@ fn launch() -> anyhow::Result<()> {
         &app.refresh_button.handle,
         &app.copy_button.handle,
         &app.all_button.handle,
-        &app.arm_button.handle,
+        &app.sounds_button.handle,
         &app.save_button.handle,
         &app.smaller_button.handle,
         &app.larger_button.handle,

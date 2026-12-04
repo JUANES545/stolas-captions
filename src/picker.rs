@@ -179,6 +179,7 @@ impl Picker {
                 AudioSource::Window(t)
             }
         };
+        let saved = crate::preferences::save_source(&source);
         self.selected.replace(Some(source));
         a.floating.clear();
         self.close(a);
@@ -189,7 +190,12 @@ impl Picker {
         } else {
             "Includes child processes"
         });
-        a.status.set_text("Ready");
+        match saved {
+            Ok(()) => a.status.set_text("Ready"),
+            Err(e) => a
+                .status
+                .set_text(&format!("Source selected for this session only: {e:#}")),
+        }
         let mut motion = 0i32;
         unsafe {
             if !a.appearance.high_contrast()

@@ -31,7 +31,7 @@ fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
 fn hold(start: u64, confirmed: u64) -> Hold {
     Hold {
         tag: Arc::new(Ticket {
-            valid: AtomicBool::new(true),
+            valid: Arc::new(AtomicBool::new(true)),
         }),
         start,
         confirmed,
@@ -40,6 +40,31 @@ fn hold(start: u64, confirmed: u64) -> Hold {
         pcm: Vec::new(),
         last_voice: 0,
     }
+}
+
+#[test]
+fn cold_decoder_receives_whole_short_clip_after_capture_finishes() {
+    let s = Source::default();
+    s.select(Some(crate::targets::AudioSource::EntirePc));
+    let tag = hold(0, 0).tag;
+    s.accept(tag.clone(), 10 * FRAME).unwrap();
+    assert!(s.events().0);
+    s.ready();
+    let pcm: Vec<_> = (40i16..60).flat_map(i16::to_le_bytes).collect();
+    s.packet(7 * FRAME, &pcm);
+    {
+        let mut state = s.0.lock().unwrap();
+        let h = state.holds.front_mut().unwrap();
+        h.confirmed = 19 * FRAME;
+        h.closed = true;
+    }
+    let (clips, _) = s.drain(SECOND, false);
+    assert!(s.finish_if_empty());
+    assert_eq!(clips[0].pcm, pcm[6..24]);
+    assert!(s.accept(hold(0, 0).tag, SECOND).is_err());
+    s.seal(true);
+    assert!(!clips[0].is_valid());
+    assert!(!s.held());
 }
 
 #[test]
@@ -372,6 +397,9 @@ fn synthetic_fields() -> Result<()> {
         binding: Mutex::new(DEFAULT_SHORTCUT.into()),
         worker: Mutex::new(None),
     };
+    s.select(Some(crate::targets::AudioSource::EntirePc));
+    s.ready();
+    s.mute(true);
     FIXTURE_PID.store(pid, Ordering::Release);
     controller.arm(true)?;
     assert!(

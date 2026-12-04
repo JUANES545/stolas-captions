@@ -34,5 +34,5 @@ try {
     if (!(Test-Path -LiteralPath $compilerPath)) { throw 'Install Inno Setup 6 or add ISCC.exe to PATH.' }
     & $compilerPath /Q installer\StolasCaptions.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    Write-Output (Resolve-Path 'dist\StolasCaptions-0.11.0-Setup.exe').Path
+    Write-Output (Resolve-Path 'dist\StolasCaptions-0.12.0-Setup.exe').Path
 } finally { Pop-Location }

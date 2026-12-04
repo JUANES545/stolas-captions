@@ -193,6 +193,7 @@ pub fn clean_passage(
 
 pub fn run(
     target: AudioSource,
+    shortcut_only: bool,
     stop: Arc<AtomicBool>,
     source: Source,
     spoken: std::sync::Arc<std::sync::Mutex<crate::preferences::Spoken>>,
@@ -207,13 +208,19 @@ pub fn run(
         root.join("engine").is_dir() && model.is_file(),
         "Keep the engine folder and ggml-base.bin beside StolasCaptions.exe."
     );
-    let mut engine = Engine::load(&root)?;
-    let default_ms = if engine.backend.starts_with("CUDA:") {
+    let mut engine = if shortcut_only {
+        None
+    } else {
+        Some(Engine::load(&root)?)
+    };
+    let default_ms = if engine
+        .as_ref()
+        .is_some_and(|e| e.backend.starts_with("CUDA:"))
+    {
         "600"
     } else {
         "1200"
     };
-    emit(Update::Backend(engine.backend.clone()));
     let ms = std::env::args()
         .find_map(|s| s.strip_prefix("--draft-ms=").map(str::to_owned))
         .unwrap_or_else(|| default_ms.into())
@@ -226,9 +233,25 @@ pub fn run(
     let (tx, rx) = mpsc::sync_channel::<Job>(0);
     let draft_busy = AtomicBool::new(false);
     thread::scope(|s| {
-        let capture_worker =
-            s.spawn(|| capture(&target, &stop, tx, &draft_busy, step, &source, &emit));
+        let capture_worker = s.spawn(|| {
+            capture(
+                &target,
+                &stop,
+                tx,
+                &draft_busy,
+                step,
+                &source,
+                shortcut_only,
+                &emit,
+            )
+        });
         let decoded = (|| -> Result<()> {
+            // Dedicated holds buffer timestamped clips while the decoder initializes.
+            let mut engine = match engine.take() {
+                Some(e) => e,
+                None => Engine::load(&root)?,
+            };
+            emit(Update::Backend(engine.backend.clone()));
             let mut context = String::new();
             let mut context_language = None;
             let mut draft_language = None;
@@ -255,12 +278,19 @@ pub fn run(
                     if !clip.is_valid() {
                         continue;
                     }
-                    let (language, text) = engine.decode(
+                    let decoded = engine.decode(
                         &clip.pcm,
                         mode.fixed(),
                         shortcut_language.or(context_language),
                         "",
-                    )?;
+                    );
+                    if decoded.is_err() {
+                        clip.cancel();
+                    }
+                    let (language, text) = decoded?;
+                    if matches!(text, Passage::DisplayOnly(_)) {
+                        clip.cancel();
+                    }
                     let Some(text) = clean_passage(text, CaptionStage::Shortcut, &emit) else {
                         continue;
                     };
@@ -383,6 +413,7 @@ pub fn run(
             Ok(())
         })();
         if decoded.is_err() {
+            source.seal(true);
             stop.store(true, Ordering::Release);
         }
         drop(rx);
@@ -400,6 +431,7 @@ fn capture(
     draft_busy: &AtomicBool,
     step: usize,
     source: &Source,
+    shortcut_only: bool,
     emit: impl Fn(Update),
 ) -> Result<()> {
     wasapi::initialize_mta()
@@ -438,7 +470,7 @@ fn capture(
         .context("Windows refused 16 kHz mono app capture")?;
     let event = client.set_get_eventhandle()?;
     let capture = client.get_audiocaptureclient()?;
-    if stop.load(Ordering::Acquire) {
+    if stop.load(Ordering::Acquire) || shortcut_only && !source.held() {
         return Ok(());
     }
     ensure!(
@@ -446,6 +478,7 @@ fn capture(
         "The selected app closed before capture started."
     );
     client.start_stream()?;
+    source.ready();
     emit(Update::Ready);
     let start = Instant::now();
     let mut monitor = PlaybackMonitor::default();
@@ -477,6 +510,12 @@ fn capture(
                         let bytes = &packet[..frames as usize * 2];
                         if !info.flags.timestamp_error && info.timestamp != 0 {
                             source.packet(info.timestamp, bytes);
+                        }
+                        if shortcut_only {
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            continue;
                         }
                         let signal = has_signal(bytes);
                         monitor.observe(Instant::now(), signal);
@@ -523,6 +562,9 @@ fn capture(
                 Err(e) => return Err(e.into()),
             }
             deliver_clips(source, false, &mut backlog, &emit);
+            if shortcut_only && source.finish_if_empty() {
+                break true;
+            }
             if !pending.is_empty()
                 && monitor
                     .signal

@@ -18,12 +18,14 @@ use windows_sys::Win32::{
 pub(super) enum Phase {
     Listening,
     Finishing,
+    ChooseSource,
 }
 impl Phase {
     fn label(self) -> &'static str {
         match self {
             Self::Listening => "Listening",
             Self::Finishing => "Finishing…",
+            Self::ChooseSource => "Choose an audio source",
         }
     }
 }
@@ -36,9 +38,17 @@ fn px(v: i32, d: i32) -> i32 {
     (v * d + 48) / 96
 }
 
-fn placement(work: RECT, field: RECT, cursor: Option<POINT>, dpi: i32) -> RECT {
+fn placement(work: RECT, field: RECT, cursor: Option<POINT>, dpi: i32, phase: Phase) -> RECT {
     let margin = px(16, dpi);
-    let w = px(130, dpi).min(work.right - work.left);
+    let w = px(
+        if phase == Phase::ChooseSource {
+            202
+        } else {
+            130
+        },
+        dpi,
+    )
+    .min(work.right - work.left);
     let h = px(36, dpi).min(work.bottom - work.top);
     let xs = [
         (work.right - margin - w).max(work.left),
@@ -145,7 +155,13 @@ impl Indicator {
                     } else {
                         GetDpiForWindow(field)
                     };
-                let r = placement(info.rcWork, field_rect, pointer(), dpi.max(96) as i32);
+                let r = placement(
+                    info.rcWork,
+                    field_rect,
+                    pointer(),
+                    dpi.max(96) as i32,
+                    phase,
+                );
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, phase as isize);
                 SetWindowTextW(self.hwnd, wide(phase.label()).as_ptr());
                 ensure!(
@@ -197,7 +213,7 @@ mod tests {
             bottom: 0,
         };
         let cursor = POINT { x: -45, y: -860 };
-        let r = placement(work, field, Some(cursor), 144);
+        let r = placement(work, field, Some(cursor), 144, Phase::Listening);
         assert!(r.left >= field.right && r.top > cursor.y && r.bottom <= work.bottom);
         assert_eq!((r.right - r.left, r.bottom - r.top), (195, 54));
     }
@@ -267,7 +283,7 @@ mod tests {
                     ) != 0
                 );
                 let active = GetActiveWindow();
-                for phase in [Phase::Listening, Phase::Finishing] {
+                for phase in [Phase::Listening, Phase::Finishing, Phase::ChooseSource] {
                     b.update_at(Some((phase, field)), || None)?;
                     ensure!(IsWindowVisible(b.hwnd) != 0 && GetActiveWindow() == active);
                     ensure!((GetWindowLongW(b.hwnd, GWL_EXSTYLE) as u32 & EXTENDED) == EXTENDED);
@@ -327,7 +343,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                     SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&raw mut hc).cast(), 0)
                         == 0
                         || hc.dwFlags & HCF_HIGHCONTRASTON != 0;
-                let phase = if GetWindowLongPtrW(h, GWLP_USERDATA) == Phase::Finishing as isize {
+                let phase = if GetWindowLongPtrW(h, GWLP_USERDATA) == Phase::ChooseSource as isize {
+                    Phase::ChooseSource
+                } else if GetWindowLongPtrW(h, GWLP_USERDATA) == Phase::Finishing as isize {
                     Phase::Finishing
                 } else {
                     Phase::Listening

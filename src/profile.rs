@@ -16,6 +16,8 @@ fn select(root: &Path) -> Result<PathBuf> {
             "caption-style.txt",
             "hold-shortcut.txt",
             "personal-icon.bin",
+            "shortcut-sounds.txt",
+            "shortcut-source.txt",
         ] {
             if dir.join(file).try_exists()? {
                 return Ok(dir.clone());
