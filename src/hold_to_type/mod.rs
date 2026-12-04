@@ -298,9 +298,7 @@ pub struct Controller {
 
 impl Controller {
     pub fn open() -> Result<Self> {
-        let file = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing LocalAppData")?)
-            .join("WindowTranscriber")
-            .join("hold-shortcut.txt");
+        let file = crate::profile::directory()?.join("hold-shortcut.txt");
         let binding = match fs::read_to_string(&file) {
             Ok(s) => s.trim().to_owned(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_SHORTCUT.to_owned(),

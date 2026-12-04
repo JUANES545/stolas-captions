@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{fs, io::ErrorKind, path::PathBuf};
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, SetLastError},
@@ -50,11 +50,7 @@ impl Spoken {
     }
 }
 fn path() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LocalAppData unavailable")?)
-            .join("WindowTranscriber")
-            .join("main-opacity.txt"),
-    )
+    Ok(crate::profile::directory()?.join("main-opacity.txt"))
 }
 pub fn load() -> Result<u8> {
     let raw = match fs::read_to_string(path()?) {

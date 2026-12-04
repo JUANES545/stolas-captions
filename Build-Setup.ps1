@@ -32,7 +32,7 @@ try {
     $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
     $compilerPath = if ($compiler) { $compiler.Source } else { Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe' }
     if (!(Test-Path -LiteralPath $compilerPath)) { throw 'Install Inno Setup 6 or add ISCC.exe to PATH.' }
-    & $compilerPath /Q installer\WindowTranscriber.iss
+    & $compilerPath /Q installer\StolasCaptions.iss
     if ($LASTEXITCODE) { throw 'Installer compilation failed.' }
-    Write-Output (Resolve-Path 'dist\WindowTranscriber-Umbral-0.10.0-Setup.exe').Path
+    Write-Output (Resolve-Path 'dist\StolasCaptions-0.11.0-Setup.exe').Path
 } finally { Pop-Location }

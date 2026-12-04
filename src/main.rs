@@ -12,6 +12,7 @@ mod personal_icon;
 mod picker;
 mod preferences;
 mod preview;
+mod profile;
 mod targets;
 mod transcript_view;
 mod translation;
@@ -41,10 +42,10 @@ struct Session {
 
 #[derive(Default, NwgUi)]
 pub struct App {
-    #[nwg_control(size: (1020, 660), center: true, title: "Window Transcriber", flags: "MAIN_WINDOW")]
+    #[nwg_control(size: (1020, 660), center: true, title: "Stolas Captions", flags: "MAIN_WINDOW")]
     #[nwg_events(OnWindowClose: [App::close(SELF, EVT_DATA)])]
     window: nwg::Window,
-    #[nwg_control(text:"Umbral")]
+    #[nwg_control(text:"Stolas Captions")]
     brand: nwg::Label,
     #[nwg_control(text:"Captions")]
     #[nwg_events(OnButtonClick:[App::toggle_captions])]
@@ -276,7 +277,7 @@ impl App {
         self.icon_state.set_text(if self.personal_icon.active() {
             "Personal icon"
         } else {
-            "Umbral default"
+            "Stolas Captions default"
         });
         self.appearance.layout(self);
         if open {
@@ -327,7 +328,7 @@ impl App {
             .reset(appearance::hwnd(&self.window.handle))
         {
             Ok(()) => {
-                self.icon_state.set_text("Umbral default");
+                self.icon_state.set_text("Stolas Captions default");
                 self.icon_error.set_text("");
             }
             Err(e) => self
@@ -993,8 +994,22 @@ impl App {
 }
 
 fn main() {
-    if let Err(e) = launch() {
-        nwg::error_message("Cannot open Window Transcriber", &format!("{e:#}"));
+    let start = || -> anyhow::Result<()> {
+        let exe = std::env::current_exe()?;
+        // Existing taskbar pins target this filename in the previous install directory.
+        if exe
+            .file_name()
+            .is_some_and(|s| s.eq_ignore_ascii_case("WindowTranscriber.exe"))
+        {
+            std::process::Command::new(exe.with_file_name("StolasCaptions.exe"))
+                .args(std::env::args_os().skip(1))
+                .spawn()?;
+            return Ok(());
+        }
+        launch()
+    };
+    if let Err(e) = start() {
+        nwg::error_message("Cannot open Stolas Captions", &format!("{e:#}"));
     }
 }
 
@@ -1006,7 +1021,7 @@ mod backlog_ui_tests {
         use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
         // Never switch the input desktop. Attach this new test thread only;
         // if isolation is unavailable, fail before creating any UI.
-        let name: Vec<_> = format!("Umbral-test-{}\0", std::process::id())
+        let name: Vec<_> = format!("StolasCaptions-test-{}\0", std::process::id())
             .encode_utf16()
             .collect();
         unsafe {
@@ -1029,7 +1044,7 @@ mod backlog_ui_tests {
     #[ignore = "requires private test profile and non-input desktop; see Test-Translation.ps1"]
     fn spoken_language_keyboard_and_persistence() {
         let profile =
-            std::env::var_os("UMBRAL_TEST_PCM").expect("Missing synthetic test directory");
+            std::env::var_os("STOLAS_TEST_PCM").expect("Missing synthetic test directory");
         assert_eq!(std::env::var_os("LOCALAPPDATA"), Some(profile));
         private_desktop();
         nwg::init().unwrap();
@@ -1037,6 +1052,8 @@ mod backlog_ui_tests {
         unsafe {
             ShowWindow(appearance::hwnd(&app.window.handle), SW_SHOWNOACTIVATE);
         }
+        assert_eq!(app.window.text(), "Stolas Captions");
+        assert_eq!(app.brand.text(), "Stolas Captions");
         app.settings_toggle();
         let hwnd = appearance::hwnd(&app.spoken_button.handle);
         unsafe {
@@ -1243,8 +1260,9 @@ fn launch() -> anyhow::Result<()> {
         .personal_icon
         .restore(appearance::hwnd(&app.window.handle))
     {
-        app.icon_error
-            .set_text(&format!("Saved icon unavailable. Using Umbral: {e:#}"));
+        app.icon_error.set_text(&format!(
+            "Saved icon unavailable. Using Stolas Captions: {e:#}"
+        ));
     }
     unsafe {
         let draft = appearance::hwnd(&app.draft.handle);

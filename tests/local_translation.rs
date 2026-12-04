@@ -35,7 +35,7 @@ fn synthetic_speech_and_latest_revision() -> Result<()> {
         ("es", Language::Spanish, Language::English, "tren", "train"),
     ] {
         let pcm = std::fs::read(
-            Path::new(&std::env::var("UMBRAL_TEST_PCM")?).join(format!("{name}.pcm")),
+            Path::new(&std::env::var("STOLAS_TEST_PCM")?).join(format!("{name}.pcm")),
         )?;
         let (detected, text) = asr.decode(&pcm, None, None, "")?;
         let text = text.require_clean()?;

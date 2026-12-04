@@ -59,7 +59,7 @@ impl FloatingCaptions {
                 );
                 let area = work_area(MonitorFromWindow(anchor, MONITOR_DEFAULTTONEAREST))
                     .context("Cannot locate the caption display.")?;
-                let name = wide("WindowTranscriber.FloatingCaptions");
+                let name = wide("StolasCaptions.FloatingCaptions");
                 let instance = GetWindowLongPtrW(anchor, GWLP_HINSTANCE) as _;
                 let class = WNDCLASSW {
                     lpfnWndProc: Some(procedure),
@@ -80,7 +80,7 @@ impl FloatingCaptions {
                 let hwnd = CreateWindowExW(
                     ex,
                     name.as_ptr(),
-                    wide("Floating captions").as_ptr(),
+                    wide("Stolas Captions - Floating captions").as_ptr(),
                     WS_POPUP,
                     area.left,
                     area.top,
@@ -113,7 +113,10 @@ impl FloatingCaptions {
         if !self.0.hwnd.get().is_null() {
             unsafe {
                 ShowWindow(self.0.hwnd.get(), SW_HIDE);
-                SetWindowTextW(self.0.hwnd.get(), wide("Floating captions").as_ptr());
+                SetWindowTextW(
+                    self.0.hwnd.get(),
+                    wide("Stolas Captions - Floating captions").as_ptr(),
+                );
             }
         }
     }
@@ -498,7 +501,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                     EndPaint(hwnd, &ps);
                     if let Err(e) = s.paint().and_then(|surface| surface.present(hwnd)) {
                         ShowWindow(hwnd, SW_HIDE);
-                        SetWindowTextW(hwnd, wide("Floating captions").as_ptr());
+                        SetWindowTextW(hwnd, wide("Stolas Captions - Floating captions").as_ptr());
                         eprintln!("Floating captions stopped: {e:#}");
                     }
                     return 0;
@@ -556,7 +559,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 }
                 WM_CLOSE => {
                     ShowWindow(hwnd, SW_HIDE);
-                    SetWindowTextW(hwnd, wide("Floating captions").as_ptr());
+                    SetWindowTextW(hwnd, wide("Stolas Captions - Floating captions").as_ptr());
                     return 0;
                 }
                 WM_NCDESTROY => {

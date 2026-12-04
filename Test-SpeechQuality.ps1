@@ -5,8 +5,8 @@ try {
     [void][IO.Directory]::CreateDirectory($dir)
     $base = git show a456df383087bba8b527d15aa7bc000c78caeca4:src/engine.rs
     if ($LASTEXITCODE) { throw 'Missing 0.8.0 comparison revision' }
-    $env:UMBRAL_BASELINE_ENGINE = "$dir\baseline.rs"
-    [IO.File]::WriteAllLines($env:UMBRAL_BASELINE_ENGINE, [string[]]$base)
+    $env:STOLAS_BASELINE_ENGINE = "$dir\baseline.rs"
+    [IO.File]::WriteAllLines($env:STOLAS_BASELINE_ENGINE, [string[]]$base)
     Add-Type -AssemblyName System.Speech
     $s = [System.Speech.Synthesis.SpeechSynthesizer]::new()
     $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000,'Sixteen','Mono')
@@ -53,7 +53,7 @@ for name in ['tone','silence','noise']:
     (d/(name+'.pcm')).write_bytes(array('h',(sample(i) for i in range(32000))).tobytes())
 '@ | python - $dir
     if ($LASTEXITCODE) { throw 'Fixture generation failed' }
-    $env:Path = "$(rustc --print sysroot)\lib\rustlib\x86_64-pc-windows-gnu\bin;$env:LOCALAPPDATA\WindowTranscriber\build-tools;$env:Path"
+    $env:Path = "$(rustc --print sysroot)\lib\rustlib\x86_64-pc-windows-gnu\bin;$env:LOCALAPPDATA\StolasCaptions\build-tools;$env:Path"
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = '-C dlltool=llvm-dlltool.exe -C linker=rust-lld.exe -C linker-flavor=ld.lld'
     # Use Cargo's actual release artifacts, not arbitrary DLLs from PATH.
     $log = cargo build --release --locked --message-format=json

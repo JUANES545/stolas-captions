@@ -1,7 +1,7 @@
 //! File-only replay; built by Test-SpeechQuality.ps1 against the actual 0.8.0 decoder.
 #[allow(dead_code)]
 mod baseline {
-    include!(env!("UMBRAL_BASELINE_ENGINE"));
+    include!(env!("STOLAS_BASELINE_ENGINE"));
 }
 #[allow(dead_code)]
 #[path = "../src/engine.rs"]

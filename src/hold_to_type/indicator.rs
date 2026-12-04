@@ -78,7 +78,7 @@ pub(super) struct Indicator {
 impl Indicator {
     pub fn new() -> Result<Self> {
         unsafe {
-            let name = wide("Umbral.HoldStatus");
+            let name = wide("StolasCaptions.HoldStatus");
             let cls = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 lpszClassName: name.as_ptr(),
@@ -210,7 +210,7 @@ mod tests {
         std::thread::spawn(|| unsafe {
             let old = GetThreadDesktop(GetCurrentThreadId());
             let name = wide(&format!(
-                "Umbral-hold-test-{}-{}",
+                "StolasCaptions-hold-test-{}-{}",
                 GetCurrentProcessId(),
                 GetCurrentThreadId()
             ));

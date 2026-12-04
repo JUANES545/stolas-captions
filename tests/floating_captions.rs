@@ -6,6 +6,8 @@ mod glyph;
 #[path = "../src/palette.rs"]
 #[allow(dead_code)]
 mod palette;
+#[path = "../src/profile.rs"]
+mod profile;
 
 use anyhow::{Result, ensure};
 use floating_captions::{CaptionStyle, FloatingCaptions};
@@ -128,7 +130,7 @@ fn overlay_routes_clicks_and_preserves_focus() -> Result<()> {
         overlay.draft("primera hipótesis");
         overlay.draft("segunda hipótesis");
         let h = FindWindowW(
-            wide("WindowTranscriber.FloatingCaptions").as_ptr(),
+            wide("StolasCaptions.FloatingCaptions").as_ptr(),
             wide("Live draft: segunda hipótesis").as_ptr(),
         );
         ensure!(!h.is_null());
@@ -246,7 +248,7 @@ fn overlay_routes_clicks_and_preserves_focus() -> Result<()> {
         overlay.draft("We can follow the conversation here without switching windows.");
         pump(50);
         ensure!(GetForegroundWindow() == now);
-        if std::env::var_os("WT_CAPTION_FIXTURE_PAUSE").is_some() {
+        if std::env::var_os("STOLAS_CAPTION_FIXTURE_PAUSE").is_some() {
             pump(2500);
         }
         overlay.clear();
@@ -255,7 +257,7 @@ fn overlay_routes_clicks_and_preserves_focus() -> Result<()> {
         ensure!(!overlay.is_visible());
         overlay.draft("New synthetic words while hidden.");
         ensure!(
-            title(h) == "Floating captions",
+            title(h) == "Stolas Captions - Floating captions",
             "Hidden title exposed new speech."
         );
         overlay.show(anchor.0)?;

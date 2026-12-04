@@ -1,4 +1,4 @@
-# Window Transcriber
+# Stolas Captions
 
 Transcribe English or Spanish speech from a window or from **Entire PC audio**. No source is selected at launch. Window audio includes the selected process and its children; it does not isolate a single Chrome tab. Closing a window never switches capture to the entire PC.
 
@@ -10,15 +10,19 @@ Window thumbnails are local, live compositions provided by Windows DWM: the app 
 
 ## Open the app
 
+**Upgrading from Window Transcriber:** close the previous app and run Stolas Captions Setup. Setup reuses the per-user installation ID and previous install folder. On an upgrade it keeps `WindowTranscriber.exe` as a forwarding entry point for old pins and launch scripts. To update the pin's label, unpin the old entry and pin **Stolas Captions** from Start. Setup does not edit taskbar pins.
+
+Stolas Captions reads existing preferences, including the shortcut and personal icon, in place from `%LOCALAPPDATA%\WindowTranscriber`. New profiles use `%LOCALAPPDATA%\StolasCaptions`. If both contain preferences, the Stolas Captions profile takes precedence. Setup and uninstall do not copy, merge or delete either profile.
+
 For a call, **Entire PC audio** listens to playback (the other participants), not your microphone. If no caption appears, check the status while the other person speaks: **No playback packets** means Windows hasn't supplied frames; **silent or too quiet** means frames arrived without signal above the capture threshold. **No voice detected** means audio reached the speech detector; **no words recognized** means it reached the recognizer. These states use no transcript logs. If there are no packets or only silence, check that playback is audible and verify the call application's speaker output. The app does not switch devices or turn on the microphone.
 
 Use Windows x64 build 20348 or later (including Windows 11). The native Rust app needs neither .NET nor Rust installed to run. The whisper.cpp engine needs the [Microsoft Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). In the prepared checkout, open:
 
 ```
-portable-streaming\WindowTranscriber.exe
+portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\WindowTranscriber-Umbral-0.10.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.11.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -46,17 +50,17 @@ Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-
 
 ## Build from source
 
-### Umbral workspace
+### Stolas Captions workspace
 
 **Settings → App icon → Choose image** sets a private PNG or ICO for the
 header, window and running app icon where Windows supports it. Images up to
 4 MiB and 2048 × 2048 are accepted; non-square images are fitted without
-cropping. The app copies the chosen file to `%LOCALAPPDATA%\WindowTranscriber\personal-icon.bin`;
+cropping. The app copies the chosen file to `personal-icon.bin` in the active profile;
 it never uploads it or changes the executable, installer or pinned shortcut.
 **Use default** removes the local copy. Missing or unreadable preferences do
 not prevent startup. Importing or resetting a picture does not start listening.
 
-The Start menu shortcut uses a separate copy of the bundled icon, named by its artwork hash. If a taskbar pin still shows the old black cat after upgrading, unpin **Window Transcriber** and pin it again **from Start**. Setup does not edit existing taskbar pins.
+The Start menu shortcut uses a separate copy of the bundled icon, named by its artwork hash. If a taskbar pin still shows the old black cat after upgrading, unpin **Stolas Captions** and pin it again **from Start**. Setup does not edit existing taskbar pins.
 
 The Pigment theme pairs charcoal and graphite with chalk-colored text. Coral
 marks the primary action and active controls; a pale focus ring identifies
@@ -89,7 +93,7 @@ On Windows 11 its dark caption and border colors are set explicitly.
 The rail, cards and caption-strip interaction reference
 [FeatherPlay v0.7.0](https://github.com/candygoogy/featherplay/tree/8dc958c120a32c7c3276123a14148d4307c3b2f1).
 No FeatherPlay assets or code are included. The cat silhouette was supplied
-for use as Umbral's logo; this does not grant a separate license to the artwork.
+for use as the app's logo; this does not grant a separate license to the artwork.
 Manrope is embedded for headings under the SIL OFL
 (`licenses\Manrope-OFL.txt`); body copy uses Windows' Segoe UI Variable Text.
 
@@ -101,7 +105,7 @@ Start and Stop stay available in either view. Windows high-contrast mode takes
 precedence over the app palette. New text does not force the selection or the
 reading position back to the end when you are reviewing earlier speech.
 
-Install stable Rust for Windows x64. With the GNU toolchain, put `llvm-dlltool.exe` and its dependencies on `PATH` or in `%LOCALAPPDATA%\WindowTranscriber\build-tools`. The build pairs it with Rust's bundled LLVM linker. From this directory in PowerShell:
+Install stable Rust for Windows x64. With the GNU toolchain, put `llvm-dlltool.exe` and its dependencies on `PATH` or in `%LOCALAPPDATA%\StolasCaptions\build-tools`. The build pairs it with Rust's bundled LLVM linker. From this directory in PowerShell:
 
 ```powershell
 .\Build-Portable.ps1
@@ -111,7 +115,7 @@ With Inno Setup 6 installed, `.\Build-Setup.ps1` builds the offline per-user ins
 
 Installer verification uses the same executable with `/VERIFYISOLATED`. It
 uses a separate uninstall ID, creates no shortcuts and accepts only a new
-`%LOCALAPPDATA%\Temp\WindowTranscriber-verify-070` directory. Run the test app
+`%LOCALAPPDATA%\Temp\StolasCaptions-verify-070` directory. Run the test app
 with a fresh `LOCALAPPDATA` to isolate its settings. This verifies installation
 and removal of the packaged files, not an in-place upgrade of a personal copy.
 

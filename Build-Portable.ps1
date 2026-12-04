@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     & .\Get-Model.ps1
-    $llvm = Join-Path $env:LOCALAPPDATA 'WindowTranscriber\build-tools'
+    $llvm = Join-Path $env:LOCALAPPDATA 'StolasCaptions\build-tools'
     if ((rustc -vV) -contains 'host: x86_64-pc-windows-gnu') {
         $rustBin = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-gnu\bin'
         if (Test-Path (Join-Path $llvm 'llvm-dlltool.exe')) { $env:Path = "$llvm;$env:Path" }
@@ -35,7 +35,7 @@ try {
         }
     } finally { $archive.Dispose() }
     if (!(Test-Path (Join-Path $engine 'whisper.dll'))) { throw 'The whisper.cpp library is missing.' }
-    Copy-Item 'models\ggml-base.bin','target\release\WindowTranscriber.exe','README.md','WHISPER-NOTICES.txt' -Destination $out
+    Copy-Item 'models\ggml-base.bin','target\release\StolasCaptions.exe','README.md','WHISPER-NOTICES.txt' -Destination $out
     [void][IO.Directory]::CreateDirectory((Join-Path $out 'licenses'))
     Copy-Item 'assets\fonts\Manrope-OFL.txt' (Join-Path $out 'licenses')
     & .\Get-Translation.ps1
@@ -48,16 +48,16 @@ try {
     if ((Get-FileHash $vad).Hash -ne '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987') { throw 'Unexpected Silero checksum.' }
     curl.exe -fsSL --retry 2 'https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/LICENSE' -o "$out\licenses\Silero-MIT.txt"
     if ($LASTEXITCODE) { throw 'Speech detector license download failed.' }
-    $exe = Join-Path $out 'WindowTranscriber.exe'
+    $exe = Join-Path $out 'StolasCaptions.exe'
     if ($VerifyStartup) {
         $app = Start-Process -FilePath $exe -WorkingDirectory $out -PassThru
         try {
             $timeout = [Diagnostics.Stopwatch]::StartNew()
             do {
                 $app.Refresh()
-                if ($app.HasExited) { throw "Window Transcriber exited during startup: $($app.ExitCode)" }
-                if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'Window Transcriber' -and $app.Responding) { break }
-                if ($timeout.Elapsed.TotalSeconds -ge 15) { throw 'No responsive Window Transcriber window appeared.' }
+                if ($app.HasExited) { throw "Stolas Captions exited during startup: $($app.ExitCode)" }
+                if ($app.MainWindowHandle -ne 0 -and $app.MainWindowTitle -eq 'Stolas Captions' -and $app.Responding) { break }
+                if ($timeout.Elapsed.TotalSeconds -ge 15) { throw 'No responsive Stolas Captions window appeared.' }
                 Start-Sleep -Milliseconds 100
             } while ($true)
             if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000) -or $app.ExitCode -ne 0) { throw 'The main window did not close normally.' }

@@ -910,7 +910,7 @@ impl Appearance {
                                 0,
                                 104,
                                 104,
-                                include_bytes!("../assets/umbral/margin.bgr")
+                                include_bytes!("../assets/stolas/margin.bgr")
                                     .as_ptr()
                                     .cast(),
                                 &info,

@@ -14,9 +14,68 @@ fn entry(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
     out.extend(data);
     out.resize(out.len().next_multiple_of(4), 0);
 }
+fn wide(s: &str) -> Vec<u8> {
+    s.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+// VERSIONINFO nodes use DWORD alignment; text lengths count UTF-16 units.
+fn node(key: &str, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+    let mut b = vec![0, 0];
+    b.extend(((value.len() / if text { 2 } else { 1 }) as u16).to_le_bytes());
+    b.extend(u16::from(text).to_le_bytes());
+    b.extend(wide(key));
+    b.resize(b.len().next_multiple_of(4), 0);
+    b.extend(value);
+    for child in children {
+        b.resize(b.len().next_multiple_of(4), 0);
+        b.extend(child);
+    }
+    let n = u16::try_from(b.len()).unwrap();
+    b[..2].copy_from_slice(&n.to_le_bytes());
+    b
+}
+
+fn version_info() -> Vec<u8> {
+    let version = env!("CARGO_PKG_VERSION");
+    let v: Vec<u16> = version.split('.').map(|s| s.parse().unwrap()).collect();
+    let ms = (u32::from(v[0]) << 16) | u32::from(v[1]);
+    let ls = u32::from(v[2]) << 16;
+    let fixed: Vec<_> = [
+        0xfeef04bd, 0x10000, ms, ls, ms, ls, 0x3f, 0, 0x40004, 1, 0, 0, 0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let strings: Vec<_> = [
+        ("ProductName", "Stolas Captions"),
+        ("FileDescription", "Stolas Captions"),
+        ("InternalName", "StolasCaptions"),
+        ("OriginalFilename", "StolasCaptions.exe"),
+        ("FileVersion", version),
+        ("ProductVersion", version),
+    ]
+    .into_iter()
+    .map(|(k, v)| node(k, true, &wide(v), &[]))
+    .collect();
+    let table = node("040904B0", true, &[], &strings);
+    let languages = node("Translation", false, &[9, 4, 0xb0, 4], &[]);
+    node(
+        "VS_VERSION_INFO",
+        false,
+        &fixed,
+        &[
+            node("StringFileInfo", true, &[], &[table]),
+            node("VarFileInfo", true, &[], &[languages]),
+        ],
+    )
+}
+
 fn main() {
-    println!("cargo:rerun-if-changed=assets/umbral/umbral.ico");
-    let ico = include_bytes!("assets/umbral/umbral.ico");
+    println!("cargo:rerun-if-changed=assets/stolas/stolas.ico");
+    let ico = include_bytes!("assets/stolas/stolas.ico");
     let mut res = Vec::new();
     entry(&mut res, 0, 0, &[]);
     let mut group = ico[..6].to_vec();
@@ -29,7 +88,8 @@ fn main() {
         group.extend((i + 1).to_le_bytes());
     }
     entry(&mut res, 14, 1, &group);
-    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("umbral.res");
+    entry(&mut res, 16, 1, &version_info());
+    let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("stolas.res");
     fs::write(&path, res).expect("write icon resource");
     println!("cargo:rustc-link-arg={}", path.display());
 }

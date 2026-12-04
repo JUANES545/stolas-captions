@@ -205,7 +205,7 @@ pub fn run(
     let model = root.join("ggml-base.bin");
     ensure!(
         root.join("engine").is_dir() && model.is_file(),
-        "Keep the engine folder and ggml-base.bin beside WindowTranscriber.exe."
+        "Keep the engine folder and ggml-base.bin beside StolasCaptions.exe."
     );
     let mut engine = Engine::load(&root)?;
     let default_ms = if engine.backend.starts_with("CUDA:") {

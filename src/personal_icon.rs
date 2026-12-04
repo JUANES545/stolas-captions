@@ -32,11 +32,7 @@ pub struct PersonalIcon {
 }
 
 fn destination() -> Result<PathBuf> {
-    Ok(
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LocalAppData unavailable")?)
-            .join("WindowTranscriber")
-            .join("personal-icon.bin"),
-    )
+    Ok(crate::profile::directory()?.join("personal-icon.bin"))
 }
 fn read(file: fs::File) -> Result<Vec<u8>> {
     let m = file.metadata()?;

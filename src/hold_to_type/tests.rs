@@ -137,7 +137,7 @@ fn shortcut_rejects_typing_and_reserved_keys() {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-const FIXTURE_TITLE: &str = "WindowTranscriber isolated shortcut fixture";
+const FIXTURE_TITLE: &str = "StolasCaptions isolated shortcut fixture";
 
 unsafe extern "system" fn activate_fixture(hwnd: HWND, pid: isize) -> i32 {
     let mut owner = 0;
@@ -158,7 +158,7 @@ unsafe extern "system" fn activate_fixture(hwnd: HWND, pid: isize) -> i32 {
 #[test]
 #[ignore = "child process for synthetic_fields"]
 fn fixture_editor() {
-    assert_eq!(std::env::var("WT_FIXTURE_CHILD").as_deref(), Ok("1"));
+    assert_eq!(std::env::var("STOLAS_FIXTURE_CHILD").as_deref(), Ok("1"));
     unsafe {
         let win = CreateWindowExW(
             WS_EX_TOPMOST,
@@ -262,7 +262,7 @@ impl Drop for Keys {
 #[test]
 #[ignore = "interactive desktop; opens only a dedicated test editor or isolated browser profile"]
 fn synthetic_fields() -> Result<()> {
-    let browser = std::env::var_os("WT_TEST_CHROME");
+    let browser = std::env::var_os("STOLAS_TEST_CHROME");
     let dir = std::env::temp_dir().join(format!("wt-shortcut-test-{}", std::process::id()));
     let _profile = if browser.is_some() {
         fs::create_dir(&dir)?;
@@ -300,7 +300,7 @@ fn synthetic_fields() -> Result<()> {
                 "--exact",
                 "hold_to_type::tests::fixture_editor",
             ])
-            .env("WT_FIXTURE_CHILD", "1")
+            .env("STOLAS_FIXTURE_CHILD", "1")
             .spawn()?
     };
     let pid = child.id();
@@ -353,7 +353,7 @@ fn synthetic_fields() -> Result<()> {
             Ok(value.CurrentValue()?.to_string())
         }
     };
-    let voice = if let Ok(wav) = std::env::var("WT_TEST_PCM") {
+    let voice = if let Ok(wav) = std::env::var("STOLAS_TEST_PCM") {
         fs::read(wav)?
     } else {
         vec![1; 128000]
@@ -362,7 +362,7 @@ fn synthetic_fields() -> Result<()> {
         voice.len() == 128000,
         "Expected exactly four seconds of 16 kHz mono s16le."
     );
-    let mut engine = std::env::var_os("WT_TEST_ENGINE")
+    let mut engine = std::env::var_os("STOLAS_TEST_ENGINE")
         .map(|p| crate::engine::Engine::load(&PathBuf::from(p)))
         .transpose()?;
     let s = Source::default();

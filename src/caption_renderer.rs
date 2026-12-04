@@ -1,5 +1,5 @@
 use super::{TranslationPosition, last_lines, px, wide};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::{
     fs,
     io::ErrorKind,
@@ -44,11 +44,7 @@ impl Default for CaptionStyle {
 }
 impl CaptionStyle {
     fn path() -> Result<PathBuf> {
-        Ok(
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").context("LocalAppData unavailable")?)
-                .join("WindowTranscriber")
-                .join("caption-style.txt"),
-        )
+        Ok(crate::profile::directory()?.join("caption-style.txt"))
     }
     fn validate(self) -> Result<Self> {
         ensure!(
@@ -649,7 +645,7 @@ mod tests {
                 GdiFlush();
             }
             assert_eq!(canvas.pixels()[0] & 0xffffff, bg & 0xffffff);
-            if let Some(dir) = std::env::var_os("WT_CAPTION_EVIDENCE") {
+            if let Some(dir) = std::env::var_os("STOLAS_CAPTION_EVIDENCE") {
                 let mut ppm = format!("P6\n{w} {}\n255\n", h * 2).into_bytes();
                 for &p in canvas.pixels().iter() {
                     ppm.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
