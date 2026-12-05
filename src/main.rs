@@ -26,7 +26,7 @@ use std::{
     cell::{Cell, RefCell},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -36,7 +36,7 @@ use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*}
 
 struct Session {
     stop: Arc<AtomicBool>,
-    updates: mpsc::Receiver<Update>,
+    updates: mpsc::Receiver<(Option<u64>, Update)>,
     shortcut_only: bool,
 }
 
@@ -205,6 +205,10 @@ pub struct App {
     #[nwg_control(text: "Copy all", position: (153, 496), size: (160, 30))]
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
+    #[nwg_control(text:"Clear transcript")]
+    #[nwg_events(OnButtonClick:[App::confirm_clear])]
+    clear_button: nwg::Button,
+    transcript_boundary: Arc<AtomicU64>,
     #[nwg_control(text: "Hold to type")]
     hold_label: nwg::Label,
     #[nwg_control(position: (16, 561), size: (160, 26), readonly: true, placeholder_text: Some("Press shortcut"))]
@@ -820,15 +824,25 @@ impl App {
             .map(|c| c.source())
             .unwrap_or_default();
         let spoken = self.spoken.clone();
+        self.transcript_boundary.store(0, Ordering::Release);
+        let boundary = self.transcript_boundary.clone();
         thread::spawn(move || {
-            let emit = |event| {
-                if send.send(event).is_ok() {
+            let emit = |epoch, event| {
+                if send.send((epoch, event)).is_ok() {
                     notice.notice();
                 }
             };
-            let result = audio::run(target, shortcut_only, stop, source.clone(), spoken, &emit);
+            let result = audio::run(
+                target,
+                boundary,
+                shortcut_only,
+                stop,
+                source.clone(),
+                spoken,
+                &emit,
+            );
             source.seal(result.is_err());
-            emit(Update::Done(result));
+            emit(None, Update::Done(result));
         });
     }
 
@@ -866,10 +880,13 @@ impl App {
         let mut next = None;
         loop {
             let pop = || {
-                self.active
-                    .borrow()
-                    .as_ref()
-                    .and_then(|s| s.updates.try_recv().ok())
+                self.active.borrow().as_ref().and_then(|s| {
+                    s.updates.try_iter().find_map(|(epoch, event)| {
+                        epoch
+                            .is_none_or(|v| v == self.transcript_boundary.load(Ordering::Acquire))
+                            .then_some(event)
+                    })
+                })
             };
             let event = next.take().or_else(pop);
             match event {
@@ -1045,6 +1062,39 @@ impl App {
         false
     }
 
+    fn confirm_clear(&self) {
+        if !self.has_transcript() {
+            return;
+        }
+        unsafe {
+            if MessageBoxW(
+                appearance::hwnd(&self.window.handle),
+                windows::core::w!("Clear the transcript and captions?").as_ptr(),
+                windows::core::w!("Clear transcript").as_ptr(),
+                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
+            ) == IDYES
+            {
+                self.clear_transcript();
+            }
+        }
+    }
+    fn has_transcript(&self) -> bool {
+        unsafe {
+            GetWindowTextLengthW(appearance::hwnd(&self.text.handle)) > 0
+                || GetWindowTextLengthW(appearance::hwnd(&self.draft.handle)) > 0
+        }
+    }
+    fn clear_transcript(&self) {
+        self.transcript_boundary
+            .store(hold_to_type::clock(), Ordering::Release);
+        self.text.clear();
+        self.draft.clear();
+        self.clear_caption_text();
+        self.deferred_activity.take();
+        self.transcript_label.set_text("Transcript");
+        self.display_failed.set(false);
+    }
+
     fn copy_selection(&self) {
         if let Some(hwnd) = self.text.handle.hwnd() {
             unsafe {
@@ -1054,7 +1104,9 @@ impl App {
     }
 
     fn copy_all(&self) {
-        transcript_view::copy_all(&self.text);
+        if unsafe { GetWindowTextLengthW(appearance::hwnd(&self.text.handle)) } > 0 {
+            transcript_view::copy_all(&self.text);
+        }
     }
 
     fn recover_text(&self) {
@@ -1112,6 +1164,96 @@ fn main() {
 #[cfg(test)]
 mod backlog_ui_tests {
     use super::*;
+
+    #[test]
+    fn clear_keeps_capture_and_rejects_pre_clear_results() {
+        private_desktop();
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        let root = appearance::hwnd(&app.window.handle);
+        unsafe {
+            ShowWindow(root, SW_SHOWNOACTIVATE);
+            for (width, height) in [(1020, 660), (475, 565)] {
+                SetWindowPos(
+                    root,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    width,
+                    height,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                if width == 475 {
+                    app.appearance.toggle(&app);
+                }
+                app.appearance.layout(&app);
+                let button = appearance::hwnd(&app.clear_button.handle);
+                assert_ne!(IsWindowVisible(button), 0);
+                assert_ne!(GetWindowLongW(button, GWL_STYLE) as u32 & WS_TABSTOP, 0);
+                let mut clear = windows_sys::Win32::Foundation::RECT::default();
+                GetWindowRect(button, &mut clear);
+                for ctrl in [
+                    &app.all_button.handle,
+                    &app.larger_button.handle,
+                    &app.smaller_button.handle,
+                    &app.draft.handle,
+                ] {
+                    let mut r = windows_sys::Win32::Foundation::RECT::default();
+                    GetWindowRect(appearance::hwnd(ctrl), &mut r);
+                    assert!(
+                        clear.left >= r.right
+                            || clear.right <= r.left
+                            || clear.top >= r.bottom
+                            || clear.bottom <= r.top
+                    );
+                }
+            }
+        }
+        app.confirm_clear(); // No dialog or capture for an empty transcript.
+        app.text.set_text("Idle transcript");
+        app.clear_transcript();
+        assert!(!app.has_transcript() && app.active.borrow().is_none());
+        app.copy_all(); // Empty copy must not access the clipboard.
+        app.picker.selected.replace(Some(AudioSource::EntirePc));
+        let (send, updates) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        app.active.replace(Some(Session {
+            stop: stop.clone(),
+            updates,
+            shortcut_only: false,
+        }));
+        app.stop_button.set_enabled(true);
+        app.toggle_translation();
+        let lang = engine::Language::Spanish;
+        let old = app.transcript_boundary.load(Ordering::Acquire);
+        send.send((Some(old), Update::Text("Anterior".into(), false, lang)))
+            .unwrap();
+        send.send((Some(old), Update::Draft("Borrador".into(), lang)))
+            .unwrap();
+        app.receive();
+        let token = app.floating.invalidate_translation();
+        assert!(app.floating.apply_translation(token, "Draft"));
+        send.send((Some(old), Update::Text("Buffered".into(), false, lang)))
+            .unwrap();
+        app.clear_transcript();
+        assert!(!app.floating.apply_translation(token, "Late translation"));
+        assert!(!app.has_transcript() && app.is_entire_pc() && !stop.load(Ordering::Acquire));
+        let new = app.transcript_boundary.load(Ordering::Acquire);
+        send.send((Some(old), Update::Draft("Late draft".into(), lang)))
+            .unwrap();
+        send.send((Some(new), Update::Text("Nueva frase.".into(), true, lang)))
+            .unwrap();
+        app.receive();
+        assert_eq!(app.text.text(), "Nueva frase.");
+        assert!(app.draft.text().is_empty() && app.active.borrow().is_some());
+        app.stop();
+        app.clear_transcript();
+        send.send((Some(new), Update::Text("Stop tail".into(), false, lang)))
+            .unwrap();
+        send.send((None, Update::Done(Ok(())))).unwrap();
+        app.receive();
+        assert!(!app.has_transcript() && app.active.borrow().is_none() && app.is_entire_pc());
+    }
 
     #[test]
     fn automatic_requests_work_visible_or_minimized_without_starting_idle_capture() {
@@ -1349,7 +1491,8 @@ mod backlog_ui_tests {
         private_desktop();
         nwg::init().unwrap();
         let app = App::build_ui(Default::default()).unwrap();
-        let (send, updates) = mpsc::channel();
+        let (tx, updates) = mpsc::channel();
+        let send = |event| tx.send((None, event));
         app.active.replace(Some(Session {
             stop: Arc::new(AtomicBool::new(false)),
             updates,
@@ -1357,19 +1500,18 @@ mod backlog_ui_tests {
         }));
         app.stop_button.set_enabled(true);
         app.toggle_translation();
-        send.send(Update::Ready).unwrap();
-        send.send(Update::Activity("No playback packets from Windows."))
-            .unwrap();
+        send(Update::Ready).unwrap();
+        send(Update::Activity("No playback packets from Windows.")).unwrap();
         app.receive();
         assert_eq!(app.status.text(), "No playback packets from Windows.");
-        send.send(Update::Backlog("Catching up.")).unwrap();
-        send.send(Update::Activity(
+        send(Update::Backlog("Catching up.")).unwrap();
+        send(Update::Activity(
             "Playback packets are silent or too quiet.",
         ))
         .unwrap();
         app.receive();
         assert_eq!(app.status.text(), "Catching up.");
-        send.send(Update::Backlog("")).unwrap();
+        send(Update::Backlog("")).unwrap();
         let src = engine::Language::Spanish;
         app.receive();
         assert_eq!(
@@ -1386,8 +1528,7 @@ mod backlog_ui_tests {
             let parts: &[&[u8]] = &[b"inicio \xff ", b"final"];
             let passage = engine::read_segments(2, |i| Ok(parts[i as usize])).unwrap();
             assert!(
-                audio::clean_passage(passage, stage, &|update| send.send(update).unwrap())
-                    .is_none()
+                audio::clean_passage(passage, stage, &|update| send(update).unwrap()).is_none()
             );
             app.receive();
             match stage {
@@ -1407,8 +1548,7 @@ mod backlog_ui_tests {
             );
         }
         // Same target bypasses inference. No device or keyboard controller is opened.
-        send.send(Update::Text("¿Qué hora es?".into(), false, src))
-            .unwrap();
+        send(Update::Text("¿Qué hora es?".into(), false, src)).unwrap();
         app.receive();
         assert!(app.text.text().contains("¿Qué hora es?"));
         assert!(
@@ -1422,14 +1562,13 @@ mod backlog_ui_tests {
         assert!(app.floating.apply_translation(token, "What time is it?"));
         app.switch_position();
         app.stop();
-        send.send(Update::Draft("Tarde".into(), src)).unwrap();
-        send.send(Update::Text("Son las tres.".into(), false, src))
-            .unwrap();
+        send(Update::Draft("Tarde".into(), src)).unwrap();
+        send(Update::Text("Son las tres.".into(), false, src)).unwrap();
         app.receive();
         assert!(app.caption_draft.borrow().is_none() && app.caption_final.borrow().is_none());
         assert!(!app.floating.apply_translation(token, "Late"));
         assert!(app.text.text().contains("Son las tres."));
-        send.send(Update::Done(Ok(()))).unwrap();
+        send(Update::Done(Ok(()))).unwrap();
         app.receive();
         assert!(app.active.borrow().is_none() && app.translation_worker.borrow().is_none());
     }
@@ -1457,34 +1596,35 @@ mod backlog_ui_tests {
     fn backlog_notice_survives_transcript_updates_then_recovers() {
         nwg::init().unwrap();
         let app = App::build_ui(Default::default()).unwrap();
-        let (send, updates) = mpsc::channel();
+        let (tx, updates) = mpsc::channel();
+        let send = |event| tx.send((None, event));
         app.active.replace(Some(Session {
             stop: Arc::new(AtomicBool::new(false)),
             updates,
             shortcut_only: false,
         }));
         app.stop_button.set_enabled(true);
-        send.send(Update::Backlog("Catching up.")).unwrap();
-        send.send(Update::Text(
+        send(Update::Backlog("Catching up.")).unwrap();
+        send(Update::Text(
             "Primera frase.".into(),
             false,
             engine::Language::Spanish,
         ))
         .unwrap();
-        send.send(Update::Activity("Listening")).unwrap();
+        send(Update::Activity("Listening")).unwrap();
         app.receive();
         assert_eq!(app.status.text(), "Catching up.");
         assert_eq!(app.text.text(), "Primera frase.");
-        send.send(Update::Backlog("")).unwrap();
+        send(Update::Backlog("")).unwrap();
         app.receive();
         assert_eq!(app.status.text(), "Listening");
-        send.send(Update::Text(
+        send(Update::Text(
             "Second sentence.".into(),
             false,
             engine::Language::English,
         ))
         .unwrap();
-        send.send(Update::Done(Ok(()))).unwrap();
+        send(Update::Done(Ok(()))).unwrap();
         app.receive();
         assert_eq!(app.text.text(), "Primera frase. Second sentence.");
         assert!(app.status.text().starts_with("Stopped"));
@@ -1633,6 +1773,7 @@ fn launch() -> anyhow::Result<()> {
         &app.refresh_button.handle,
         &app.copy_button.handle,
         &app.all_button.handle,
+        &app.clear_button.handle,
         &app.sounds_button.handle,
         &app.save_button.handle,
         &app.smaller_button.handle,

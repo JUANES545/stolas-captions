@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.12.2-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.12.3-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -37,6 +37,8 @@ Translation uses the unmodified [Bergamot Spanish–English and English–Spanis
 1. Select **Choose source**. Use **Refresh** for newly opened windows or **Back** to keep your current source.
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
 3. Use **Copy selection** or **Copy all** in the confirmed transcript. You can also select text and press **Ctrl+C**. Selecting or copying does not pause capture. **Stop** finishes the remaining speech, including phrases too short for a draft.
+
+**Clear transcript** clears confirmed text, the live draft and floating captions after confirmation. If capture is running, it continues from that point with the same source. Clearing does not change the clipboard or text already typed into another app.
 
 The app runs offline after setup. It keeps audio and text in memory, with no recording files or transcript history. Text you copy goes to the Windows clipboard; your clipboard history or sync settings can retain it.
 

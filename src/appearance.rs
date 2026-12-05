@@ -309,6 +309,7 @@ impl Appearance {
             (&a.source_state.handle, 0),
             (&a.copy_button.handle, 0),
             (&a.all_button.handle, 0),
+            (&a.clear_button.handle, 0),
             (&a.shortcut.handle, 0),
             (&a.sounds_button.handle, 0),
             (&a.save_button.handle, 0),
@@ -387,6 +388,7 @@ impl Appearance {
             &a.draft.handle,
             &a.copy_button.handle,
             &a.all_button.handle,
+            &a.clear_button.handle,
             &a.smaller_button.handle,
             &a.larger_button.handle,
             &a.shortcut.handle,
@@ -490,6 +492,7 @@ impl Appearance {
                 &a.draft_hint.handle,
                 &a.copy_button.handle,
                 &a.all_button.handle,
+                &a.clear_button.handle,
                 &a.smaller_button.handle,
                 &a.larger_button.handle,
             ],
@@ -741,9 +744,18 @@ impl Appearance {
             let y = h - 166;
             p(&a.draft_label.handle, x, y, 111, 24);
             p(&a.draft_hint.handle, x + 115, y + 2, rw - 115, 24);
-            p(&a.draft.handle, x, y + 30, rw, 62);
-            p(&a.copy_button.handle, x, h - 53, 133, 34);
-            p(&a.all_button.handle, x + 140, h - 53, 96, 34);
+            let compact_actions = rw < 524;
+            p(
+                &a.draft.handle,
+                x,
+                y + 30,
+                rw,
+                if compact_actions { 42 } else { 62 },
+            );
+            let action_y = if compact_actions { h - 88 } else { h - 53 };
+            p(&a.copy_button.handle, x, action_y, 133, 34);
+            p(&a.all_button.handle, x + 140, action_y, 96, 34);
+            p(&a.clear_button.handle, x + 243, action_y, 132, 34);
             p(&a.smaller_button.handle, w - 155, h - 53, 63, 34);
             p(&a.larger_button.handle, w - 86, h - 53, 64, 34);
         } else {

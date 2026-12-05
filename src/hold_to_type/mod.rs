@@ -35,7 +35,7 @@ const FRAME: u64 = 625; // 100 ns units per 16 kHz sample
 const SECOND: u64 = 10_000_000;
 const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+-";
 
-fn clock() -> u64 {
+pub(crate) fn clock() -> u64 {
     let (mut ticks, mut freq) = (0, 0);
     unsafe {
         QueryPerformanceCounter(&mut ticks);
