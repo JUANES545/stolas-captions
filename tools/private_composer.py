@@ -112,5 +112,5 @@ let w;app.whenReady().then(()=>{app.setAccessibilitySupportEnabled(true);w=new B
 
 
 if __name__ == "__main__":
-    for case in ("empty","insert","chip","ignored","selection","password","readonly"):
+    for case in ("composition-fallback","empty","insert","chip","ignored","selection","password","readonly"):
         main(sys.argv[1],sys.argv[2],case,sys.argv[3] if len(sys.argv)>3 else "chromium")

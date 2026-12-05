@@ -357,10 +357,25 @@ fn stamp(parts: &(String, String)) -> u64 {
     parts.hash(&mut h);
     h.finish()
 }
+fn native_stamp(hwnd: HWND) -> Result<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let length = send(hwnd, WM_GETTEXTLENGTH, 0, 0)?;
+    ensure!(length <= 1_048_576, "Editor is too large to verify safely.");
+    let mut units = vec![0u16; length + 1];
+    ensure!(
+        send(hwnd, WM_GETTEXT, units.len(), units.as_mut_ptr() as isize)? == length,
+        "Editor changed during verification."
+    );
+    let mut h = DefaultHasher::new();
+    units.hash(&mut h);
+    native_caret(hwnd)?.hash(&mut h);
+    Ok(h.finish())
+}
 
 pub(super) struct Destination {
     focus: Focus,
     web: Option<IUIAutomationElement>,
+    pub(super) prepared: Option<super::composition::Composition>,
     expected: std::cell::Cell<u64>,
 }
 
@@ -444,18 +459,40 @@ impl Destination {
             );
             Some(unsafe { web_edit(uia, focus, focused()?) }.context("Cannot verify editor")?)
         };
+        let prepared = if web.is_none() && field.starts_with("richedit") {
+            super::composition::Composition::open(focus.field)?
+        } else {
+            None
+        };
         let expected = match &web {
             Some(el) => stamp(&unsafe { editor_parts(uia, el) }?),
-            None => 0,
+            None if prepared.is_some() => 0,
+            None => native_stamp(focus.field)?,
         };
         Ok(Self {
             focus,
             web,
+            prepared,
             expected: expected.into(),
         })
     }
 
-    fn verify(&self, uia: &IUIAutomation) -> Result<()> {
+    pub(super) fn verify_draft(&self, uia: &IUIAutomation) -> Result<()> {
+        self.verify(uia)?;
+        if let Some(el) = &self.web {
+            ensure!(
+                stamp(&unsafe { editor_parts(uia, el) }?) == self.expected.get(),
+                "Editor text or caret changed; draft cancelled."
+            );
+        } else if self.prepared.is_none() {
+            ensure!(
+                native_stamp(self.focus.field)? == self.expected.get(),
+                "Editor or caret changed; draft cancelled."
+            );
+        }
+        Ok(())
+    }
+    pub(super) fn verify(&self, uia: &IUIAutomation) -> Result<()> {
         ensure!(
             Focus::current()? == self.focus,
             "Focus changed; delivery cancelled."
@@ -534,11 +571,20 @@ impl Destination {
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
         } else {
+            ensure!(
+                native_stamp(self.focus.field)? == self.expected.get(),
+                "Editor or caret changed before insertion."
+            );
             insert_native(self.focus.field, text, || {
                 verify()?;
                 ensure!(valid(), "Shortcut cancelled before insertion.");
+                ensure!(
+                    native_stamp(self.focus.field)? == self.expected.get(),
+                    "Editor changed before insertion."
+                );
                 Ok(())
             })?;
+            self.expected.set(native_stamp(self.focus.field)?);
         }
         Ok(())
     }
@@ -723,6 +769,49 @@ mod tests {
             }
             let dest = dest.with_context(|| format!("admission: {metadata}"))?;
             let parts = editor_parts(&uia, &el).context("initial snapshot")?;
+            if mode == "composition-fallback" {
+                use windows::core::{GUID, IUnknown, Interface};
+                let legacy: IUIAutomationLegacyIAccessiblePattern =
+                    el.GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId)?;
+                if let Ok(accessible) = legacy.GetIAccessible() {
+                    let mut raw = std::ptr::null_mut();
+                    let supported = accessible
+                        .query(
+                            &GUID::from_u128(0xa59aa09a_7011_4b65_939d_32b1fb5547e3),
+                            &mut raw,
+                        )
+                        .is_ok();
+                    if supported {
+                        drop(IUnknown::from_raw(raw));
+                    }
+                    ensure!(
+                        !supported,
+                        "Host exposes IA2 EditableText; re-evaluate write support"
+                    );
+                }
+                // Only the opt-in test inspects the renderer's native model.
+                ensure!(
+                    super::super::composition::Composition::open(focus.field)?.is_none(),
+                    "Host exposes TOM; re-evaluate capability"
+                );
+                let mut b = super::super::indicator::Indicator::new()?;
+                for hypothesis in ["casa", "café aquí"] {
+                    b.draft(focus.field, hypothesis)?;
+                    ensure!(
+                        b.visible_label() == format!("Preview\n{hypothesis}"),
+                        "Incorrect preview"
+                    );
+                    ensure!(
+                        editor_parts(&uia, &el)? == parts,
+                        "Preview changed the host document"
+                    );
+                }
+                b.update(None)?;
+                ensure!(
+                    !b.visible_label().contains("café"),
+                    "Hidden draft exposed text"
+                );
+            }
             ensure!(
                 mode == "empty"
                     || mode == "chip"

@@ -29,6 +29,8 @@ try {
     }
     cargo test --release --locked --test local_translation -- --ignored --nocapture
     if ($LASTEXITCODE) { throw 'Synthetic translation test failed.' }
+    cargo test --release --locked --bin StolasCaptions -- --ignored --exact hold_to_type::tests::held_span_decodes_before_synthetic_release
+    if ($LASTEXITCODE) { throw 'Synthetic held-draft test failed.' }
     cargo test --release --locked --bin StolasCaptions -- floating_captions::
     if ($LASTEXITCODE) { throw 'Offscreen caption tests failed.' }
     cargo test --release --locked --bin StolasCaptions -- --ignored --exact backlog_ui_tests::stop_drops_late_captions_but_keeps_final_transcript

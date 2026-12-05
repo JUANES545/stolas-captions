@@ -278,6 +278,8 @@ pub fn run(
             let mut preview = Preview::default();
             let mut last_mode = None;
             let mut shortcut_language = None;
+            let mut last_hold_decode: Option<(crate::hold_to_type::ClipKey, Language, String)> =
+                None;
             let mut last_empty_draft = None;
             let mut previous_boundary = 0;
             for job in &rx {
@@ -298,6 +300,7 @@ pub fn run(
                     context_language = None;
                     if mode_changed {
                         shortcut_language = None;
+                        last_hold_decode = None;
                     }
                     previous_boundary = current;
                     draft_language = None;
@@ -309,24 +312,38 @@ pub fn run(
                     if !clip.is_valid() {
                         continue;
                     }
-                    let decoded = engine.decode(
-                        &clip.pcm,
-                        mode.fixed(),
-                        shortcut_language.or(context_language),
-                        "",
-                    );
+                    // A release with no additional samples needs no second model pass.
+                    let cached = last_hold_decode
+                        .take()
+                        .filter(|(k, _, _)| !clip.provisional && clip.matches(k));
+                    let decoded = if let Some((_, lang, text)) = cached {
+                        Ok((lang, Passage::Clean(text)))
+                    } else {
+                        engine.decode(
+                            &clip.pcm,
+                            mode.fixed(),
+                            shortcut_language.or(context_language),
+                            "",
+                        )
+                    };
                     if decoded.is_err() {
                         clip.cancel();
                     }
                     let (language, text) = decoded?;
+                    if clip.provisional && matches!(text, Passage::DisplayOnly(_)) {
+                        continue;
+                    }
                     if matches!(text, Passage::DisplayOnly(_)) {
                         clip.cancel();
                     }
                     let Some(text) = clean_passage(text, CaptionStage::Shortcut, &emit) else {
                         continue;
                     };
-                    if !text.is_empty() {
+                    if !clip.provisional && !text.is_empty() {
                         shortcut_language = Some(language);
+                    }
+                    if clip.provisional {
+                        last_hold_decode = Some((clip.key(), language, text.clone()));
                     }
                     if let Err(e) = source.deliver(clip, text) {
                         emit(Update::Delivery(format!("{e:#}")));
@@ -616,7 +633,7 @@ fn capture(
                 Err(WasapiError::EventTimeout) => (),
                 Err(e) => return Err(e.into()),
             }
-            deliver_clips(source, false, &mut backlog, &emit);
+            deliver_clips(source, false, &mut backlog, &emit)?;
             if shortcut_only && source.finish_if_empty() {
                 break true;
             }
@@ -655,7 +672,7 @@ fn capture(
             "Capture stopped at the buffer limit. Finishing already captured audio.",
         ));
     }
-    deliver_clips(source, true, &mut backlog, &emit);
+    deliver_clips(source, true, &mut backlog, &emit)?;
     flush(&mut pending, &mut backlog, paragraph);
     backlog.finish()?;
     let stopped_by_user = captured?;
@@ -701,7 +718,12 @@ fn flush(pending: &mut Vec<u8>, queue: &mut Backlog, paragraph: bool) {
     }
 }
 
-fn deliver_clips(source: &Source, finish: bool, queue: &mut Backlog, emit: &impl Fn(Update)) {
+fn deliver_clips(
+    source: &Source,
+    finish: bool,
+    queue: &mut Backlog,
+    emit: &impl Fn(Update),
+) -> Result<()> {
     let (clips, notes) = source.drain(source.timestamp(), finish);
     for note in notes {
         emit(Update::Delivery(note));
@@ -715,6 +737,22 @@ fn deliver_clips(source: &Source, finish: bool, queue: &mut Backlog, emit: &impl
             delivery: Some(clip),
         });
     }
+    if !finish
+        && queue.required.is_empty()
+        && let Some(clip) = source.preview_clip()
+    {
+        // No draft backlog: if the decoder is busy, try the next fresh snapshot.
+        if let Err(mpsc::TrySendError::Disconnected(_)) = queue.tx.try_send(Job {
+            boundary: queue.boundary,
+            delivery: Some(clip),
+            audio: Vec::new(),
+            final_text: false,
+            paragraph: false,
+        }) {
+            anyhow::bail!("The transcription worker closed.");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

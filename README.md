@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.12.6-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.13.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -51,6 +51,10 @@ In Auto, the first language estimate waits for about 1.2 seconds of audio. On CU
 Use **Change** to record a binding, then **Save**. **Delete** followed by **Save** disables the shortcut until you choose another. Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-keyboard hyphen or F1–F11; Shift is optional. Occupied combinations are rejected. The target must have a caret with no selected text. Standard Windows Edit/RichEdit controls and Chromium text fields exposing a verifiable editable accessibility element are supported; password fields, read-only fields and unverified targets are rejected. Changing focus cancels pending delivery. Native fields receive confirmed chunks while held. Browser fields receive the held text after you release the shortcut and modifier keys: Chromium can discard typed characters while Ctrl or Alt is down. Keep the caret in place until the final words arrive. External typing does not use or replace the clipboard.
 
 ## Build from source
+
+**Live draft while holding:** Stolas takes provisional snapshots of the held audio when the decoder is free. In compatible Windows RichEdit fields exposing the Text Object Model, it revises only the range it created. If the caret, selection or text changes, it stops rather than replacing other text. An interrupted draft may remain in the field; review it before dictating again.
+
+Plain Edit fields and embedded Chromium editors have no verified external composition range. They show a separate click-through **Preview** while held; that preview is not text in the destination. Plain Edit still receives confirmed chunks, and browser composers receive the confirmed text after release. Very short holds may finish before a preview is available.
 
 **No shortcut sound:** use **Settings → Test sound**. It plays the start cue only when sounds are on; it doesn't capture audio or type. If Windows accepts the request but you hear nothing, check the output device and Stolas Captions in the Windows volume mixer. A rejected editor intentionally produces no start or completion cue.
 

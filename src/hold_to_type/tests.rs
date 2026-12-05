@@ -28,6 +28,85 @@ fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
     assert!(ticket.upgrade().is_none());
     assert_eq!(phase_for(&ticket, None, true), None);
 }
+
+#[test]
+fn preview_uses_only_confirmed_hold_pcm_and_never_queues_the_same_revision() {
+    let s = Source::default();
+    let start = SECOND;
+    let frame = vec![44u8; 32_000];
+    let mut h = hold(start, start + SECOND);
+    h.packets.push_back((start - 2 * FRAME, vec![77; 4]));
+    s.0.lock().unwrap().holds.push_back(h);
+    s.packet(start, &frame);
+    assert!(s.drain(start + SECOND, false).0.is_empty());
+    let a = s.preview_clip().unwrap();
+    assert!(a.provisional && a.pcm == frame);
+    assert!(s.preview_clip().is_none());
+    s.0.lock().unwrap().holds[0].confirmed += SECOND;
+    s.packet(start + SECOND, &frame);
+    s.drain(start + 2 * SECOND, false);
+    let b = s.preview_clip().unwrap();
+    assert!(!b.matches(&a.key()));
+    s.0.lock().unwrap().holds[0].closed = true;
+    let final_clip = s.drain(start + 3 * SECOND, true).0.pop().unwrap();
+    assert!(!final_clip.provisional && final_clip.matches(&b.key()));
+    assert!(s.preview_clip().is_none());
+}
+
+#[test]
+#[ignore = "uses only file-generated Spanish PCM, see Test-Translation.ps1"]
+fn held_span_decodes_before_synthetic_release() -> Result<()> {
+    use crate::engine::{Engine, Language};
+    let audio = fs::read(PathBuf::from(std::env::var("STOLAS_TEST_PCM")?).join("es.pcm"))?;
+    let mut engine =
+        Engine::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("portable-streaming"))?;
+    let source = Source::default();
+    let binding = Binding::parse("Alt+-")?.unwrap();
+    source
+        .0
+        .lock()
+        .unwrap()
+        .holds
+        .push_back(hold(SECOND, SECOND));
+    let mut drafts = 0;
+    for (i, frame) in audio.chunks(32000).enumerate() {
+        ensure!(binding.held_with(|k| k == VK_MENU as i32 || k == VK_OEM_MINUS as i32));
+        source.0.lock().unwrap().holds[0].confirmed =
+            SECOND + i as u64 * SECOND + (frame.len() / 2) as u64 * FRAME;
+        source.packet(SECOND + i as u64 * SECOND, frame);
+        let (finals, _) = source.drain(SECOND + (i + 1) as u64 * SECOND, false);
+        ensure!(
+            finals.is_empty(),
+            "Unexpected pause in this short speech fixture"
+        );
+        if let Some(d) = source.preview_clip() {
+            if !engine
+                .decode(&d.pcm, Some(Language::Spanish), None, "")?
+                .1
+                .require_clean()?
+                .is_empty()
+            {
+                drafts += 1;
+            }
+        }
+    }
+    ensure!(
+        drafts >= 2,
+        "Expected at least two nonempty ASR drafts during the synthetic hold"
+    );
+    let (finals, _) = source.drain(10 * SECOND, true);
+    ensure!(
+        finals.len() == 1
+            && !finals[0].provisional
+            && engine
+                .decode(&finals[0].pcm, Some(Language::Spanish), None, "")?
+                .1
+                .require_clean()?
+                .to_lowercase()
+                .contains("tren")
+    );
+    Ok(())
+}
 fn hold(start: u64, confirmed: u64) -> Hold {
     Hold {
         tag: Arc::new(Ticket {
@@ -39,6 +118,8 @@ fn hold(start: u64, confirmed: u64) -> Hold {
         packets: VecDeque::new(),
         pcm: Vec::new(),
         last_voice: 0,
+        segment: 0,
+        preview_bytes: 0,
     }
 }
 

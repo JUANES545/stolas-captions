@@ -19,6 +19,7 @@ pub(super) enum Phase {
     Listening,
     Finishing,
     ChooseSource,
+    Preview,
 }
 impl Phase {
     fn label(self) -> &'static str {
@@ -26,6 +27,7 @@ impl Phase {
             Self::Listening => "Listening",
             Self::Finishing => "Finishing…",
             Self::ChooseSource => "Choose an audio source",
+            Self::Preview => "Preview",
         }
     }
 }
@@ -41,7 +43,9 @@ fn px(v: i32, d: i32) -> i32 {
 fn placement(work: RECT, field: RECT, cursor: Option<POINT>, dpi: i32, phase: Phase) -> RECT {
     let margin = px(16, dpi);
     let w = px(
-        if phase == Phase::ChooseSource {
+        if phase == Phase::Preview {
+            320
+        } else if phase == Phase::ChooseSource {
             202
         } else {
             130
@@ -49,7 +53,23 @@ fn placement(work: RECT, field: RECT, cursor: Option<POINT>, dpi: i32, phase: Ph
         dpi,
     )
     .min(work.right - work.left);
-    let h = px(36, dpi).min(work.bottom - work.top);
+    let h = px(if phase == Phase::Preview { 76 } else { 36 }, dpi).min(work.bottom - work.top);
+    if phase == Phase::Preview {
+        let x = field.left.clamp(work.left, work.right - w);
+        let y1 = (field.bottom + margin / 2).clamp(work.top, work.bottom - h);
+        let y2 = (field.top - h - margin / 2).clamp(work.top, work.bottom - h);
+        for y in [y1, y2] {
+            let hit = cursor.is_some_and(|p| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h);
+            if !hit && (y >= field.bottom || y + h <= field.top) {
+                return RECT {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                };
+            }
+        }
+    }
     let xs = [
         (work.right - margin - w).max(work.left),
         (work.left + margin).min(work.right - w),
@@ -84,6 +104,7 @@ fn placement(work: RECT, field: RECT, cursor: Option<POINT>, dpi: i32, phase: Ph
 pub(super) struct Indicator {
     hwnd: HWND,
     shown: Option<(Phase, HWND)>,
+    preview: String,
 }
 impl Indicator {
     pub fn new() -> Result<Self> {
@@ -113,7 +134,11 @@ impl Indicator {
                 null(),
             );
             ensure!(!hwnd.is_null(), "Cannot create shortcut indicator.");
-            let indicator = Self { hwnd, shown: None };
+            let indicator = Self {
+                hwnd,
+                shown: None,
+                preview: String::new(),
+            };
             ensure!(
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) != 0,
                 "Cannot initialize shortcut indicator."
@@ -123,9 +148,33 @@ impl Indicator {
     }
     pub fn update(&mut self, next: Option<(Phase, HWND)>) -> Result<()> {
         self.update_at(next, || {
-            let mut cursor = POINT::default();
-            (unsafe { GetCursorPos(&mut cursor) } != 0).then_some(cursor)
+            #[cfg(test)]
+            {
+                None
+            }
+            #[cfg(not(test))]
+            {
+                let mut cursor = POINT::default();
+                (unsafe { GetCursorPos(&mut cursor) } != 0).then_some(cursor)
+            }
         })
+    }
+    pub fn draft(&mut self, field: HWND, text: &str) -> Result<()> {
+        if self.preview == text && self.shown == Some((Phase::Preview, field)) {
+            return Ok(());
+        }
+        self.preview.clear();
+        self.preview.push_str(text);
+        self.shown = None;
+        self.update(Some((Phase::Preview, field)))
+    }
+    #[cfg(test)]
+    pub(super) fn visible_label(&self) -> String {
+        let mut title = [0u16; 192];
+        unsafe {
+            let n = GetWindowTextW(self.hwnd, title.as_mut_ptr(), 192);
+            String::from_utf16_lossy(&title[..n as usize])
+        }
     }
     fn update_at(
         &mut self,
@@ -163,7 +212,15 @@ impl Indicator {
                     phase,
                 );
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, phase as isize);
-                SetWindowTextW(self.hwnd, wide(phase.label()).as_ptr());
+                if phase == Phase::Preview {
+                    SetWindowTextW(
+                        self.hwnd,
+                        wide(&format!("Preview\n{}", self.preview)).as_ptr(),
+                    );
+                } else {
+                    self.preview.clear();
+                    SetWindowTextW(self.hwnd, wide(phase.label()).as_ptr());
+                }
                 ensure!(
                     SetWindowPos(
                         self.hwnd,
@@ -180,6 +237,8 @@ impl Indicator {
                 UpdateWindow(self.hwnd);
             } else {
                 ShowWindow(self.hwnd, SW_HIDE);
+                self.preview.clear();
+                SetWindowTextW(self.hwnd, wide("Hold to type").as_ptr());
             }
             self.shown = next;
         }
@@ -343,7 +402,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                     SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&raw mut hc).cast(), 0)
                         == 0
                         || hc.dwFlags & HCF_HIGHCONTRASTON != 0;
-                let phase = if GetWindowLongPtrW(h, GWLP_USERDATA) == Phase::ChooseSource as isize {
+                let phase = if GetWindowLongPtrW(h, GWLP_USERDATA) == Phase::Preview as isize {
+                    Phase::Preview
+                } else if GetWindowLongPtrW(h, GWLP_USERDATA) == Phase::ChooseSource as isize {
                     Phase::ChooseSource
                 } else if GetWindowLongPtrW(h, GWLP_USERDATA) == Phase::Finishing as isize {
                     Phase::Finishing
@@ -410,13 +471,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 );
                 SetBkMode(dc, TRANSPARENT as i32);
                 r.left = px(24, d);
-                DrawTextW(
-                    dc,
-                    wide(phase.label()).as_ptr(),
-                    -1,
-                    &mut r,
-                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
-                );
+                let mut title = [0u16; 192];
+                let count = GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32);
+                let flags = if phase == Phase::Preview {
+                    r.top += px(5, d);
+                    r.right -= px(6, d);
+                    DT_WORDBREAK | DT_END_ELLIPSIS
+                } else {
+                    DT_SINGLELINE | DT_VCENTER
+                };
+                DrawTextW(dc, title.as_ptr(), count, &mut r, flags | DT_NOPREFIX);
                 SelectObject(dc, old);
                 if !font.is_null() {
                     DeleteObject(font);
