@@ -29,7 +29,7 @@ def spawn(argv, desktop, job, env):
     return hp, pid
 
 
-def main(browser, runner, case):
+def main(browser, runner, case, host="chromium"):
     name = "StolasComposer" + uuid.uuid4().hex
     desktop = win32service.CreateDesktop(name, 0, 0x000F01FF, None)
     sj = win32job.CreateJobObject(None, name + "Job")
@@ -56,14 +56,33 @@ e.oninput=report;</script>"""
             html=html.replace("e.oninput=report;", "getSelection().extend(e.firstChild.firstChild,11);e.oninput=report;")
         elif case == "ignored":
             html=html.replace("e.oninput=report;", "e.onbeforeinput=ev=>ev.preventDefault();e.oninput=report;")
+        elif case == "empty":
+            html=html.replace("<p>Before  after</p>", "<p><br></p>").replace("collapse(e.firstChild.firstChild,7)", "collapse(e.firstChild,0)").replace("==='Before café after'", "==='café'")
+        elif case == "chip":
+            html=html.replace("<p>Before  after</p>",'<span contenteditable="false">Tool</span><p>Before  after</p>').replace("collapse(e.firstChild.firstChild,7)","collapse(e.lastChild.firstChild,7)").replace("==='Before café after'","==='ToolBefore café after'")
         page.write_text(html,encoding="utf-8")
-        try:
-            proc, pid = spawn([browser, "--user-data-dir="+str(root/"profile"),
+        host_env = os.environ.copy()
+        flags = ["--user-data-dir="+str(root/"profile"),
                                "--app="+page.as_uri(), "--force-renderer-accessibility",
                                "--no-first-run", "--no-default-browser-check",
                                "--disable-background-networking", "--disable-sync",
-                               "--disable-extensions", "--disable-session-crashed-bubble"],
-                              name, sj, os.environ.copy())
+                               "--disable-extensions", "--disable-session-crashed-bubble"]
+        if host == "webview2":
+            host_env["WEBVIEW2_USER_DATA_FOLDER"] = str(root/"profile")
+            host_env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--force-renderer-accessibility --disable-background-networking"
+            script = root/"fixture.py"
+            script.write_text("import sys,webview\nfrom pathlib import Path\np=Path(sys.argv[1]);webview.create_window('Stolas isolated composer',html=p.read_text(encoding='utf-8'));webview.start(gui='edgechromium',storage_path=str(p.parent/'profile'))",encoding="utf8")
+            cmd = [sys.executable,script,page]
+        elif host == "electron":
+            script = root/"main.js"
+            script.write_text("""const {app,BrowserWindow}=require('electron');const path=require('node:path');
+app.setPath('userData',path.join(__dirname,'profile'));app.commandLine.appendSwitch('force-renderer-accessibility');
+let w;app.whenReady().then(()=>{app.setAccessibilitySupportEnabled(true);w=new BrowserWindow({title:'Stolas isolated composer',backgroundColor:'#171717',webPreferences:{contextIsolation:true,nodeIntegration:false}});w.loadFile(path.join(__dirname,'composer.html'));w.webContents.once('did-finish-load',()=>{w.focus();w.webContents.focus()})});""",encoding="utf8")
+            cmd=[browser,*[f for f in flags if not f.startswith("--app=")],script]
+        else:
+            cmd=[browser,*flags]
+        try:
+            proc, pid = spawn(cmd,name,sj,host_env)
             env = dict(os.environ, STOLAS_COMPOSER_PID=str(pid), STOLAS_COMPOSER_DESKTOP=name,
                        STOLAS_COMPOSER_RESULT=str(root/"result"),STOLAS_COMPOSER_CASE=case)
             test, _ = spawn([runner, "--ignored", "--exact",
@@ -83,5 +102,5 @@ e.oninput=report;</script>"""
 
 
 if __name__ == "__main__":
-    for case in ("insert","ignored","selection","password","readonly"):
-        main(*sys.argv[1:], case)
+    for case in ("empty","insert","chip","ignored","selection","password","readonly"):
+        main(sys.argv[1],sys.argv[2],case,sys.argv[3] if len(sys.argv)>3 else "chromium")

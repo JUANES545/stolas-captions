@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 fn wave(start: bool) -> Vec<u8> {
     let rate = 22050u32;
-    let n = rate * 75 / 1000;
+    let n = rate * 135 / 1000;
     let mut wav = b"RIFF".to_vec();
     wav.extend((36 + n * 2).to_le_bytes());
     wav.extend(b"WAVEfmt ");
@@ -26,7 +26,7 @@ fn wave(start: bool) -> Vec<u8> {
         };
         phase += std::f32::consts::TAU * hz / rate as f32;
         let envelope = (std::f32::consts::PI * t).sin().powi(2);
-        wav.extend(((phase.sin() * envelope * 1600.) as i16).to_le_bytes());
+        wav.extend(((phase.sin() * envelope * 3200.) as i16).to_le_bytes());
     }
     wav
 }
@@ -40,6 +40,7 @@ pub(super) fn play(start: bool) -> Result<()> {
         unsafe extern "system" {
             fn PlaySoundW(sound: *const u8, module: usize, flags: u32) -> i32;
         }
+
         // SND_MEMORY | SND_ASYNC | SND_NODEFAULT. No system sound session.
         ensure!(
             unsafe { PlaySoundW(data.as_ptr(), 0, 7) } != 0,
@@ -63,10 +64,10 @@ fn cues_are_distinct_short_quiet_pcm_without_playback() {
             data.len()
         );
         assert!(
-            data.len() < 4410
+            data.len() < 6600
                 && data
                     .chunks_exact(2)
-                    .all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() <= 1600)
+                    .all(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() <= 3200)
         );
     }
 }

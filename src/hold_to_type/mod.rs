@@ -1,4 +1,7 @@
 mod cues;
+pub(crate) fn preview_sound() -> anyhow::Result<()> {
+    cues::play(true)
+}
 mod destination;
 mod indicator;
 #[cfg(test)]
@@ -7,6 +10,10 @@ mod tests;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use destination::Destination;
 use indicator::{Indicator, Phase};
+
+fn finish_cue(wrote: bool, valid: bool, same_focus: bool, muted: bool) -> bool {
+    wrote && valid && same_focus && !muted
+}
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -613,12 +620,12 @@ fn listen(
         }
         entries.retain(|entry| {
             let Some(tag) = entry.tag.upgrade() else {
-                if entry.sounded
-                    && entry.wrote
-                    && entry.valid.load(Ordering::Acquire)
-                    && entry.epoch == FOCUS_EPOCH.get()
-                    && !src.0.lock().unwrap().muted
-                {
+                if finish_cue(
+                    entry.wrote,
+                    entry.valid.load(Ordering::Acquire),
+                    entry.epoch == FOCUS_EPOCH.get(),
+                    src.0.lock().unwrap().muted,
+                ) {
                     if let Err(e) = cues::play(false) {
                         src.note(e.to_string());
                     }
@@ -708,6 +715,9 @@ fn listen(
                 }
                 _ => {
                     tag.valid.store(false, Ordering::Release);
+                    src.note(
+                        "Hold the shortcut until Listening appears. No recording started.".into(),
+                    );
                 }
             }
         }

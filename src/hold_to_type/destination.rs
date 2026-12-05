@@ -259,7 +259,7 @@ unsafe fn editor_ranges(
                     t.RangeFromChild(el)
                         .context("Cannot isolate this editor's text")?
                 };
-                provider = Some((t, scope));
+                provider = Some((t, scope, depth == 0));
                 break;
             }
             if node.CurrentControlType()? == UIA_WindowControlTypeId {
@@ -269,7 +269,7 @@ unsafe fn editor_ranges(
                 .GetParentElement(&node)
                 .context("Editor has no text selection provider")?;
         }
-        let (text, scope) = provider.context("Editor has no text selection provider")?;
+        let (text, scope, direct) = provider.context("Editor has no text selection provider")?;
         let selection = text.GetSelection()?;
         ensure!(selection.Length()? == 1, "Cannot verify the browser caret.");
         let range = selection.GetElement(0)?;
@@ -281,19 +281,50 @@ unsafe fn editor_ranges(
             )? == 0,
             "Place the caret without selecting existing text."
         );
-        ensure!(
-            scope.CompareEndpoints(
-                TextPatternRangeEndpoint_Start,
+        let contained = scope.CompareEndpoints(
+            TextPatternRangeEndpoint_Start,
+            &range,
+            TextPatternRangeEndpoint_Start,
+        )? <= 0
+            && scope.CompareEndpoints(
+                TextPatternRangeEndpoint_End,
                 &range,
-                TextPatternRangeEndpoint_Start
-            )? <= 0
-                && scope.CompareEndpoints(
-                    TextPatternRangeEndpoint_End,
-                    &range,
-                    TextPatternRangeEndpoint_End
-                )? >= 0,
-            "The caret is outside the focused editor."
-        );
+                TextPatternRangeEndpoint_End,
+            )? >= 0;
+        if !contained {
+            // Chromium can put a collapsed caret on the trailing BR, beyond
+            // its text interval. Clamp only inside this editor's own subtree.
+            ensure!(direct, "The caret is outside the focused editor.");
+            let mut owner = range.GetEnclosingElement()?;
+            for _ in 0..8 {
+                if uia.CompareElements(&owner, el)?.as_bool() {
+                    let at = scope.Clone()?;
+                    if scope.CompareEndpoints(
+                        TextPatternRangeEndpoint_Start,
+                        &range,
+                        TextPatternRangeEndpoint_Start,
+                    )? > 0
+                    {
+                        at.MoveEndpointByRange(
+                            TextPatternRangeEndpoint_End,
+                            &scope,
+                            TextPatternRangeEndpoint_Start,
+                        )?;
+                    } else {
+                        at.MoveEndpointByRange(
+                            TextPatternRangeEndpoint_Start,
+                            &scope,
+                            TextPatternRangeEndpoint_End,
+                        )?;
+                    }
+                    return Ok((scope, at));
+                }
+                owner = walker
+                    .GetParentElement(&owner)
+                    .context("Editor does not own the boundary caret")?;
+            }
+            anyhow::bail!("Editor does not own the boundary caret.");
+        }
         Ok((scope, range))
     }
 }
@@ -469,6 +500,10 @@ impl Destination {
                 stamp(&expected) == self.expected.get(),
                 "Editor text or caret changed before delivery. Nothing inserted."
             );
+            // A single BR is Chromium's placeholder in an empty rich editor.
+            // It may disappear on the first edit. Never discard a real draft suffix.
+            let blank_paragraph =
+                expected.0.is_empty() && matches!(expected.1.as_str(), "\n" | "\r\n");
             expected.0.push_str(text);
             // Never route input through the desktop's changing foreground window.
             for ch in text.chars() {
@@ -486,7 +521,9 @@ impl Destination {
                 let same = |a: &str, b: &str| {
                     a == b || a.replace('\u{a0}', " ") == b.replace('\u{a0}', " ")
                 };
-                if same(&expected.0, &observed.0) && same(&expected.1, &observed.1) {
+                if same(&expected.0, &observed.0)
+                    && (same(&expected.1, &observed.1) || blank_paragraph && observed.1.is_empty())
+                {
                     self.expected.set(stamp(&observed));
                     break;
                 }
@@ -542,8 +579,15 @@ mod tests {
                     GetWindowThreadProcessId(hwnd, &mut id);
                     if id == pair.0
                         && IsWindowVisible(hwnd) != 0
-                        && class(hwnd).starts_with("chrome_widgetwin_")
+                        && GetAncestor(hwnd, GA_ROOT) == hwnd
                     {
+                        let mut title = [0u16; 128];
+                        let n = GetWindowTextW(hwnd, title.as_mut_ptr(), 128);
+                        if !String::from_utf16_lossy(&title[..n as usize])
+                            .contains("Stolas isolated composer")
+                        {
+                            return 1;
+                        }
                         pair.1 = hwnd;
                         return 0;
                     }
@@ -551,6 +595,7 @@ mod tests {
                 }
             }
             let until = std::time::Instant::now() + std::time::Duration::from_secs(18);
+            let mut stages = String::from("host not visible");
             let (focus, el) = loop {
                 let mut pair: (u32, HWND) = (pid, std::ptr::null_mut());
                 EnumDesktopWindows(desk, Some(visit), (&raw mut pair) as isize);
@@ -560,6 +605,7 @@ mod tests {
                         ..Default::default()
                     };
                     let tid = GetWindowThreadProcessId(pair.1, std::ptr::null_mut());
+                    stages = format!("top={} no keyboard focus", class(pair.1));
                     if GetGUIThreadInfo(tid, &mut gui) != 0
                         && !gui.hwndFocus.is_null()
                         && GetAncestor(gui.hwndFocus, GA_ROOT) == pair.1
@@ -574,8 +620,20 @@ mod tests {
                         let all =
                             root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
                         let mut found = None;
+                        stages = format!(
+                            "top={} field={} nodes={}",
+                            class(pair.1),
+                            class(gui.hwndFocus),
+                            all.Length()?
+                        );
                         for i in 0..all.Length()? {
                             let e = all.GetElement(i)?;
+                            if e.CurrentName()?.to_string() == "Synthetic composer" {
+                                stages.push_str(&format!(
+                                    " composer focus={}",
+                                    e.CurrentHasKeyboardFocus()?.as_bool()
+                                ));
+                            }
                             if e.CurrentName()?.to_string() == "Synthetic composer"
                                 && e.CurrentHasKeyboardFocus()?.as_bool()
                             {
@@ -590,12 +648,14 @@ mod tests {
                 }
                 ensure!(
                     std::time::Instant::now() < until,
-                    "Private browser did not expose a focused synthetic composer"
+                    "Private browser did not expose a focused synthetic composer: {stages}"
                 );
                 std::thread::sleep(std::time::Duration::from_millis(120));
             };
             let metadata = format!(
-                "type={} role={} framework={} same_pid={} value={} text={}",
+                "top={} field={} type={} role={} framework={} same_pid={} value={} text={}",
+                class(focus.top),
+                class(focus.field),
                 el.CurrentControlType()?.0,
                 el.CurrentAriaRole()?,
                 el.CurrentFrameworkId()?,
@@ -618,11 +678,13 @@ mod tests {
                 ensure!(reason.contains(required), "Unexpected refusal: {reason}");
                 return Ok(format!("{mode} refused before capture"));
             }
-            let dest = dest.with_context(|| metadata.clone())?;
-            let parts = editor_parts(&uia, &el)?;
+            let dest = dest.with_context(|| format!("admission: {metadata}"))?;
+            let parts = editor_parts(&uia, &el).context("initial snapshot")?;
             ensure!(
-                parts.0.replace('\u{a0}', " ") == "Before "
-                    && parts.1.replace('\u{a0}', " ") == " after",
+                mode == "empty"
+                    || mode == "chip"
+                    || (parts.0.replace('\u{a0}', " ") == "Before "
+                        && parts.1.replace('\u{a0}', " ") == " after"),
                 "Synthetic initial caret is not in the middle: {:?}",
                 parts
             );
@@ -657,7 +719,7 @@ mod tests {
                 );
                 return Ok("Ignored character messages did not produce a success receipt".into());
             }
-            delivery?;
+            delivery.context("delivery")?;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             loop {
                 let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
@@ -739,7 +801,24 @@ mod tests {
                 result.is_err() && length == 3,
                 "Partial insert acknowledged"
             );
-            insert_native(field, "ñ", || Ok(())).context("Exact-fit insert")?;
+            let inserted = insert_native(field, "ñ", || Ok(()));
+            assert!(super::super::finish_cue(
+                inserted.is_ok(),
+                true,
+                true,
+                false
+            ));
+            for flags in [
+                (false, true, true, false),
+                (true, false, true, false),
+                (true, true, false, false),
+                (true, true, true, true),
+            ] {
+                assert!(!super::super::finish_cue(
+                    flags.0, flags.1, flags.2, flags.3
+                ));
+            }
+            inserted.context("Exact-fit insert")?;
             let mut out = [0u16; 5];
             send(field, WM_GETTEXT, out.len(), out.as_mut_ptr() as isize)?;
             assert_eq!(String::from_utf16(&out[..4])?, "añbc");

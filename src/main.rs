@@ -86,6 +86,9 @@ pub struct App {
     captions_label: nwg::Label,
     #[nwg_control(text:"Drag the strip to move it. Click-through sends clicks to the app underneath.")]
     captions_hint: nwg::Label,
+    #[nwg_control(text:"Test sound")]
+    #[nwg_events(OnButtonClick:[App::test_sound])]
+    test_sound_button: nwg::Button,
     #[nwg_control(text:"Show captions")]
     #[nwg_events(OnButtonClick:[App::toggle_captions])]
     captions_show: nwg::Button,
@@ -706,6 +709,20 @@ impl App {
         if let Err(e) = preferences::save_sound(!muted) {
             self.delivery_status
                 .set_text(&format!("Sounds changed for this session only: {e:#}"));
+        }
+    }
+    fn test_sound(&self) {
+        if self.muted.get() {
+            self.settings_status.set_text("Shortcut sounds are off.");
+        } else {
+            match hold_to_type::preview_sound() {
+                Ok(()) => self
+                    .settings_status
+                    .set_text("Sound requested. If silent, check Stolas Captions in Volume mixer."),
+                Err(e) => self
+                    .settings_status
+                    .set_text(&format!("Windows refused the test sound: {e}")),
+            }
         }
     }
     fn register_shortcut(&self) {
@@ -1489,6 +1506,13 @@ mod backlog_ui_tests {
             ShowWindow(root, SW_SHOWNOACTIVATE);
             assert_eq!(IsWindowVisible(label), 0);
             assert_eq!(GetWindowLongW(label, GWL_STYLE) as u32 & WS_TABSTOP, 0);
+            app.muted.set(true);
+            app.test_sound();
+            assert!(app.settings_status.text().contains("off"));
+            app.muted.set(false);
+            app.test_sound(); // Test builds validate the wave without submitting it to an audio device.
+            assert!(app.settings_status.text().contains("Sound requested"));
+            assert!(app.active.borrow().is_none());
             app.settings_open.set(true);
             let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(root).max(96) as i32;
             let px = |dip| (dip * dpi + 48) / 96;
@@ -1522,6 +1546,7 @@ mod backlog_ui_tests {
                 for control in [
                     &app.settings_status.handle,
                     &app.recover_button.handle,
+                    &app.test_sound_button.handle,
                     &app.spoken_button.handle,
                 ] {
                     let mut other = RECT::default();
@@ -1891,6 +1916,7 @@ fn launch() -> anyhow::Result<()> {
         &app.spoken_button.handle,
         &app.recover_button.handle,
         &app.translate_position.handle,
+        &app.test_sound_button.handle,
         &app.style_button.handle,
         &app.style_text.handle,
         &app.style_outline.handle,
