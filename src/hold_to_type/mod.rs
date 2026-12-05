@@ -168,6 +168,7 @@ struct Hold {
 
 #[derive(Default)]
 struct State {
+    recovery: Option<String>,
     holds: VecDeque<Hold>,
     notes: Vec<String>,
     output: Option<mpsc::Sender<Delivery>>,
@@ -212,6 +213,19 @@ struct Delivery {
 }
 
 impl Source {
+    fn retain_unconfirmed(&self, words: String, error: &anyhow::Error) {
+        let mut s = self.0.lock().unwrap();
+        s.recovery = Some(words);
+        s.notes.push(format!(
+            "{error:#} Check the draft. Settings → Recover text."
+        ));
+        if let Some(notify) = &s.notify {
+            notify();
+        }
+    }
+    pub fn take_recovery(&self) -> Option<String> {
+        self.0.lock().unwrap().recovery.take()
+    }
     #[cfg(test)]
     pub(crate) fn fixture_press(&self) -> Result<()> {
         self.accept(
@@ -778,7 +792,7 @@ fn listen(
                     d.tag.valid.store(false, Ordering::Release);
                 } else {
                     entry.wrote = true;
-                    last_insert = entry.target.caret().ok().map(|pos| (entry.epoch, pos));
+                    last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
                 }
                 result
             } else {
@@ -810,10 +824,10 @@ fn listen(
                 });
                 if let Err(e) = result {
                     tag.valid.store(false, Ordering::Release);
-                    src.note(format!("{e:#}"));
+                    src.retain_unconfirmed(words, &e);
                 } else {
                     entry.wrote = true;
-                    last_insert = entry.target.caret().ok().map(|pos| (entry.epoch, pos));
+                    last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
                 }
             }
         }

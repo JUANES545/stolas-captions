@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.12.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.12.1-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -49,6 +49,10 @@ In Auto, the first language estimate waits for about 1.2 seconds of audio. On CU
 Use **Change** to record a binding, then **Save**. **Delete** followed by **Save** disables the shortcut until you choose another. Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-keyboard hyphen or F1–F11; Shift is optional. Occupied combinations are rejected. The target must have a caret with no selected text. Standard Windows Edit/RichEdit controls and Chromium text fields exposing a verifiable editable accessibility element are supported; password fields, read-only fields and unverified targets are rejected. Changing focus cancels pending delivery. Native fields receive confirmed chunks while held. Browser fields receive the held text after you release the shortcut and modifier keys: Chromium can discard typed characters while Ctrl or Alt is down. Keep the caret in place until the final words arrive. External typing does not use or replace the clipboard.
 
 ## Build from source
+
+**Editor compatibility:** Stolas checks the focused editor and caret before starting a hold. In Chromium-based apps, an editable chat composer can expose a writable text range rather than a standard text box. Stolas checks whether the expected text appeared at the caret and does not send Enter or retry unconfirmed input.
+
+If delivery fails after decoding, check the target draft before using **Settings → Recover text**. This appends the most recent unconfirmed browser fragment to the local transcript without touching the clipboard. Select and copy only what is missing. If the editor could not be verified at the start, there is no recorded fragment: use **Start** in Stolas Captions and copy from its transcript instead.
 
 ### Stolas Captions workspace
 

@@ -105,6 +105,10 @@ pub struct App {
     #[nwg_control(text:"Spoken language: Auto")]
     #[nwg_events(OnButtonClick:[App::next_spoken_language])]
     spoken_button: nwg::Button,
+    #[nwg_control(text:"Recover text",enabled:false)]
+    #[nwg_events(OnButtonClick:[App::recover_text])]
+    recover_button: nwg::Button,
+    recovered: RefCell<Option<String>>,
     spoken: Arc<std::sync::Mutex<preferences::Spoken>>,
     #[nwg_control(text:"Subtitle style")]
     #[nwg_events(OnButtonClick:[App::subtitle_settings])]
@@ -840,6 +844,10 @@ impl App {
     }
 
     fn receive_shortcut(&self, source: &hold_to_type::Source, start: impl FnOnce()) {
+        if let Some(words) = source.take_recovery() {
+            self.recovered.replace(Some(words));
+            self.recover_button.set_enabled(true);
+        }
         let (request, notes) = source.events();
         if request && self.armed.get() && self.active.borrow().is_none() {
             start();
@@ -1047,6 +1055,21 @@ impl App {
         transcript_view::copy_all(&self.text);
     }
 
+    fn recover_text(&self) {
+        let mut saved = self.recovered.borrow_mut();
+        if let Some(words) = saved.as_deref() {
+            if !transcript_view::append(&self.text, words, true) {
+                self.settings_status
+                    .set_text("Transcript is full. Fragment kept for recovery.");
+                return;
+            }
+            saved.take();
+            self.recover_button.set_enabled(false);
+            self.settings_status
+                .set_text("Added to transcript. Select and copy the text you need.");
+        }
+    }
+
     fn close(&self, event: &nwg::EventData) {
         self.store_opacity();
         self.floating.hide();
@@ -1093,6 +1116,16 @@ mod backlog_ui_tests {
         private_desktop();
         nwg::init().unwrap();
         let app = App::build_ui(Default::default()).unwrap();
+        app.text.set_text("Existing transcript.");
+        app.recovered.replace(Some("Unconfirmed fragment.".into()));
+        assert_eq!(app.text.text(), "Existing transcript.");
+        app.recover_text();
+        let saved = app.text.text();
+        assert!(
+            saved.starts_with("Existing transcript.") && saved.ends_with("Unconfirmed fragment.")
+        );
+        app.recover_text();
+        assert_eq!(app.text.text(), saved);
         let hwnd = appearance::hwnd(&app.window.handle);
         let source = hold_to_type::Source::default();
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1553,6 +1586,7 @@ fn launch() -> anyhow::Result<()> {
         &app.translate.handle,
         &app.translate_target.handle,
         &app.spoken_button.handle,
+        &app.recover_button.handle,
         &app.translate_position.handle,
         &app.style_button.handle,
         &app.style_text.handle,
