@@ -666,6 +666,49 @@ mod tests {
                     .is_ok()
             );
             let mode = std::env::var("STOLAS_COMPOSER_CASE")?;
+            if mode == "capabilities" {
+                let unicode = send(focus.field, WM_UNICHAR, 0xffff, 0)?;
+                return Ok(format!(
+                    "{metadata}; WM_UNICHAR advertised={}",
+                    unicode != 0
+                ));
+            }
+            let probe = match mode.as_str() {
+                "probe-alt-minus" => Some((true, 0xbdusize, 0x0cisize)),
+                "probe-f8" => Some((false, 0x77, 0x42)),
+                _ => None,
+            };
+            if let Some((alt, key, scan)) = probe {
+                // Only the disposable HWND receives these messages. This is not a
+                // substitute for physical GetAsyncKeyState on an input desktop.
+                if alt {
+                    send(focus.field, WM_SYSKEYDOWN, 0x12, 0x20380001)?;
+                }
+                send(
+                    focus.field,
+                    if alt { WM_SYSKEYDOWN } else { WM_KEYDOWN },
+                    key,
+                    1 | (scan << 16) | if alt { 1 << 29 } else { 0 },
+                )?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    let root =
+                        uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                    let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                    if (0..all.Length()?).any(|i| {
+                        all.GetElement(i)
+                            .and_then(|e| e.CurrentName())
+                            .is_ok_and(|s| s.to_string() == "Fixture key down")
+                    }) {
+                        break;
+                    }
+                    ensure!(
+                        std::time::Instant::now() < until,
+                        "Fixture did not observe the requested key + modifier state; inconclusive"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            }
             let dest = Destination::capture_at(&uia, focus, || Ok(el.clone()));
             if matches!(mode.as_str(), "selection" | "password" | "readonly") {
                 let failed = dest.err().context("Unsafe fixture was accepted")?;
@@ -688,26 +731,29 @@ mod tests {
                 "Synthetic initial caret is not in the middle: {:?}",
                 parts
             );
-            let delivery = dest.insert_verified(
-                &uia,
-                "café",
-                || true,
-                || {
-                    let mut gui = GUITHREADINFO {
-                        cbSize: size_of::<GUITHREADINFO>() as u32,
-                        ..Default::default()
-                    };
-                    ensure!(
-                        GetGUIThreadInfo(
-                            GetWindowThreadProcessId(focus.top, std::ptr::null_mut()),
-                            &mut gui
-                        ) != 0
-                            && gui.hwndFocus == focus.field
-                    );
-                    web_edit(&uia, focus, el.clone())?;
-                    Ok(())
-                },
-            );
+            let insert = |chunk: &str| {
+                dest.insert_verified(
+                    &uia,
+                    chunk,
+                    || true,
+                    || {
+                        let mut gui = GUITHREADINFO {
+                            cbSize: size_of::<GUITHREADINFO>() as u32,
+                            ..Default::default()
+                        };
+                        ensure!(
+                            GetGUIThreadInfo(
+                                GetWindowThreadProcessId(focus.top, std::ptr::null_mut()),
+                                &mut gui
+                            ) != 0
+                                && gui.hwndFocus == focus.field
+                        );
+                        web_edit(&uia, focus, el.clone())?;
+                        Ok(())
+                    },
+                )
+            };
+            let delivery = insert("café");
             if mode == "ignored" {
                 let err = delivery
                     .err()
@@ -720,22 +766,45 @@ mod tests {
                 return Ok("Ignored character messages did not produce a success receipt".into());
             }
             delivery.context("delivery")?;
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            loop {
-                let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
-                let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
-                if (0..all.Length()?).any(|i| {
-                    all.GetElement(i)
-                        .and_then(|e| e.CurrentName())
-                        .is_ok_and(|s| s.to_string() == "Verified synthetic insertion")
-                }) {
-                    break;
+            if probe.is_some() {
+                insert(" aquí")?;
+            }
+            let receipt = |name: &str| -> Result<()> {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    let root =
+                        uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                    let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                    if (0..all.Length()?).any(|i| {
+                        all.GetElement(i)
+                            .and_then(|e| e.CurrentName())
+                            .is_ok_and(|s| s.to_string() == name)
+                    }) {
+                        break;
+                    }
+                    ensure!(
+                        std::time::Instant::now() < deadline,
+                        "DOM receipt or no-submit check failed"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(40));
                 }
-                ensure!(
-                    std::time::Instant::now() < deadline,
-                    "DOM receipt or no-submit check failed"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(40));
+                Ok(())
+            };
+            receipt("Verified synthetic insertion")?;
+            if let Some((alt, key, scan)) = probe {
+                send(
+                    focus.field,
+                    if alt { WM_SYSKEYUP } else { WM_KEYUP },
+                    key,
+                    1 | (scan << 16) | (3 << 30) | if alt { 1 << 29 } else { 0 },
+                )?;
+                if alt {
+                    send(focus.field, WM_SYSKEYUP, 0x12, 0xc0380001)?;
+                }
+                receipt("Released without duplication")?;
+                return Ok(format!(
+                    "{mode}: two DOM insertions confirmed before targeted keyup, intact afterwards; physical keyboard untouched"
+                ));
             }
             Ok(metadata)
         };
@@ -802,22 +871,6 @@ mod tests {
                 "Partial insert acknowledged"
             );
             let inserted = insert_native(field, "ñ", || Ok(()));
-            assert!(super::super::finish_cue(
-                inserted.is_ok(),
-                true,
-                true,
-                false
-            ));
-            for flags in [
-                (false, true, true, false),
-                (true, false, true, false),
-                (true, true, false, false),
-                (true, true, true, true),
-            ] {
-                assert!(!super::super::finish_cue(
-                    flags.0, flags.1, flags.2, flags.3
-                ));
-            }
             inserted.context("Exact-fit insert")?;
             let mut out = [0u16; 5];
             send(field, WM_GETTEXT, out.len(), out.as_mut_ptr() as isize)?;

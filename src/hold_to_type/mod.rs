@@ -11,9 +11,6 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use destination::Destination;
 use indicator::{Indicator, Phase};
 
-fn finish_cue(wrote: bool, valid: bool, same_focus: bool, muted: bool) -> bool {
-    wrote && valid && same_focus && !muted
-}
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -147,7 +144,9 @@ impl Binding {
     }
 
     fn held(self) -> bool {
-        let down = |k| unsafe { GetAsyncKeyState(k) < 0 };
+        self.held_with(|k| unsafe { GetAsyncKeyState(k) < 0 })
+    }
+    fn held_with(self, down: impl Fn(i32) -> bool) -> bool {
         down(self.key as i32)
             && [
                 (MOD_CONTROL, VK_CONTROL),
@@ -544,8 +543,27 @@ struct Entry {
     wrote: bool,
     pending: String,
     pending_tag: Option<Tag>,
-    valid: Arc<AtomicBool>,
     sounded: bool,
+}
+// Consume the held interval once. Decoder, browser delivery and key repeat
+// can outlive it; none of them is a second release.
+fn release_cue(
+    active: &mut Option<Tag>,
+    down: bool,
+    repeated_press: bool,
+    captured: bool,
+    same_focus: bool,
+    muted: bool,
+) -> bool {
+    let Some(tag) = active.take() else {
+        return false;
+    };
+    !down
+        && !repeated_press
+        && captured
+        && same_focus
+        && tag.valid.load(Ordering::Acquire)
+        && !muted
 }
 fn phase_for(ticket: &Weak<Ticket>, active: Option<&Tag>, same_focus: bool) -> Option<Phase> {
     let tag = ticket.upgrade()?;
@@ -620,16 +638,6 @@ fn listen(
         }
         entries.retain(|entry| {
             let Some(tag) = entry.tag.upgrade() else {
-                if finish_cue(
-                    entry.wrote,
-                    entry.valid.load(Ordering::Acquire),
-                    entry.epoch == FOCUS_EPOCH.get(),
-                    src.0.lock().unwrap().muted,
-                ) {
-                    if let Err(e) = cues::play(false) {
-                        src.note(e.to_string());
-                    }
-                }
                 return false;
             };
             if entry.epoch == FOCUS_EPOCH.get() {
@@ -653,10 +661,19 @@ fn listen(
                 }
             }
             if !keep {
+                let entry = entries.iter().find(|e| e.tag.ptr_eq(&Arc::downgrade(tag)));
+                let captured = s.ready || entry.is_some_and(|e| e.sounded);
+                let same_focus = entry.is_some_and(|e| e.epoch == FOCUS_EPOCH.get());
+                let muted = s.muted;
                 if !s.ready {
                     s.holds.retain(|h| !Arc::ptr_eq(&h.tag, tag));
                 }
-                active = None;
+                drop(s);
+                if release_cue(&mut active, down, press, captured, same_focus, muted)
+                    && let Err(e) = cues::play(false)
+                {
+                    src.note(e.to_string());
+                }
             }
         }
         if press && down {
@@ -698,7 +715,6 @@ fn listen(
                     }
                     hint = None;
                     entries.push(Entry {
-                        valid: tag.valid.clone(),
                         sounded: false,
                         tag: Arc::downgrade(&tag),
                         target,

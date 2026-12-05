@@ -41,7 +41,8 @@ pub(super) fn play(start: bool) -> Result<()> {
             fn PlaySoundW(sound: *const u8, module: usize, flags: u32) -> i32;
         }
 
-        // SND_MEMORY | SND_ASYNC | SND_NODEFAULT. No system sound session.
+        // SND_MEMORY | SND_ASYNC | SND_NODEFAULT. A quick release intentionally
+        // replaces the attack tone rather than waiting for it or dropping the release.
         ensure!(
             unsafe { PlaySoundW(data.as_ptr(), 0, 7) } != 0,
             "Shortcut sound unavailable."

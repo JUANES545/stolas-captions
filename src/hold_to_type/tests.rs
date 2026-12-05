@@ -43,6 +43,48 @@ fn hold(start: u64, confirmed: u64) -> Hold {
 }
 
 #[test]
+fn release_is_once_even_with_pending_delivery_or_no_words() {
+    for (binding, key, modifier) in [("Alt+-", VK_OEM_MINUS, Some(VK_MENU)), ("F8", VK_F8, None)] {
+        let binding = Binding::parse(binding).unwrap().unwrap();
+        let mut active = Some(hold(0, 0).tag);
+        assert!(binding.held_with(|k| k == key as i32 || modifier.is_some_and(|m| k == m as i32)));
+        let down = binding.held_with(|k| modifier.is_some_and(|m| k == m as i32));
+        assert!(!down);
+        assert!(release_cue(&mut active, down, false, true, true, false));
+        assert!(!release_cue(&mut active, down, false, true, true, false));
+    }
+    for pending in [false, true] {
+        let mut active = Some(hold(0, 0).tag);
+        let late = pending.then(|| active.as_ref().unwrap().clone());
+        assert!(release_cue(&mut active, false, false, true, true, false));
+        drop(late);
+        assert!(!release_cue(&mut active, false, false, true, true, false));
+    }
+    for (valid, down, repeat, captured, focus, muted) in [
+        (false, false, false, true, true, false),
+        (true, true, true, true, true, false),
+        (true, false, false, false, true, false),
+        (true, false, false, true, false, false),
+        (true, false, false, true, true, true),
+    ] {
+        let mut active = Some(hold(0, 0).tag);
+        active
+            .as_ref()
+            .unwrap()
+            .valid
+            .store(valid, Ordering::Release);
+        assert!(!release_cue(
+            &mut active,
+            down,
+            repeat,
+            captured,
+            focus,
+            muted
+        ));
+    }
+}
+
+#[test]
 fn cold_decoder_receives_whole_short_clip_after_capture_finishes() {
     let s = Source::default();
     s.select(Some(crate::targets::AudioSource::EntirePc));

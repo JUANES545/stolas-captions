@@ -60,6 +60,16 @@ e.oninput=report;</script>"""
             html=html.replace("<p>Before  after</p>", "<p><br></p>").replace("collapse(e.firstChild.firstChild,7)", "collapse(e.firstChild,0)").replace("==='Before café after'", "==='café'")
         elif case == "chip":
             html=html.replace("<p>Before  after</p>",'<span contenteditable="false">Tool</span><p>Before  after</p>').replace("collapse(e.firstChild.firstChild,7)","collapse(e.lastChild.firstChild,7)").replace("==='Before café after'","==='ToolBefore café after'")
+        elif case in ('probe-alt-minus','probe-f8'):
+            code = 'Minus' if case == 'probe-alt-minus' else 'F8'
+            alt = 'true' if case == 'probe-alt-minus' else 'false'
+            html = html.replace("==='Before café after'","==='Before café aquí after'").replace('e.oninput=report;',f"""
+let held=false, valid=false;
+document.onkeydown=ev=>{{if(ev.code==='{code}'){{held=true;valid=ev.altKey==={alt};
+out.setAttribute('aria-label', valid?'Fixture key down':'Modifier state not reproduced')}} else if(ev.key!=='Alt') submitted=true;}};
+document.onkeyup=ev=>{{if(ev.code==='{code}'){{held=false;report();if(out.getAttribute('aria-label')==='Verified synthetic insertion')out.setAttribute('aria-label','Released without duplication')}}}};
+e.oninput=()=>{{report();if(!held || !valid)out.setAttribute('aria-label','No held-key receipt')}};
+""")
         page.write_text(html,encoding="utf-8")
         host_env = os.environ.copy()
         flags = ["--user-data-dir="+str(root/"profile"),
