@@ -415,10 +415,12 @@ impl Appearance {
         Ok(())
     }
     pub fn zoom(&self, a: &App, delta: i32) {
+        let viewport = crate::transcript_view::Viewport::capture(&a.text);
         self.zoom.set((self.zoom.get() + delta).clamp(-2, 5));
         if let Err(e) = self.set_fonts(a) {
             a.status.set_text(&format!("Cannot resize text: {e}"));
         }
+        viewport.restore(&a.text);
     }
     pub fn toggle(&self, a: &App) {
         self.reading.set(!self.reading.get());
@@ -740,7 +742,9 @@ impl Appearance {
             p(&a.status.handle, x, 82, rw - 165, 36);
             p(&a.start_button.handle, w - 181, 66, 76, 34);
             p(&a.stop_button.handle, w - 98, 66, 76, 34);
+            let viewport = crate::transcript_view::Viewport::capture(&a.text);
             p(&a.text.handle, x, 119, rw, (h - 300).max(62));
+            viewport.restore(&a.text);
             let y = h - 166;
             p(&a.draft_label.handle, x, y, 111, 24);
             p(&a.draft_hint.handle, x + 115, y + 2, rw - 115, 24);
@@ -822,6 +826,7 @@ impl Appearance {
                 Some(0)
             }
             WM_DPICHANGED => {
+                let viewport = crate::transcript_view::Viewport::capture(&a.text);
                 let r = unsafe { *(lp as *const RECT) };
                 unsafe {
                     SetWindowPos(
@@ -838,6 +843,7 @@ impl Appearance {
                     a.status.set_text(&e.to_string());
                 }
                 self.layout(a);
+                viewport.restore(&a.text);
                 Some(0)
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {

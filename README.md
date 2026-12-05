@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.12.3-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.12.4-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -108,8 +108,9 @@ The dark reading workspace uses Segoe UI and a separate draft area. **A−** and
 **Reading view** hides source and shortcut settings; **Audio settings** brings
 them back. At narrow widths, **Show transcript** switches from setup to reading.
 Start and Stop stay available in either view. Windows high-contrast mode takes
-precedence over the app palette. New text does not force the selection or the
-reading position back to the end when you are reviewing earlier speech.
+precedence over the app palette. Confirmed text scrolls to the latest line
+without taking focus. Scroll up or select text to pause following. Clear the
+selection and scroll back to the bottom to resume.
 
 Install stable Rust for Windows x64. With the GNU toolchain, put `llvm-dlltool.exe` and its dependencies on `PATH` or in `%LOCALAPPDATA%\StolasCaptions\build-tools`. The build pairs it with Rust's bundled LLVM linker. From this directory in PowerShell:
 

@@ -1166,6 +1166,99 @@ mod backlog_ui_tests {
     use super::*;
 
     #[test]
+    fn confirmed_text_follows_the_viewport_not_the_caret() -> anyhow::Result<()> {
+        use windows_sys::Win32::UI::Controls::{
+            EM_GETFIRSTVISIBLELINE, EM_LINESCROLL, EM_SETLIMITTEXT,
+        };
+        private_desktop();
+        nwg::init()?;
+        let app = App::build_ui(Default::default())?;
+        let root = appearance::hwnd(&app.window.handle);
+        let edit = appearance::hwnd(&app.text.handle);
+        unsafe {
+            ShowWindow(root, SW_SHOWNOACTIVATE);
+            app.appearance.layout(&app);
+            SendMessageW(edit, EM_SETLIMITTEXT, 500000, 0);
+            app.settings_button.set_focus();
+            let focus = GetFocus();
+            assert_ne!(focus, edit);
+            let top = || SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+            let bottom = || {
+                SendMessageW(edit, WM_VSCROLL, SB_BOTTOM as usize, 0);
+                top()
+            };
+            let assert_live = || {
+                let actual = top();
+                assert_eq!(actual, bottom(), "last wrapped line not visible");
+            };
+            let phrase = "Prueba de línea envuelta con palabras y acentos. ".repeat(40);
+            for _ in 0..40 {
+                assert!(app.append_final(&phrase, true));
+                assert_live();
+            }
+            assert!(top() > 20);
+            SendMessageW(edit, EM_LINESCROLL, 0, -1);
+            let paused = top();
+            assert!(app.append_final(&phrase, false));
+            assert_eq!(top(), paused);
+            bottom();
+            assert!(app.append_final(&phrase, true));
+            assert_live();
+            app.text.set_selection(66000..66022);
+            let selected_top = top();
+            assert!(app.append_final(&phrase, true));
+            assert_eq!(app.text.selection(), 66000..66022);
+            assert_eq!(top(), selected_top);
+            transcript_view::with_all_selected(&app.text, |_| {
+                assert_eq!(app.text.selection(), 0..GetWindowTextLengthW(edit) as u32);
+            });
+            assert_eq!(app.text.selection(), 66000..66022);
+            assert_eq!(top(), selected_top);
+            let anchor = SendMessageW(
+                edit,
+                windows_sys::Win32::UI::Controls::EM_LINEINDEX,
+                top() as usize,
+                0,
+            ) as usize;
+            app.appearance.zoom(&app, 1);
+            assert_eq!(app.text.selection(), 66000..66022);
+            assert_eq!(
+                top(),
+                SendMessageW(
+                    edit,
+                    windows_sys::Win32::UI::Controls::EM_LINEFROMCHAR,
+                    anchor,
+                    0
+                )
+            );
+            app.text.set_selection(0..0);
+            bottom();
+            SetWindowPos(
+                root,
+                std::ptr::null_mut(),
+                0,
+                0,
+                475,
+                565,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            app.appearance.toggle(&app);
+            assert_ne!(IsWindowVisible(edit), 0);
+            assert_live();
+            assert!(app.append_final(&phrase, true));
+            assert_live();
+            app.appearance.zoom(&app, -1);
+            assert_live();
+            SendMessageW(edit, EM_LINESCROLL, 0, -12);
+            app.clear_transcript();
+            assert!(app.append_final(&phrase, false));
+            assert_live();
+            assert_eq!(GetFocus(), focus);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn clear_keeps_capture_and_rejects_pre_clear_results() {
         private_desktop();
         nwg::init().unwrap();
@@ -1319,9 +1412,11 @@ mod backlog_ui_tests {
         use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
         // Never switch the input desktop. Attach this new test thread only;
         // if isolation is unavailable, fail before creating any UI.
-        let name: Vec<_> = format!("StolasCaptions-test-{}\0", std::process::id())
-            .encode_utf16()
-            .collect();
+        let name: Vec<_> = format!("StolasCaptions-test-{}-{}\0", std::process::id(), unsafe {
+            GetCurrentThreadId()
+        })
+        .encode_utf16()
+        .collect();
         unsafe {
             let original = GetThreadDesktop(GetCurrentThreadId());
             let isolated = CreateDesktopW(
