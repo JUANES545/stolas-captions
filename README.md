@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.12.1-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.12.2-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 

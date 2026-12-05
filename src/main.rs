@@ -55,6 +55,8 @@ pub struct App {
     settings_button: nwg::Button,
     #[nwg_control(text:"Settings")]
     settings_title: nwg::Label,
+    #[nwg_control(text:concat!("Version ", env!("CARGO_PKG_VERSION")), h_align:nwg::HTextAlign::Right, flags:"NONE")]
+    settings_version: nwg::Label,
     #[nwg_control(text:"App icon")]
     #[nwg_events(OnButtonClick:[App::icon_settings])]
     icon_button: nwg::Button,
@@ -1239,6 +1241,70 @@ mod backlog_ui_tests {
     }
 
     #[test]
+    fn version_footer_fits_settings_without_a_tab_stop() -> anyhow::Result<()> {
+        use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::ClientToScreen};
+        private_desktop();
+        nwg::init()?;
+        let app = App::build_ui(Default::default())?;
+        let root = appearance::hwnd(&app.window.handle);
+        let label = appearance::hwnd(&app.settings_version.handle);
+        unsafe {
+            ShowWindow(root, SW_SHOWNOACTIVATE);
+            assert_eq!(IsWindowVisible(label), 0);
+            assert_eq!(GetWindowLongW(label, GWL_STYLE) as u32 & WS_TABSTOP, 0);
+            app.settings_open.set(true);
+            let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(root).max(96) as i32;
+            let px = |dip| (dip * dpi + 48) / 96;
+            for (width, height) in [(475, 565), (1020, 660)] {
+                SetWindowPos(
+                    root,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    px(width),
+                    px(height),
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                app.appearance.layout(&app);
+                assert_ne!(IsWindowVisible(label), 0);
+                assert_eq!(
+                    app.settings_version.text(),
+                    format!("Version {}", env!("CARGO_PKG_VERSION"))
+                );
+                let mut footer = RECT::default();
+                GetWindowRect(label, &mut footer);
+                let mut client = RECT::default();
+                GetClientRect(root, &mut client);
+                let mut end = windows_sys::Win32::Foundation::POINT {
+                    x: client.right,
+                    y: client.bottom,
+                };
+                ClientToScreen(root, &mut end);
+                assert!((px(16) - 2..=px(16) + 2).contains(&(end.x - footer.right)));
+                assert!((px(6) - 2..=px(6) + 2).contains(&(end.y - footer.bottom)));
+                for control in [
+                    &app.settings_status.handle,
+                    &app.recover_button.handle,
+                    &app.spoken_button.handle,
+                ] {
+                    let mut other = RECT::default();
+                    GetWindowRect(appearance::hwnd(control), &mut other);
+                    assert!(
+                        footer.left >= other.right
+                            || footer.top >= other.bottom
+                            || footer.right <= other.left
+                            || footer.bottom <= other.top
+                    );
+                }
+            }
+            app.settings_open.set(false);
+            app.appearance.layout(&app);
+            assert_eq!(IsWindowVisible(label), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires private test profile and non-input desktop; see Test-Translation.ps1"]
     fn spoken_language_keyboard_and_persistence() {
         let profile =
@@ -1525,6 +1591,7 @@ fn launch() -> anyhow::Result<()> {
         &app.picker_note.handle,
         &app.brand.handle,
         &app.settings_title.handle,
+        &app.settings_version.handle,
         &app.opacity_label.handle,
         &app.opacity_value.handle,
         &app.captions_label.handle,

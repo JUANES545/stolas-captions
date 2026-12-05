@@ -330,6 +330,7 @@ impl Appearance {
             (&a.settings_button.handle, 0),
             (&a.captions_button.handle, 0),
             (&a.settings_title.handle, 2),
+            (&a.settings_version.handle, 0),
             (&a.icon_button.handle, 0),
             (&a.icon_choose.handle, 0),
             (&a.icon_reset.handle, 0),
@@ -544,6 +545,7 @@ impl Appearance {
         vis(
             &[
                 &a.settings_title.handle,
+                &a.settings_version.handle,
                 &a.opacity_label.handle,
                 &a.opacity_value.handle,
                 &a.opacity_slider.handle,
@@ -654,9 +656,19 @@ impl Appearance {
             p(&a.translate.handle, left + 14, 364, 148, 36);
             p(&a.translate_target.handle, left + 168, 364, 117, 36);
             p(&a.translate_position.handle, left + 291, 364, 114, 36);
-            p(&a.spoken_button.handle, left + 14, 410, 240, 34);
-            p(&a.recover_button.handle, left + 261, 410, 142, 34);
-            p(&a.settings_status.handle, left, 449, width, 45);
+            let footer_y = h - 28;
+            let last_row = 410.min(footer_y - 40);
+            p(&a.spoken_button.handle, left + 14, last_row, 240, 34);
+            p(&a.recover_button.handle, left + 261, last_row, 142, 34);
+            let status_y = last_row + 39;
+            let version_x = w - 16 - 128;
+            let status_w = if footer_y < status_y + 45 {
+                width.min(version_x - left - 8)
+            } else {
+                width
+            };
+            p(&a.settings_status.handle, left, status_y, status_w, 45);
+            p(&a.settings_version.handle, version_x, footer_y, 128, 22);
             self.layout_busy.set(false);
             return;
         }
@@ -1075,6 +1087,7 @@ impl Appearance {
                     ACCENT
                 } else if [
                     &a.scope.handle,
+                    &a.settings_version.handle,
                     &a.backend.handle,
                     &a.draft_hint.handle,
                     &a.delivery_status.handle,
