@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.15.1-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.16.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -46,13 +46,13 @@ In Auto, the first language estimate waits for about 1.2 seconds of audio. On CU
 
 **0.9.0 file replay:** `Test-SpeechQuality.ps1` compares the actual 0.8.0 decoder, the language/marker changes alone and the full release. Two passes per configuration used the same Whisper base model, RTX 5070 Ti, ten short synthetic speech clips and three non-speech clips (silence, chime, noise). All three scored 4 word errors over 108 reference words with no omissions; the repeated Spanish *sí* lost its written accents. Non-speech word counts (final/draft, including repeated drafts) were 8/18, 4/10 and 0/0 respectively. Median/p95 time to a correct first word from clip start was 626/2316, 623/2321 and 627/2318 ms. Final latency after clip end was 1158/1165, 1154/1163 and 1161/1176 ms. These are warm decoder timings on a simulated 600 ms draft schedule with the 1100 ms final quiet period, not capture-to-screen measurements or a guarantee for other voices or hardware.
 
-**Dictation:** F8 is the default unless you saved another shortcut or disabled it. To switch an existing profile, choose **Settings → Use F8**. In **Mode: Hold** (default), hold the shortcut to dictate and release it to stop. Click the mode button for **Mode: Toggle**: tap once to start and again to stop. Either mode works with your chosen shortcut while the app is open or minimized. The click-through wave marks the dictation interval. The first tone marks capture readiness; the second marks the end of capture, not insertion. Changing focus cancels pending delivery. Toggle also cancels after five minutes. Independent continuous captions keep running.
+**Dictation:** F8 is the default unless you saved another shortcut or disabled it. To switch an existing profile, choose **Settings → Dictation → Use F8**. In **Mode: Hold** (default), hold the shortcut to dictate and release it to stop. Click the mode button for **Mode: Toggle**: tap once to start and again to stop. Either mode works with your chosen shortcut while the app is open or minimized. The click-through wave marks the dictation interval. The first tone marks capture readiness; the second marks the end of capture, not insertion. Changing focus cancels pending delivery. Toggle also cancels after five minutes. Independent continuous captions keep running.
 
 Use **Change** to record a binding, then **Save**. **Delete** followed by **Save** disables the shortcut until you choose another. Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-keyboard hyphen or F1–F11; Shift is optional. Occupied combinations are rejected. The target must have a caret with no selected text. In **Toggle**, release the shortcut and its modifiers after the first press. Supported Chromium editors then receive confirmed speech after a pause (about half a second) or about four seconds of continuous speech, plus recognition time. Press again to finish the last fragment. In **Hold**, Chromium still receives text after release. Keep the caret in place until the final words arrive. Password fields, read-only fields and unverified targets are rejected. External typing does not use or replace the clipboard.
 
 ## Build from source
 
-The hold indicator sits at the bottom center of the focused field's monitor, above the taskbar. Its coral wave follows the level of the held playback audio, not the microphone. Silence settles to a flat line. **Settings → Wave: off** keeps the panel static; reduced motion and high contrast also suppress animation. **Move indicator** lets you drag the panel or use the arrow keys on **Save position**. Save to reuse the relative position on the active monitor, or select **Reset to auto** to return to bottom center. Placement does not start capture.
+The hold indicator sits at the bottom center of the focused field's monitor, above the taskbar. Its coral wave follows the level of the held playback audio, not the microphone. Silence settles to a flat line. **Settings → Dictation → Wave: off** keeps the panel static; reduced motion and high contrast also suppress animation. **Move indicator** lets you drag the panel or use the arrow keys on **Save position**. Save to reuse the relative position on the active monitor, or select **Reset to auto** to return to bottom center. Placement does not start capture.
 
 The curve envelope is adapted from [SiriWave ClassicCurve](https://github.com/kopiro/siriwave/blob/744cb00235b7900733efff25dc73b4d1ab77c92d/src/classic-curve.ts) by Flavio Maria De Stefano (MIT, `licenses\SiriWave-MIT.txt`). Rendering is native Windows GDI.
 
@@ -60,7 +60,7 @@ The curve envelope is adapted from [SiriWave ClassicCurve](https://github.com/ko
 
 Plain Edit and embedded Chromium editors receive confirmed chunks rather than revisable drafts. Neither runs provisional recognition. The wave never displays dictated words, even in its accessible name.
 
-**No shortcut sound:** choose **Settings → Test sound** to hear the start and end tones in order without capturing or typing. **Shortcut sounds** mutes both. If you hear nothing, check the output device and Stolas Captions in the Windows volume mixer. A rejected editor produces no tones.
+**No shortcut sound:** choose **Settings → Dictation → Test sound** to hear the start and end tones in order without capturing or typing. **Shortcut sounds** mutes both. If you hear nothing, check the output device and Stolas Captions in the Windows volume mixer. A rejected editor produces no tones.
 
 **Editor compatibility:** Stolas checks the focused editor and caret before starting a hold. In Chromium-based apps, an editable chat composer can expose a writable text range rather than a standard text box. Stolas checks whether the expected text appeared at the caret and does not send Enter or retry unconfirmed input.
 
@@ -87,8 +87,8 @@ profile appears in the header and App icon settings. The navigation watermark
 pairs it with the red pentagram and circle.
 
 **Captions** opens an always-on-top strip without starting capture. Drag it to
-place it over another app. **Settings** lets you select one or two lines, hide
-the strip, or enable click-through. Restore the main window and choose
+place it over another app. **Settings** lets you select one or two lines
+or enable click-through. Use **Hide strip** in the header to close it. Restore the main window and choose
 **Unlock strip** to move it again. The strip stays visible while the main
 window is minimized. Drafts are replaced, not duplicated; stopping capture
 clears the strip. Opening the app does not open the strip automatically.
@@ -115,9 +115,9 @@ Manrope is embedded for headings under the SIL OFL
 
 The dark reading workspace uses Segoe UI and a separate draft area. **A−** and
 **A+** adjust transcript and draft text without changing Windows settings.
-**Reading view** hides source and shortcut settings; **Audio settings** brings
+**Reading view** hides the source controls; **Audio settings** brings
 them back. At narrow widths, **Show transcript** switches from setup to reading.
-Start and Stop stay available in either view. Windows high-contrast mode takes
+Start appears once a source is selected; Stop replaces it during capture. Windows high-contrast mode takes
 precedence over the app palette. Confirmed text scrolls to the latest line
 without taking focus. Scroll up or select text to pause following. Clear the
 selection and scroll back to the bottom to resume.

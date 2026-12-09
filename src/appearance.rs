@@ -171,7 +171,7 @@ impl Appearance {
             for (control, name) in [
                 (&a.text.handle, "Confirmed transcript"),
                 (&a.draft.handle, "Live draft"),
-                (&a.shortcut.handle, "Hold-to-type shortcut"),
+                (&a.shortcut.handle, "Dictation shortcut"),
                 (&a.smaller_button.handle, "Smaller transcript text"),
                 (&a.larger_button.handle, "Larger transcript text"),
                 (&a.all_button.handle, "Copy all confirmed text"),
@@ -317,7 +317,6 @@ impl Appearance {
             (&a.smaller_button.handle, 0),
             (&a.larger_button.handle, 0),
             (&a.panel_button.handle, 0),
-            (&a.draft_hint.handle, 0),
             (&a.picker_title.handle, 2),
             (&a.picker_note.handle, 0),
             (&a.prev.handle, 0),
@@ -335,20 +334,18 @@ impl Appearance {
             (&a.icon_button.handle, 0),
             (&a.icon_choose.handle, 0),
             (&a.icon_reset.handle, 0),
-            (&a.icon_hint.handle, 0),
             (&a.icon_state.handle, 1),
             (&a.icon_error.handle, 0),
             (&a.opacity_label.handle, 1),
             (&a.opacity_value.handle, 1),
             (&a.opacity_reset.handle, 0),
             (&a.captions_label.handle, 1),
-            (&a.captions_hint.handle, 0),
             (&a.test_sound_button.handle, 0),
             (&a.mode_button.handle, 0),
             (&a.f8_button.handle, 0),
             (&a.position_button.handle, 0),
             (&a.wave_button.handle, 0),
-            (&a.captions_show.handle, 0),
+            (&a.dictation_button.handle, 0),
             (&a.captions_lock.handle, 0),
             (&a.caption_lines.handle, 0),
             (&a.translate.handle, 0),
@@ -396,9 +393,26 @@ impl Appearance {
             &a.clear_button.handle,
             &a.smaller_button.handle,
             &a.larger_button.handle,
+            &a.dictation_button.handle,
+            &a.spoken_button.handle,
+            &a.opacity_slider.handle,
+            &a.opacity_reset.handle,
+            &a.style_button.handle,
+            &a.caption_lines.handle,
+            &a.captions_lock.handle,
+            &a.translate.handle,
+            &a.translate_target.handle,
+            &a.translate_position.handle,
+            &a.recover_button.handle,
             &a.shortcut.handle,
             &a.save_button.handle,
+            &a.cancel.handle,
+            &a.mode_button.handle,
+            &a.f8_button.handle,
             &a.sounds_button.handle,
+            &a.test_sound_button.handle,
+            &a.position_button.handle,
+            &a.wave_button.handle,
         ];
         let mut after = HWND_TOP;
         for control in controls {
@@ -445,11 +459,13 @@ impl Appearance {
         self.hc.get()
     }
     pub fn layout(&self, a: &App) {
+        self.layout_at_dpi(a, dpi(hwnd(&a.window.handle)));
+    }
+    pub(crate) fn layout_at_dpi(&self, a: &App, d: i32) {
         if self.layout_busy.replace(true) {
             return;
         }
         let win = hwnd(&a.window.handle);
-        let d = dpi(win);
         let mut r = RECT::default();
         unsafe {
             GetClientRect(win, &mut r);
@@ -464,6 +480,8 @@ impl Appearance {
         let settings = a.settings_open.get();
         let controls = !reading && !picking && !settings;
         let transcript = (!small || reading) && !picking && !settings;
+        let active = a.active.borrow().is_some();
+        let draft_visible = transcript && active;
         let rail = if small { w } else { 288 };
         let x = if controls && !small { rail + 24 } else { 22 };
         let rw = w - x - 22;
@@ -482,11 +500,6 @@ impl Appearance {
                 &a.targets.handle,
                 &a.scope.handle,
                 &a.backend.handle,
-                &a.hold_label.handle,
-                &a.shortcut.handle,
-                &a.save_button.handle,
-                &a.sounds_button.handle,
-                &a.delivery_status.handle,
             ],
             controls,
         );
@@ -494,12 +507,6 @@ impl Appearance {
             &[
                 &a.transcript_label.handle,
                 &a.text.handle,
-                &a.draft_label.handle,
-                &a.draft.handle,
-                &a.draft_hint.handle,
-                &a.copy_button.handle,
-                &a.all_button.handle,
-                &a.clear_button.handle,
                 &a.smaller_button.handle,
                 &a.larger_button.handle,
             ],
@@ -510,8 +517,6 @@ impl Appearance {
                 &a.panel_button.handle,
                 &a.source_state.handle,
                 &a.status.handle,
-                &a.start_button.handle,
-                &a.stop_button.handle,
             ],
             !picking && !settings,
         );
@@ -527,7 +532,27 @@ impl Appearance {
             ],
             picking,
         );
-        vis(&[&a.cancel.handle], controls && a.editing.get());
+        let dictation = settings && a.dictation_page.get();
+        let general = settings && !dictation && !a.icon_page.get() && !a.style_page.get();
+        vis(
+            &[
+                &a.hold_label.handle,
+                &a.shortcut.handle,
+                &a.save_button.handle,
+                &a.sounds_button.handle,
+                &a.delivery_status.handle,
+                &a.mode_button.handle,
+                &a.test_sound_button.handle,
+                &a.position_button.handle,
+                &a.wave_button.handle,
+            ],
+            dictation,
+        );
+        vis(
+            &[&a.f8_button.handle],
+            dictation && !a.editing.get() && a.shortcut.text() != "F8",
+        );
+        vis(&[&a.cancel.handle], dictation && a.editing.get());
         unsafe {
             let edit = hwnd(&a.shortcut.handle);
             let style = GetWindowLongW(edit, GWL_STYLE) as u32;
@@ -540,8 +565,18 @@ impl Appearance {
                 SetWindowLongW(edit, GWL_STYLE, wanted as i32);
             }
         }
-        vis(&[&a.draft_hint.handle], false);
         let count = a.picker.rows();
+        vis(&[&a.draft.handle, &a.draft_label.handle], draft_visible);
+        vis(
+            &[&a.copy_button.handle, &a.all_button.handle],
+            transcript && a.confirmed_text_exists(),
+        );
+        vis(&[&a.clear_button.handle], transcript && a.has_transcript());
+        vis(&[&a.stop_button.handle], !settings && !picking && active);
+        vis(
+            &[&a.start_button.handle],
+            !settings && !picking && !active && a.picker.selected.borrow().is_some(),
+        );
         vis(
             &[&a.prev.handle, &a.next.handle],
             picking && a.picker.pages() > 1,
@@ -555,35 +590,34 @@ impl Appearance {
         vis(
             &[
                 &a.settings_title.handle,
-                &a.settings_version.handle,
                 &a.opacity_label.handle,
                 &a.opacity_value.handle,
                 &a.opacity_slider.handle,
                 &a.opacity_reset.handle,
                 &a.captions_label.handle,
-                &a.captions_hint.handle,
-                &a.test_sound_button.handle,
-                &a.mode_button.handle,
-                &a.f8_button.handle,
-                &a.position_button.handle,
-                &a.wave_button.handle,
-                &a.captions_show.handle,
-                &a.captions_lock.handle,
+                &a.dictation_button.handle,
                 &a.caption_lines.handle,
                 &a.translate.handle,
-                &a.translate_target.handle,
                 &a.spoken_button.handle,
-                &a.recover_button.handle,
-                &a.translate_position.handle,
                 &a.style_button.handle,
-                &a.settings_status.handle,
             ],
-            settings && !a.icon_page.get() && !a.style_page.get(),
+            general,
+        );
+        vis(&[&a.icon_button.handle], general);
+        vis(
+            &[&a.translate_target.handle, &a.translate_position.handle],
+            general && a.translation_on.get(),
         );
         vis(
-            &[&a.icon_button.handle],
-            settings && !a.icon_page.get() && !a.style_page.get(),
+            &[&a.recover_button.handle],
+            general && a.recover_button.enabled(),
         );
+        vis(
+            &[&a.captions_lock.handle],
+            general && a.floating.is_visible(),
+        );
+        vis(&[&a.settings_version.handle], settings);
+        vis(&[&a.settings_status.handle], general || dictation);
         vis(
             &[
                 &a.style_text.handle,
@@ -603,7 +637,6 @@ impl Appearance {
             &[
                 &a.icon_choose.handle,
                 &a.icon_reset.handle,
-                &a.icon_hint.handle,
                 &a.icon_state.handle,
                 &a.icon_error.handle,
             ],
@@ -620,12 +653,33 @@ impl Appearance {
                 width - if a.style_page.get() { 100 } else { 220 },
                 40,
             );
-            vis(&[&a.source_state.handle], true);
+            vis(&[&a.source_state.handle], a.active.borrow().is_some());
             p(&a.source_state.handle, left, 57, width - 100, 22);
             let active = a.active.borrow().is_some();
+            p(&a.settings_version.handle, w - 16 - 128, h - 28, 128, 22);
             vis(&[&a.stop_button.handle], active);
             if active {
                 p(&a.stop_button.handle, left + width - 85, 24, 85, 34);
+            }
+            if dictation {
+                a.mode_button
+                    .set_enabled(!a.editing.get() && a.controller.borrow().is_some());
+                let col = ((width - 44) / 2).min(210);
+                p(&a.hold_label.handle, left + 14, 78, width - 28, 28);
+                p(&a.shortcut.handle, left + 14, 110, col, 38);
+                p(&a.save_button.handle, left + 22 + col, 110, 85, 38);
+                p(&a.cancel.handle, left + 113 + col, 110, 80, 38);
+                p(&a.mode_button.handle, left + 14, 157, col, 36);
+                p(&a.f8_button.handle, left + 22 + col, 157, col, 36);
+                p(&a.delivery_status.handle, left + 14, 201, width - 28, 50);
+                p(&a.sounds_button.handle, left + 14, 264, col, 36);
+                p(&a.test_sound_button.handle, left + 22 + col, 264, col, 36);
+                p(&a.position_button.handle, left + 14, 315, col, 36);
+                p(&a.wave_button.handle, left + 22 + col, 315, col, 36);
+                a.position_button.set_enabled(!active);
+                p(&a.settings_status.handle, left + 14, 365, width - 28, 58);
+                self.layout_busy.set(false);
+                return;
             }
             if a.style_page.get() {
                 let half = (width - 12) / 2;
@@ -644,9 +698,9 @@ impl Appearance {
             }
             if a.icon_page.get() {
                 p(&a.icon_state.handle, left + 84, 96, width - 102, 32);
-                p(&a.icon_hint.handle, left + 18, 158, width - 36, 52);
-                p(&a.icon_choose.handle, left + 18, 224, 153, 36);
-                p(&a.icon_reset.handle, left + 182, 224, 134, 36);
+                p(&a.icon_choose.handle, left + 18, 165, 153, 36);
+                p(&a.icon_reset.handle, left + 182, 165, 134, 36);
+                vis(&[&a.icon_reset.handle], a.personal_icon.active());
                 p(&a.icon_error.handle, left, 290, width, 74);
                 self.layout_busy.set(false);
                 return;
@@ -658,43 +712,34 @@ impl Appearance {
                 96,
                 34,
             );
-            p(&a.opacity_label.handle, left + 18, 90, width - 120, 28);
-            p(&a.opacity_value.handle, left + width - 78, 90, 58, 27);
-            p(&a.opacity_slider.handle, left + 16, 127, width - 174, 36);
-            p(&a.opacity_reset.handle, left + width - 147, 127, 129, 34);
-            let unit = ((width - 46) / 4).min(145);
-            for (i, b) in [
-                &a.position_button,
-                &a.wave_button,
-                &a.mode_button,
-                &a.f8_button,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                p(&b.handle, left + 14 + i as i32 * (unit + 6), 166, unit, 32);
-            }
-            a.position_button.set_enabled(!active);
-            p(&a.captions_label.handle, left + 18, 212, width - 180, 28);
-            p(&a.style_button.handle, left + width - 148, 203, 134, 36);
-            p(&a.captions_hint.handle, left + 18, 248, width - 154, 54);
+            p(&a.dictation_button.handle, left + 14, 78, 132, 34);
             p(
-                &a.test_sound_button.handle,
-                left + width - 127,
-                250,
-                113,
+                &a.spoken_button.handle,
+                left + 152,
+                78,
+                width.min(400) - 152,
+                34,
+            );
+            p(&a.opacity_label.handle, left + 14, 140, width - 110, 26);
+            p(&a.opacity_value.handle, left + width - 78, 140, 58, 26);
+            p(&a.opacity_slider.handle, left + 14, 169, width - 172, 34);
+            p(&a.opacity_reset.handle, left + width - 147, 169, 129, 34);
+            p(&a.captions_label.handle, left + 18, 212, width - 180, 28);
+            p(&a.style_button.handle, left + 14, 260, 134, 36);
+            p(&a.caption_lines.handle, left + 154, 260, 88, 36);
+            p(
+                &a.captions_lock.handle,
+                left + 248,
+                260,
+                width.min(406) - 248,
                 36,
             );
-            p(&a.captions_show.handle, left + 14, 306, 133, 36);
-            p(&a.captions_lock.handle, left + 153, 306, 165, 36);
-            p(&a.caption_lines.handle, left + 324, 306, 81, 36);
-            p(&a.translate.handle, left + 14, 364, 148, 36);
-            p(&a.translate_target.handle, left + 168, 364, 117, 36);
-            p(&a.translate_position.handle, left + 291, 364, 114, 36);
+            p(&a.translate.handle, left + 14, 309, 148, 36);
+            p(&a.translate_target.handle, left + 168, 309, 117, 36);
+            p(&a.translate_position.handle, left + 291, 309, 110, 36);
             let footer_y = h - 28;
             let last_row = 410.min(footer_y - 40);
-            p(&a.spoken_button.handle, left + 14, last_row, 240, 34);
-            p(&a.recover_button.handle, left + 261, last_row, 142, 34);
+            p(&a.recover_button.handle, left + 14, last_row, 142, 34);
             let status_y = last_row + 39;
             let version_x = w - 16 - 128;
             let status_w = if footer_y < status_y + 45 {
@@ -742,29 +787,6 @@ impl Appearance {
         p(&a.targets.handle, 20, 63, sw, 52);
         p(&a.scope.handle, 20, 122, sw, 25);
         p(&a.backend.handle, 20, 152, sw, if small { 27 } else { 38 });
-        let lift = if small { (550 - h).clamp(0, 28) } else { 0 };
-        p(&a.hold_label.handle, 20, 213 - lift, sw, 25);
-        p(&a.shortcut.handle, 20, 251 - lift, sw - 97, 43);
-        p(&a.save_button.handle, rail - 109, 251 - lift, 89, 43);
-        p(
-            &a.sounds_button.handle,
-            20,
-            306 - lift,
-            if a.editing.get() { sw - 84 } else { sw },
-            35,
-        );
-        p(&a.cancel.handle, rail - 94, 306 - lift, 74, 35);
-        p(
-            &a.delivery_status.handle,
-            20,
-            351 - lift,
-            sw,
-            if small {
-                (h - 124 - 351 + lift).clamp(1, 75)
-            } else {
-                75
-            },
-        );
         if transcript {
             p(&a.transcript_label.handle, x, 17, rw - 155, 40);
             p(&a.panel_button.handle, w - 170, 19, 148, 32);
@@ -773,11 +795,17 @@ impl Appearance {
             p(&a.start_button.handle, w - 181, 66, 76, 34);
             p(&a.stop_button.handle, w - 98, 66, 76, 34);
             let viewport = crate::transcript_view::Viewport::capture(&a.text);
-            p(&a.text.handle, x, 119, rw, (h - 300).max(62));
+            let bottom = if draft_visible {
+                h - 181
+            } else if rw < 524 && a.has_transcript() {
+                h - 102
+            } else {
+                h - 68
+            };
+            p(&a.text.handle, x, 119, rw, (bottom - 119).max(62));
             viewport.restore(&a.text);
             let y = h - 166;
             p(&a.draft_label.handle, x, y, 111, 24);
-            p(&a.draft_hint.handle, x + 115, y + 2, rw - 115, 24);
             let compact_actions = rw < 524;
             p(
                 &a.draft.handle,
@@ -808,6 +836,10 @@ impl Appearance {
         };
         if a.panel_button.text() != label {
             a.panel_button.set_text(label);
+        }
+        if controls {
+            p(&a.start_button.handle, 20, 202, sw, 42);
+            p(&a.stop_button.handle, 20, 202, sw, 42);
         }
         self.layout_busy.set(false);
     }
@@ -995,10 +1027,12 @@ impl Appearance {
                         let width = (w - 2 * left).min(770);
                         let cards: &[(i32, i32)] = if a.style_page.get() {
                             &[]
+                        } else if a.dictation_page.get() {
+                            &[(119, 305), (306, 417)]
                         } else if a.icon_page.get() {
-                            &[(135, 329)]
+                            &[(135, 272)]
                         } else {
-                            &[(129, 229), (249, 464)]
+                            &[(182, 262), (264, 416)]
                         };
                         for &(y, end) in cards {
                             let card = RECT {
@@ -1056,7 +1090,6 @@ impl Appearance {
                         &a.opacity_label.handle,
                         &a.opacity_value.handle,
                         &a.captions_label.handle,
-                        &a.captions_hint.handle,
                         &a.opacity_slider.handle,
                         &a.shortcut.handle,
                     ]
@@ -1079,12 +1112,12 @@ impl Appearance {
                 let child = lp as HWND;
                 let dc = wp as HDC;
                 let field = [
-                    &a.icon_hint.handle,
+                    &a.hold_label.handle,
+                    &a.delivery_status.handle,
                     &a.icon_state.handle,
                     &a.opacity_label.handle,
                     &a.opacity_value.handle,
                     &a.captions_label.handle,
-                    &a.captions_hint.handle,
                     &a.opacity_slider.handle,
                     &a.text.handle,
                     &a.draft.handle,
@@ -1097,8 +1130,6 @@ impl Appearance {
                     &a.title.handle,
                     &a.scope.handle,
                     &a.backend.handle,
-                    &a.hold_label.handle,
-                    &a.delivery_status.handle,
                     &a.entire_pc.handle,
                     &a.brand.handle,
                 ]
@@ -1137,7 +1168,6 @@ impl Appearance {
                     &a.scope.handle,
                     &a.settings_version.handle,
                     &a.backend.handle,
-                    &a.draft_hint.handle,
                     &a.delivery_status.handle,
                     &a.draft.handle,
                 ]
@@ -1176,7 +1206,9 @@ impl Appearance {
             let card = pc || a.cards().iter().any(|b| hwnd(&b.handle) == handle);
             let keys = handle == hwnd(&a.shortcut.handle);
             let source = handle == hwnd(&a.targets.handle);
-            let primary = handle == hwnd(&a.start_button.handle) && enabled;
+            let primary = enabled
+                && (handle == hwnd(&a.start_button.handle)
+                    || source && a.picker.selected.borrow().is_none());
             let pressed = SendMessageW(handle, BM_GETSTATE, 0, 0) & BST_PUSHED as isize != 0;
             let brush = GetStockObject(DC_BRUSH);
             let fill = |r: &RECT, color: u32| {
@@ -1295,7 +1327,7 @@ impl Appearance {
                     (&a.next.handle, Glyph::Next),
                     (&a.back.handle, Glyph::Back),
                     (&a.opacity_reset.handle, Glyph::Reset),
-                    (&a.captions_show.handle, Glyph::Captions),
+                    (&a.dictation_button.handle, Glyph::Keyboard),
                     (
                         &a.captions_lock.handle,
                         if a.floating.is_click_through() {

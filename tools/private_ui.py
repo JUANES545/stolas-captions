@@ -1,0 +1,131 @@
+"""Photograph only the fixture process on a new, non-input desktop."""
+import ctypes
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import uuid
+
+import win32api
+import win32con as W
+import win32event
+import win32gui as G
+import win32job
+import win32process
+import win32service
+import win32ui
+from PIL import Image
+from private_composer import spawn
+
+
+def photograph(exe, out, desktop):
+    user = ctypes.windll.user32
+    tid = win32api.GetCurrentThreadId()
+    def name(handle):
+        buf = ctypes.create_unicode_buffer(256)
+        assert user.GetUserObjectInformationW(handle, 2, buf, ctypes.sizeof(buf), ctypes.byref(ctypes.c_ulong()))
+        return buf.value
+    assert name(user.GetThreadDesktop(tid)) == desktop and desktop.startswith("StolasAudit")
+    user.SetProcessDPIAware()
+    job = win32job.CreateJobObject(None, desktop+"App")
+    with tempfile.TemporaryDirectory() as tmp:
+        profile = Path(tmp) / 'StolasCaptions'
+        profile.mkdir()
+        (profile / 'hold-shortcut.txt').write_text('')
+        proc, pid = spawn([exe, '--window-pid=0'], desktop, job, dict(os.environ, LOCALAPPDATA=tmp))
+        try:
+            roots = []
+            limit = time.monotonic() + 15
+            while not roots:
+                G.EnumWindows(lambda h,_: roots.append(h) if win32process.GetWindowThreadProcessId(h)[1] == pid and G.GetWindowText(h) == 'Stolas Captions' and G.IsWindowVisible(h) else None, None)
+                assert time.monotonic() < limit, 'No fixture window'
+                time.sleep(.05)
+            root = roots[0]
+            import comtypes.client
+            uia_module=comtypes.client.GetModule('UIAutomationCore.dll')
+            uia=comtypes.client.CreateObject(uia_module.CUIAutomation,interface=uia_module.IUIAutomation)
+            def children():
+                cs = []
+                G.EnumChildWindows(root, lambda h,_:cs.append(h) if G.IsWindowVisible(h) else None,None)
+                return cs
+            def label(h):
+                b=ctypes.create_unicode_buffer(1024)
+                user.SendMessageW(h,W.WM_GETTEXT,len(b),ctypes.byref(b))
+                return b.value
+            def click(text):
+                h=next(h for h in children() if G.GetClassName(h)=='Button' and label(h)==text)
+                G.SendMessage(h,W.BM_CLICK,0,0)
+                time.sleep(.1)
+            def shot(key):
+                time.sleep(.15)
+                l,t,r,b=G.GetClientRect(root)
+                ref=G.GetDC(root)
+                dc=win32ui.CreateDCFromHandle(ref)
+                mem=dc.CreateCompatibleDC()
+                bmp=win32ui.CreateBitmap(); bmp.CreateCompatibleBitmap(dc,r,b); mem.SelectObject(bmp)
+                assert user.PrintWindow(root,mem.GetSafeHdc(),1)
+                im=Image.frombuffer('RGB',(r,b),bmp.GetBitmapBits(True),'raw','BGRX',0,1)
+                im.save(out/(key+'.png'))
+                mem.DeleteDC();G.DeleteObject(bmp.GetHandle());G.ReleaseDC(root,ref)
+                cs=[(G.GetClassName(h),label(h)) for h in children()]
+                tab=0
+                visited=set()
+                while True:
+                    tab=user.GetNextDlgTabItem(root,tab,False)
+                    if not tab or tab in visited:break
+                    assert tab in children() and G.IsWindowEnabled(tab),f'{key}: unavailable Tab stop'
+                    visited.add(tab)
+                assert visited
+                for h in children():
+                    if G.GetClassName(h)=='Button':
+                        name=uia.ElementFromHandle(h).CurrentName
+                        expected={'A−':'Smaller transcript text','A+':'Larger transcript text','Copy all':'Copy all confirmed text'}.get(label(h),label(h))
+                        assert name==expected and name,f'{key}: {label(h)!r} exposed as {name!r}'
+                (out/(key+'.json')).write_text(json.dumps(cs,ensure_ascii=False),encoding='utf8')
+                print(key,len(cs),sum(len(s.split()) for _,s in cs),flush=True)
+            G.SetWindowPos(root,0,0,0,1020,660,W.SWP_NOACTIVATE|W.SWP_NOZORDER)
+            shot('home');click('Choose source');shot('picker');click('Entire PC audio')
+            shot('selected')
+            click('Reading view')
+            text=next(h for h in children() if G.GetClassName(h).lower()=='edit' and G.GetWindowLong(h,W.GWL_STYLE)&W.ES_MULTILINE)
+            G.SendMessage(text,W.WM_SETTEXT,0,'The evening train arrives at six.\r\nPlatform four is open.')
+            G.SendMessage(root,W.WM_SIZE,0,0)
+            shot('reading')
+            click('Settings');shot('settings')
+            if any(label(h)=='Dictation' for h in children()):
+                click('Dictation');shot('dictation');click('Back')
+            click('Subtitle style');shot('style');click('Back')
+            click('App icon');shot('icon');click('Back')
+            G.SetWindowPos(root,0,0,0,475,565,W.SWP_NOACTIVATE|W.SWP_NOZORDER);shot('settings-narrow')
+            click('Translation: off');shot('translated-narrow')
+            click('Captions');shot('captions-open');click('Hide strip')
+            if any(label(h)=='Dictation' for h in children()):
+                click('Dictation');shot('dictation-narrow');click('Change');shot('edit-narrow')
+                click('Cancel');click('Back')
+            (out/'dpi.txt').write_text(str(user.GetDpiForWindow(root)))
+        finally:
+            win32job.TerminateJobObject(job,0);win32event.WaitForSingleObject(proc,5000);job.Close()
+
+
+if __name__=='__main__':
+    exe,out=sys.argv[1:3]
+    if len(sys.argv)>3:
+        try:
+            photograph(exe,Path(out),sys.argv[3])
+        except Exception:
+            import traceback
+            (Path(out)/'fixture-error.txt').write_text(traceback.format_exc(),encoding='utf8')
+            raise
+    else:
+        Path(out).mkdir(parents=True,exist_ok=True)
+        name='StolasAudit'+uuid.uuid4().hex
+        desk=win32service.CreateDesktop(name,0,0x000F01FF,None)
+        job=win32job.CreateJobObject(None,name+"Worker")
+        try:
+            proc,_=spawn([sys.executable,__file__,exe,out,name],name,job,os.environ.copy())
+            assert win32event.WaitForSingleObject(proc,45000)==0
+            sys.exit(win32process.GetExitCodeProcess(proc))
+        finally:
+            win32job.TerminateJobObject(job,0);job.Close();desk.CloseDesktop()
