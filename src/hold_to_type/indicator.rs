@@ -21,18 +21,12 @@ use windows_sys::Win32::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Phase {
     Listening,
-    Finishing,
-    ChooseSource,
-    Preview,
     Place,
 }
 impl Phase {
     fn label(self) -> &'static str {
         match self {
-            Self::Listening => "Listening",
-            Self::Finishing => "Finishing…",
-            Self::ChooseSource => "Choose an audio source",
-            Self::Preview => "Preview",
+            Self::Listening => "Hold to type",
             Self::Place => "Drag to position",
         }
     }
@@ -91,20 +85,10 @@ impl Options {
         )
     }
 }
-fn placement(work: RECT, pos: Option<(u16, u16)>, dpi: i32, phase: Phase) -> RECT {
+fn placement(work: RECT, pos: Option<(u16, u16)>, dpi: i32) -> RECT {
     let margin = px(16, dpi);
-    let w = px(
-        if phase == Phase::Preview {
-            320
-        } else if phase == Phase::ChooseSource {
-            270
-        } else {
-            216
-        },
-        dpi,
-    )
-    .min(work.right - work.left);
-    let h = px(if phase == Phase::Preview { 80 } else { 44 }, dpi).min(work.bottom - work.top);
+    let w = px(80, dpi).min(work.right - work.left);
+    let h = px(44, dpi).min(work.bottom - work.top);
     let dx = work.right - work.left - w;
     let dy = work.bottom - work.top - h;
     let project = |v: u16, span: i32| ((i64::from(v) * i64::from(span) + 32767) / 65535) as i32;
@@ -137,7 +121,7 @@ impl Paint {
     fn animate(&self, now: Instant) -> bool {
         self.wave.get()
             && self.motion.get()
-            && matches!(self.phase.get(), Phase::Listening | Phase::Preview)
+            && self.phase.get() == Phase::Listening
             && self.level.get().at(now) > 0.
     }
 }
@@ -146,7 +130,6 @@ pub(crate) struct Indicator {
     checked: Instant,
     hwnd: HWND,
     shown: Option<(Phase, HWND)>,
-    preview: String,
     options: Options,
     paint: Box<Paint>,
 }
@@ -183,7 +166,6 @@ impl Indicator {
                 checked: Instant::now(),
                 hwnd,
                 shown: None,
-                preview: String::new(),
                 options: Options::default(),
                 paint: Box::new(Paint {
                     layout_dirty: Cell::new(false),
@@ -230,15 +212,6 @@ impl Indicator {
     pub(super) fn update(&mut self, next: Option<(Phase, HWND)>) -> Result<()> {
         self.update_at(next)
     }
-    pub fn draft(&mut self, field: HWND, text: &str) -> Result<()> {
-        if self.preview == text && self.shown == Some((Phase::Preview, field)) {
-            return self.update(Some((Phase::Preview, field)));
-        }
-        self.preview.clear();
-        self.preview.push_str(text);
-        self.shown = None;
-        self.update(Some((Phase::Preview, field)))
-    }
     #[cfg(test)]
     pub(super) fn visible_label(&self) -> String {
         let mut title = [0u16; 192];
@@ -279,12 +252,7 @@ impl Indicator {
                     } else {
                         GetDpiForWindow(field)
                     };
-                let r = placement(
-                    info.rcWork,
-                    self.options.position,
-                    dpi.max(96) as i32,
-                    phase,
-                );
+                let r = placement(info.rcWork, self.options.position, dpi.max(96) as i32);
                 self.paint.phase.set(phase);
                 let radius = px(16, dpi.max(96) as i32);
                 let region = CreateRoundRectRgn(
@@ -299,15 +267,7 @@ impl Indicator {
                     DeleteObject(region);
                 }
                 self.paint.motion.set(motion_allowed());
-                if phase == Phase::Preview {
-                    SetWindowTextW(
-                        self.hwnd,
-                        wide(&format!("Preview\n{}", self.preview)).as_ptr(),
-                    );
-                } else {
-                    self.preview.clear();
-                    SetWindowTextW(self.hwnd, wide(phase.label()).as_ptr());
-                }
+                SetWindowTextW(self.hwnd, wide(phase.label()).as_ptr());
                 ensure!(
                     SetWindowPos(
                         self.hwnd,
@@ -324,7 +284,6 @@ impl Indicator {
                 UpdateWindow(self.hwnd);
             } else {
                 ShowWindow(self.hwnd, SW_HIDE);
-                self.preview.clear();
                 SetWindowTextW(self.hwnd, wide("Hold to type").as_ptr());
             }
             self.shown = next;
@@ -461,15 +420,15 @@ mod tests {
             right: 0,
             bottom: 0,
         };
-        let r = placement(work, None, 144, Phase::Listening);
+        let r = placement(work, None, 144);
         assert_eq!(
             (r.left + r.right, r.bottom),
             (work.left + work.right, work.bottom - 24)
         );
         for dpi in [96, 144, 192] {
-            let r = placement(work, Some((65535, 0)), dpi, Phase::Preview);
+            let r = placement(work, Some((65535, 0)), dpi);
             assert_eq!((r.right, r.top), (work.right, work.top));
-            assert_eq!(r.right - r.left, px(320, dpi));
+            assert_eq!(r.right - r.left, px(80, dpi));
         }
     }
     #[test]
@@ -538,7 +497,8 @@ mod tests {
                     ) != 0
                 );
                 let active = GetActiveWindow();
-                for phase in [Phase::Listening, Phase::Finishing, Phase::ChooseSource] {
+                for _ in 0..3 {
+                    let phase = Phase::Listening;
                     b.update(Some((phase, field)))?;
                     ensure!(IsWindowVisible(b.hwnd) != 0 && GetActiveWindow() == active);
                     ensure!((GetWindowLongW(b.hwnd, GWL_EXSTYLE) as u32 & EXTENDED) == EXTENDED);
@@ -558,6 +518,8 @@ mod tests {
                     let mut label = [0; 32];
                     let n = GetWindowTextW(b.hwnd, label.as_mut_ptr(), 32);
                     ensure!(String::from_utf16_lossy(&label[..n as usize]) == phase.label());
+                    b.update(None)?;
+                    ensure!(IsWindowVisible(b.hwnd) == 0 && GetActiveWindow() == active);
                 }
                 exercise_wave_and_drag(&mut b, field)?;
                 b.update(None)?;
@@ -650,12 +612,8 @@ fn exercise_wave_and_drag(b: &mut Indicator, field: HWND) -> Result<()> {
         paint_us.sort();
         ensure!(wave_paints > 0 && wave_paints as f64 <= elapsed * 30. + 2.);
         ensure!(level.at(Instant::now() + Duration::from_secs(1)) == 0.);
-        b.draft(field, "Un ejemplo de voz local.")?;
-        ensure!(b.visible_label() == "Preview\nUn ejemplo de voz local.");
-        if let Some(dir) = &folder {
-            std::fs::write(dir.join("preview.ppm"), fixture_frame(b.hwnd)?.1)?;
-        }
-        b.update(Some((Phase::Finishing, field)))?;
+        ensure!(b.visible_label() == "Hold to type");
+        b.update(None)?;
         ensure!(!b.paint.timer.get());
         b.update(Some((Phase::Listening, field)))?;
         b.paint.motion.set(false);
@@ -870,14 +828,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 let d = GetDpiForWindow(h).max(96) as i32;
                 let graph = RECT {
                     left: px(12, d),
-                    right: px(66, d),
+                    right: r.right - px(12, d),
                     top: px(7, d),
                     bottom: px(37, d),
                 };
-                let level = if state.motion.get()
-                    && state.wave.get()
-                    && matches!(phase, Phase::Listening | Phase::Preview)
-                {
+                let level = if state.motion.get() && state.wave.get() && phase == Phase::Listening {
                     state.level.get().at(Instant::now())
                 } else {
                     0.
@@ -889,54 +844,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                     state.origin.elapsed().as_secs_f32() * 6.,
                     system,
                 );
-                let font = CreateFontW(
-                    -px(15, d),
-                    0,
-                    0,
-                    0,
-                    600,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET as u32,
-                    0,
-                    0,
-                    CLEARTYPE_QUALITY as u32,
-                    0,
-                    wide("Segoe UI").as_ptr(),
-                );
-                let old = SelectObject(
-                    dc,
-                    if font.is_null() {
-                        GetStockObject(DEFAULT_GUI_FONT)
-                    } else {
-                        font
-                    },
-                );
-                SetTextColor(
-                    dc,
-                    if system {
-                        GetSysColor(COLOR_WINDOWTEXT)
-                    } else {
-                        palette::INK
-                    },
-                );
-                SetBkMode(dc, TRANSPARENT as i32);
-                r.left = px(78, d);
-                let mut title = [0u16; 192];
-                let count = GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32);
-                let flags = if phase == Phase::Preview {
-                    r.top += px(5, d);
-                    r.right -= px(6, d);
-                    DT_WORDBREAK | DT_END_ELLIPSIS
-                } else {
-                    DT_SINGLELINE | DT_VCENTER
-                };
-                DrawTextW(dc, title.as_ptr(), count, &mut r, flags | DT_NOPREFIX);
-                SelectObject(dc, old);
-                if !font.is_null() {
-                    DeleteObject(font);
-                }
                 if !bitmap.is_null() {
                     BitBlt(target, 0, 0, size.0, size.1, back, 0, 0, SRCCOPY);
                     SelectObject(back, original);

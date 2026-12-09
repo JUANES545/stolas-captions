@@ -417,6 +417,9 @@ impl App {
         self.finish_edit(false);
         let open = !self.settings_open.get();
         self.settings_open.set(open);
+        if open {
+            self.settings_status.set_text(&self.delivery_status.text());
+        }
         self.settings_button
             .set_text(if open { "Back" } else { "Settings" });
         self.appearance.layout(self);
@@ -967,7 +970,13 @@ impl App {
             start();
         }
         for note in notes {
-            self.delivery_status.set_text(&note);
+            self.shortcut_status(&note);
+        }
+    }
+    fn shortcut_status(&self, message: &str) {
+        self.delivery_status.set_text(message);
+        if self.settings_open.get() {
+            self.settings_status.set_text(message);
         }
     }
     fn receive(&self) {
@@ -988,7 +997,7 @@ impl App {
             };
             let event = next.take().or_else(pop);
             match event {
-                Some(Update::Delivery(message)) => self.delivery_status.set_text(&message),
+                Some(Update::Delivery(message)) => self.shortcut_status(&message),
                 Some(Update::Backend(name)) => self.backend.set_text(&format!("Local · {name}")),
                 Some(Update::Language(name)) => self
                     .transcript_label
@@ -1125,7 +1134,7 @@ impl App {
                             .set_text("Stopped"),
                         Err(e) => {
                             self.status.set_text("Capture stopped.");
-                            if automatic {self.delivery_status.set_text(&format!("Shortcut capture stopped: {e:#}"));}
+                            if automatic {self.shortcut_status(&format!("Shortcut capture stopped: {e:#}"));}
                             else if !self.closing.get() {
                                 nwg::modal_error_message(
                                     &self.window,

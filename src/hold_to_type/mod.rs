@@ -174,6 +174,7 @@ struct Hold {
     last_voice: u64,
     segment: u64,
     preview_bytes: usize,
+    compose: bool,
 }
 
 #[derive(Default)]
@@ -266,6 +267,7 @@ impl Source {
                 valid: Arc::new(AtomicBool::new(true)),
             }),
             self.timestamp(),
+            false,
         )
     }
     pub fn setup(&self, notify: impl Fn() + Send + Sync + 'static) {
@@ -281,7 +283,7 @@ impl Source {
         }
         s.selected = target;
     }
-    fn accept(&self, tag: Tag, now: u64) -> Result<()> {
+    fn accept(&self, tag: Tag, now: u64, compose: bool) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         ensure!(!s.placing, "Save the indicator position before dictating.");
         s.level = wave::Level::default();
@@ -302,6 +304,7 @@ impl Source {
             last_voice: 0,
             segment: 0,
             preview_bytes: 0,
+            compose,
         });
         s.requested = true;
         if let Some(n) = &s.notify {
@@ -442,7 +445,8 @@ impl Source {
     pub fn preview_clip(&self) -> Option<Clip> {
         let mut s = self.0.lock().unwrap();
         let h = s.holds.back_mut()?;
-        if h.closed
+        if !h.compose
+            || h.closed
             || h.last_voice == 0
             || !h.tag.valid.load(Ordering::Acquire)
             || h.pcm.len() < h.preview_bytes + 32_000
@@ -607,22 +611,8 @@ struct Entry {
     pending_tag: Option<Tag>,
     sounded: bool,
     composition: Option<composition::Composition>,
-    preview: String,
     next_segment: u64,
     leading_space: Option<bool>,
-}
-fn preview_tail(confirmed: &str, draft: &str) -> String {
-    let text = if confirmed.is_empty() {
-        draft.to_owned()
-    } else if draft.is_empty() {
-        confirmed.to_owned()
-    } else {
-        format!("{confirmed} {draft}")
-    };
-    match text.char_indices().rev().nth(69) {
-        Some((i, _)) if i > 0 => format!("…{}", &text[i..]),
-        _ => text,
-    }
 }
 // Consume the held interval once. Decoder, browser delivery and key repeat
 // can outlive it; none of them is a second release.
@@ -649,11 +639,9 @@ fn phase_for(ticket: &Weak<Ticket>, active: Option<&Tag>, same_focus: bool) -> O
     if !same_focus || !tag.valid.load(Ordering::Acquire) {
         return None;
     }
-    Some(if active.is_some_and(|a| Arc::ptr_eq(a, &tag)) {
-        Phase::Listening
-    } else {
-        Phase::Finishing
-    })
+    active
+        .is_some_and(|a| Arc::ptr_eq(a, &tag))
+        .then_some(Phase::Listening)
 }
 struct Com;
 impl Drop for Com {
@@ -702,7 +690,6 @@ fn listen(
     let mut entries = Vec::<Entry>::new();
     let mut last_insert = None;
     let mut active: Option<Tag> = None;
-    let mut hint = None;
     while !stop.load(Ordering::Acquire) {
         let mut msg = MSG::default();
         let mut press = false;
@@ -729,6 +716,9 @@ fn listen(
         });
         let now = clock();
         let down = (active.is_some() || press) && binding.held();
+        if press && !down {
+            src.note("Shortcut released before the editor could be checked.".into());
+        }
         if let Some(tag) = active.as_ref() {
             let keep = down && !press && tag.valid.load(Ordering::Acquire);
             let mut s = src.0.lock().unwrap();
@@ -748,6 +738,9 @@ fn listen(
                     s.holds.retain(|h| !Arc::ptr_eq(&h.tag, tag));
                 }
                 drop(s);
+                if !captured && !down && same_focus {
+                    src.note("Shortcut released before audio capture was ready.".into());
+                }
                 if release_cue(&mut active, down, press, captured, same_focus, muted)
                     && let Err(e) = cues::play(false)
                 {
@@ -765,10 +758,6 @@ fn listen(
                 .as_ref()
                 .is_some_and(|t| t.open_window().is_ok())
             {
-                let field = unsafe { GetForegroundWindow() };
-                if !field.is_null() {
-                    hint = Some((std::time::Instant::now(), field, epoch));
-                }
                 src.note("Choose an audio source".into());
                 continue;
             }
@@ -788,18 +777,20 @@ fn listen(
                         }
                     } =>
                 {
-                    if !binding.held() || target.verify_draft(&uia).is_err() {
-                        src.note("Editor changed or shortcut released before capture.".into());
+                    if !binding.held() {
+                        src.note("Shortcut released before capture.".into());
                         continue;
                     }
-                    if let Err(e) = src.accept(tag.clone(), now) {
+                    if let Err(e) = target.verify_draft(&uia) {
+                        src.note(format!("Cannot start dictation: {e:#}"));
+                        continue;
+                    }
+                    if let Err(e) = src.accept(tag.clone(), now, target.prepared.is_some()) {
                         src.note(e.to_string());
                         continue;
                     }
-                    hint = None;
                     entries.push(Entry {
                         composition: target.prepared.take(),
-                        preview: String::new(),
                         next_segment: 0,
                         leading_space: None,
                         sounded: false,
@@ -818,9 +809,7 @@ fn listen(
                 }
                 _ => {
                     tag.valid.store(false, Ordering::Release);
-                    src.note(
-                        "Hold the shortcut until Listening appears. No recording started.".into(),
-                    );
+                    src.note("Editor changed or shortcut released before capture.".into());
                 }
             }
         }
@@ -846,37 +835,11 @@ fn listen(
                 (s.panel, s.level)
             };
             badge.configure(options, level);
-            // Entries own only weak tickets. The capture tail, a queued decode or a pending
-            // browser insert keeps Finishing alive; the badge must never extend that lifetime.
-            let next = entries
-                .iter()
-                .rev()
-                .filter(|e| e.sounded)
-                .find_map(|e| {
-                    phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
-                        .map(|phase| (phase, e.target.field()))
-                })
-                .or_else(|| {
-                    hint.filter(|(t, _, epoch)| {
-                        t.elapsed() < Duration::from_secs(2) && *epoch == FOCUS_EPOCH.get()
-                    })
-                    .map(|(_, h, _)| (Phase::ChooseSource, h))
-                });
-            let preview = active.as_ref().and_then(|a| {
-                entries.iter().find(|e| {
-                    e.sounded
-                        && e.epoch == FOCUS_EPOCH.get()
-                        && e.tag.ptr_eq(&Arc::downgrade(a))
-                        && a.valid.load(Ordering::Acquire)
-                        && !e.preview.is_empty()
-                })
+            let next = entries.iter().rev().find_map(|e| {
+                phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
+                    .map(|phase| (phase, e.target.field()))
             });
-            let update = if let Some(entry) = preview {
-                badge.draft(entry.target.field(), &entry.preview)
-            } else {
-                badge.update(next)
-            };
-            if let Err(e) = update {
+            if let Err(e) = badge.update(next) {
                 src.note(e.to_string());
                 indicator = None;
             }
@@ -927,19 +890,13 @@ fn listen(
                     continue;
                 }
                 if d.provisional {
-                    let check = entry.target.verify_draft(&uia);
-                    if check.is_ok() {
-                        entry.preview = preview_tail(&entry.pending, &words);
-                    } else {
-                        d.tag.valid.store(false, Ordering::Release);
-                    }
-                    let _ = d.reply.send(check);
+                    let _ = d
+                        .reply
+                        .send(Err(anyhow!("Editor does not support live composition.")));
                     continue;
                 }
                 entry.next_segment = d.generation + 1;
-                entry.preview.clear();
                 if words.is_empty() {
-                    entry.preview = preview_tail(&entry.pending, "");
                     let _ = d.reply.send(Ok(()));
                     continue;
                 }
@@ -958,7 +915,6 @@ fn listen(
                             entry.pending.push(' ');
                         }
                         entry.pending.push_str(&words);
-                        entry.preview = preview_tail(&entry.pending, "");
                         entry.pending_tag = Some(d.tag.clone());
                         let _ = d.reply.send(Ok(()));
                     }

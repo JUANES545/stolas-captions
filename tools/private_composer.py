@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -107,10 +108,15 @@ let w;app.whenReady().then(()=>{app.setAccessibilitySupportEnabled(true);w=new B
             win32job.TerminateJobObject(sj, 0)
             if "proc" in locals():
                 win32event.WaitForSingleObject(proc, 5000)
+            deadline = time.monotonic() + 5
+            while win32job.QueryInformationJobObject(sj, win32job.JobObjectBasicAccountingInformation)["ActiveProcesses"]:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Private host processes did not exit")
+                time.sleep(.025)
             sj.Close()
             desktop.CloseDesktop()
 
 
 if __name__ == "__main__":
-    for case in ("composition-fallback","empty","insert","chip","ignored","selection","password","readonly"):
+    for case in ("composition-fallback","empty","insert","chip","focus-change","ignored","selection","password","readonly"):
         main(sys.argv[1],sys.argv[2],case,sys.argv[3] if len(sys.argv)>3 else "chromium")

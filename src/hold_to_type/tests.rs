@@ -8,7 +8,7 @@ use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_S
 pub(super) static FIXTURE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[test]
-fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
+fn indicator_follows_only_the_active_hold_even_before_capture_is_ready() {
     let src = Source::default();
     let h = hold(0, 4 * SECOND);
     let ticket = Arc::downgrade(&h.tag);
@@ -20,7 +20,9 @@ fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
     src.packet(0, &vec![1; 128000]);
     let clips = src.drain(5 * SECOND, true).0;
     assert_eq!(clips.len(), 1);
-    assert_eq!(phase_for(&ticket, None, true), Some(Phase::Finishing));
+    assert_eq!(phase_for(&ticket, None, true), None);
+    assert_eq!(phase_for(&ticket, Some(&hold(0, 0).tag), true), None);
+    assert_eq!(phase_for(&ticket, Some(&clips[0].tag), false), None);
     assert_eq!(phase_for(&ticket, None, false), None);
     clips[0].tag.valid.store(false, Ordering::Release);
     assert_eq!(phase_for(&ticket, None, true), None);
@@ -40,6 +42,9 @@ fn preview_uses_only_confirmed_hold_pcm_and_never_queues_the_same_revision() {
     s.packet(start, &frame);
     assert!(s.drain(start + SECOND, false).0.is_empty());
     assert!(s.0.lock().unwrap().level.at(Instant::now()) > 0.);
+    s.0.lock().unwrap().holds[0].compose = false;
+    assert!(s.preview_clip().is_none());
+    s.0.lock().unwrap().holds[0].compose = true;
     let a = s.preview_clip().unwrap();
     assert!(a.provisional && a.pcm == frame);
     assert!(s.preview_clip().is_none());
@@ -121,6 +126,7 @@ fn hold(start: u64, confirmed: u64) -> Hold {
         last_voice: 0,
         segment: 0,
         preview_bytes: 0,
+        compose: true,
     }
 }
 
@@ -171,7 +177,7 @@ fn cold_decoder_receives_whole_short_clip_after_capture_finishes() {
     let s = Source::default();
     s.select(Some(crate::targets::AudioSource::EntirePc));
     let tag = hold(0, 0).tag;
-    s.accept(tag.clone(), 10 * FRAME).unwrap();
+    s.accept(tag.clone(), 10 * FRAME, false).unwrap();
     assert!(s.events().0);
     s.ready();
     let pcm: Vec<_> = (40i16..60).flat_map(i16::to_le_bytes).collect();
@@ -185,7 +191,7 @@ fn cold_decoder_receives_whole_short_clip_after_capture_finishes() {
     let (clips, _) = s.drain(SECOND, false);
     assert!(s.finish_if_empty());
     assert_eq!(clips[0].pcm, pcm[6..24]);
-    assert!(s.accept(hold(0, 0).tag, SECOND).is_err());
+    assert!(s.accept(hold(0, 0).tag, SECOND, false).is_err());
     s.seal(true);
     assert!(!clips[0].is_valid());
     assert!(!s.held());

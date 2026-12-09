@@ -769,6 +769,25 @@ mod tests {
             }
             let dest = dest.with_context(|| format!("admission: {metadata}"))?;
             let parts = editor_parts(&uia, &el).context("initial snapshot")?;
+            if mode == "focus-change" {
+                let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                let button = (0..all.Length()?)
+                    .filter_map(|i| all.GetElement(i).ok())
+                    .find(|e| e.CurrentName().is_ok_and(|s| s.to_string() == "Send"))
+                    .context("Missing fixture button")?;
+                button.SetFocus()?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while el.CurrentHasKeyboardFocus()?.as_bool() {
+                    ensure!(
+                        std::time::Instant::now() < until,
+                        "Fixture focus did not move"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ensure!(web_edit(&uia, focus, el.clone()).is_err());
+                return Ok("Transient focus change rejected before delivery".into());
+            }
             if mode == "composition-fallback" {
                 use windows::core::{GUID, IUnknown, Interface};
                 let legacy: IUIAutomationLegacyIAccessiblePattern =
@@ -795,22 +814,15 @@ mod tests {
                     "Host exposes TOM; re-evaluate capability"
                 );
                 let mut b = super::super::indicator::Indicator::new()?;
-                for hypothesis in ["casa", "café aquí"] {
-                    b.draft(focus.field, hypothesis)?;
-                    ensure!(
-                        b.visible_label() == format!("Preview\n{hypothesis}"),
-                        "Incorrect preview"
-                    );
+                for _ in 0..3 {
+                    b.update(Some((super::super::Phase::Listening, focus.field)))?;
+                    ensure!(b.visible_label() == "Hold to type");
                     ensure!(
                         editor_parts(&uia, &el)? == parts,
-                        "Preview changed the host document"
+                        "Indicator changed the host document"
                     );
+                    b.update(None)?;
                 }
-                b.update(None)?;
-                ensure!(
-                    !b.visible_label().contains("café"),
-                    "Hidden draft exposed text"
-                );
             }
             ensure!(
                 mode == "empty"
