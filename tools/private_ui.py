@@ -34,7 +34,11 @@ def photograph(exe, out, desktop):
         profile = Path(tmp) / 'StolasCaptions'
         profile.mkdir()
         (profile / 'hold-shortcut.txt').write_text('')
-        proc, pid = spawn([exe, '--window-pid=0'], desktop, job, dict(os.environ, LOCALAPPDATA=tmp))
+        demo=os.environ.get('STOLAS_DEMO_SOURCE')=='1'
+        if demo:
+            fixture=G.CreateWindowEx(0,'STATIC','Station radio',W.WS_OVERLAPPEDWINDOW,40,40,480,260,0,0,0,None)
+            G.ShowWindow(fixture,W.SW_SHOWNOACTIVATE)
+        proc, pid = spawn([exe, f'--window-pid={os.getpid() if demo else 0}'], desktop, job, dict(os.environ, LOCALAPPDATA=tmp))
         try:
             roots = []
             limit = time.monotonic() + 15
@@ -88,7 +92,7 @@ def photograph(exe, out, desktop):
                 (out/(key+'-actions.json')).write_text(json.dumps(states,ensure_ascii=False),encoding='utf8')
                 print(key,len(cs),sum(len(s.split()) for _,s in cs),flush=True)
             G.SetWindowPos(root,0,0,0,1020,660,W.SWP_NOACTIVATE|W.SWP_NOZORDER)
-            shot('home');click('Choose source');shot('picker');click('Entire PC audio')
+            shot('home');click('Choose source');shot('picker');click('Station radio' if demo else 'Entire PC audio')
             shot('selected')
             click('Reading view')
             text=next(h for h in children() if G.GetClassName(h).lower()=='edit' and G.GetWindowLong(h,W.GWL_STYLE)&W.ES_MULTILINE)
@@ -112,6 +116,7 @@ def photograph(exe, out, desktop):
             (out/'dpi.txt').write_text(str(user.GetDpiForWindow(root)))
         finally:
             win32job.TerminateJobObject(job,0);win32event.WaitForSingleObject(proc,5000);job.Close()
+            if demo:G.DestroyWindow(fixture)
 
 
 if __name__=='__main__':

@@ -35,6 +35,7 @@ Source: "..\portable-streaming\ggml-silero-v6.2.0.bin"; DestDir: "{app}"; Flags:
 Source: "..\portable-streaming\engine\*.dll"; DestDir: "{app}\engine"; Flags: ignoreversion
 Source: "..\portable-streaming\translation\*"; DestDir: "{app}\translation"; Flags: ignoreversion recursesubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\portable-streaming\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs
 Source: "..\WHISPER-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\portable-streaming\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
