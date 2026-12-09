@@ -89,6 +89,12 @@ pub struct App {
     #[nwg_control(text:"Test sound")]
     #[nwg_events(OnButtonClick:[App::test_sound])]
     test_sound_button: nwg::Button,
+    #[nwg_control(text:"Mode: Hold")]
+    #[nwg_events(OnButtonClick:[App::change_mode])]
+    mode_button: nwg::Button,
+    #[nwg_control(text:"Use F8")]
+    #[nwg_events(OnButtonClick:[App::use_f8])]
+    f8_button: nwg::Button,
     #[nwg_control(text:"Move indicator")]
     #[nwg_events(OnButtonClick:[App::move_indicator])]
     position_button: nwg::Button,
@@ -220,7 +226,7 @@ pub struct App {
     #[nwg_events(OnButtonClick:[App::confirm_clear])]
     clear_button: nwg::Button,
     transcript_boundary: Arc<AtomicU64>,
-    #[nwg_control(text: "Hold to type")]
+    #[nwg_control(text: "Dictation shortcut")]
     hold_label: nwg::Label,
     #[nwg_control(position: (16, 561), size: (160, 26), readonly: true, placeholder_text: Some("Press shortcut"))]
     shortcut: nwg::TextInput,
@@ -642,6 +648,8 @@ impl App {
         match hold_to_type::Controller::open() {
             Ok(controller) => {
                 self.shortcut.set_text(&controller.binding());
+                self.mode_button
+                    .set_text(&format!("Mode: {}", controller.mode().label()));
                 let notice = self.notice.sender();
                 controller.source().setup(move || notice.notice());
                 let sounds = preferences::sound_enabled();
@@ -728,7 +736,14 @@ impl App {
         if self.muted.get() {
             self.settings_status.set_text("Shortcut sounds are off.");
         } else {
-            match hold_to_type::preview_sound() {
+            match self
+                .controller
+                .borrow()
+                .as_ref()
+                .map(|c| c.source())
+                .unwrap_or_default()
+                .preview_sounds()
+            {
                 Ok(()) => self
                     .settings_status
                     .set_text("Sound requested. If silent, check Stolas Captions in Volume mixer."),
@@ -737,6 +752,40 @@ impl App {
                     .set_text(&format!("Windows refused the test sound: {e}")),
             }
         }
+    }
+    fn change_mode(&self) {
+        self.change_trigger(false);
+    }
+    fn use_f8(&self) {
+        self.change_trigger(true);
+    }
+    fn change_trigger(&self, binding: bool) {
+        self.disarm();
+        let result = {
+            let borrowed = self.controller.borrow();
+            let Some(c) = borrowed.as_ref() else {
+                self.settings_status.set_text("Shortcut unavailable.");
+                return;
+            };
+            let result = if binding {
+                c.configure("F8")
+            } else {
+                c.set_mode(if c.mode() == hold_to_type::Mode::Hold {
+                    hold_to_type::Mode::Toggle
+                } else {
+                    hold_to_type::Mode::Hold
+                })
+            };
+            self.shortcut.set_text(&c.binding());
+            self.mode_button
+                .set_text(&format!("Mode: {}", c.mode().label()));
+            result
+        };
+        self.register_shortcut();
+        self.settings_status.set_text(&match result {
+            Err(e) => format!("{e:#}"),
+            Ok(()) => self.delivery_status.text(),
+        });
     }
     fn sync_panel(&self) {
         let placing = self.placement_panel.borrow().is_some();
@@ -840,7 +889,12 @@ impl App {
                 return;
             }
             self.shortcut.set_text(&ctrl.binding());
-            self.delivery_status.set_text("Hold in a text field");
+            self.delivery_status
+                .set_text(if ctrl.mode() == hold_to_type::Mode::Toggle {
+                    "Press to start or stop in a text field"
+                } else {
+                    "Hold in a text field"
+                });
         }
         self.armed.set(true);
     }
@@ -1009,7 +1063,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|s| s.shortcut_only)
                     {
-                        self.source_badge("Hold to type");
+                        self.source_badge("Dictating");
                         self.status.set_text("");
                         continue;
                     }
@@ -1560,6 +1614,15 @@ mod backlog_ui_tests {
         std::fs::write(dir.join("shortcut-source.txt"), "window 0 0 0")?;
         assert!(preferences::load_source()?.is_none());
         let file = dir.join("hold-shortcut.txt");
+        let c = hold_to_type::Controller::open()?;
+        assert_eq!(c.binding(), "F8");
+        assert_eq!(c.mode(), hold_to_type::Mode::Hold);
+        c.set_mode(hold_to_type::Mode::Toggle)?;
+        std::fs::write(&file, "Alt+-")?;
+        let c = hold_to_type::Controller::open()?;
+        assert_eq!(c.mode(), hold_to_type::Mode::Toggle);
+        assert_eq!(c.binding(), "Alt+-");
+        c.set_mode(hold_to_type::Mode::Hold)?;
         std::fs::write(&file, "F8")?;
         app.init_shortcut_with(|c| {
             assert_eq!(c.binding(), "F8");
@@ -1651,6 +1714,8 @@ mod backlog_ui_tests {
                     &app.settings_status.handle,
                     &app.recover_button.handle,
                     &app.test_sound_button.handle,
+                    &app.mode_button.handle,
+                    &app.f8_button.handle,
                     &app.spoken_button.handle,
                 ] {
                     let mut other = RECT::default();

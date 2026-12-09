@@ -141,6 +141,54 @@ fn release_is_once_even_with_pending_delivery_or_no_words() {
         assert!(release_cue(&mut active, down, false, true, true, false));
         assert!(!release_cue(&mut active, down, false, true, true, false));
     }
+}
+
+#[test]
+fn trigger_modes_distinguish_taps_from_held_key_polls() {
+    let mut last = None;
+    assert!(distinct_tap(&mut last, u32::MAX - 5));
+    assert!(!distinct_tap(&mut last, 0));
+    assert!(distinct_tap(&mut last, 24));
+    for mode in [Mode::Hold, Mode::Toggle] {
+        let mut active = false;
+        let mut transitions = vec![];
+        for (i, (press, down)) in [
+            (true, true),
+            (false, true),
+            (false, true),
+            (false, false),
+            (false, false),
+            (true, true),
+            (false, true),
+            (false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (keep, start) = mode.action(active, press, down);
+            if active && !keep {
+                transitions.push((i, false));
+            }
+            if start {
+                transitions.push((i, true));
+            }
+            active = keep || start;
+        }
+        assert_eq!(
+            transitions,
+            if mode == Mode::Hold {
+                vec![(0, true), (3, false), (5, true), (7, false)]
+            } else {
+                vec![(0, true), (5, false)]
+            }
+        );
+    }
+    assert_eq!(Mode::Toggle.action(false, true, false), (false, true));
+    assert_eq!(Mode::Toggle.action(true, true, false), (false, false));
+    assert_eq!(Mode::Hold.action(false, true, false), (false, false));
+}
+#[test]
+fn release_cues_ignore_late_delivery_and_cancelled_intervals() {
     for pending in [false, true] {
         let mut active = Some(hold(0, 0).tag);
         let late = pending.then(|| active.as_ref().unwrap().clone());
@@ -195,6 +243,33 @@ fn cold_decoder_receives_whole_short_clip_after_capture_finishes() {
     s.seal(true);
     assert!(!clips[0].is_valid());
     assert!(!s.held());
+}
+
+#[test]
+fn toggle_keeps_pcm_after_keyup_then_drains_once_without_restarting() {
+    let src = Source::default();
+    src.select(Some(crate::targets::AudioSource::EntirePc));
+    let tag = hold(0, 0).tag;
+    src.accept(tag.clone(), SECOND, false).unwrap();
+    assert!(src.events().0);
+    src.ready();
+    let (keep, start) = Mode::Toggle.action(true, false, false);
+    assert!(keep && !start);
+    src.0.lock().unwrap().holds[0].confirmed = 2 * SECOND;
+    let pcm = vec![22; 32_000];
+    src.packet(SECOND, &pcm);
+    let (keep, start) = Mode::Toggle.action(true, true, true);
+    assert!(!keep && !start);
+    src.0.lock().unwrap().holds[0].closed = true;
+    let (clips, _) = src.drain(3 * SECOND, false);
+    assert_eq!(clips.len(), 1);
+    assert_eq!(clips[0].pcm, pcm);
+    assert!(src.finish_if_empty());
+    assert!(src.accept(hold(0, 0).tag, 3 * SECOND, false).is_err());
+    src.finished();
+    src.accept(hold(0, 0).tag, 4 * SECOND, false).unwrap();
+    src.seal(true);
+    assert!(!src.held() && !clips[0].is_valid());
 }
 
 #[test]
@@ -270,11 +345,7 @@ fn shortcut_rejects_typing_and_reserved_keys() {
         (0x41, MOD_CONTROL, "Ctrl+A"),
         (0x37, MOD_ALT | MOD_SHIFT, "Alt+Shift+7"),
         (VK_F8 as u32, 0, "F8"),
-        (
-            VK_OEM_MINUS as u32,
-            MOD_CONTROL | MOD_SHIFT,
-            DEFAULT_SHORTCUT,
-        ),
+        (VK_OEM_MINUS as u32, MOD_CONTROL | MOD_SHIFT, "Ctrl+Shift+-"),
     ] {
         assert_eq!(Binding::shortcut_name(key, mods).unwrap(), name);
         let saved = Binding::parse(name).unwrap().unwrap();
@@ -522,6 +593,7 @@ fn synthetic_fields() -> Result<()> {
         .transpose()?;
     let s = Source::default();
     let controller = Controller {
+        mode: Cell::new(Mode::Hold),
         source: s.clone(),
         file: dir.join("unused"),
         binding: Mutex::new(DEFAULT_SHORTCUT.into()),

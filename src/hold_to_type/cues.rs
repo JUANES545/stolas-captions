@@ -31,7 +31,7 @@ fn wave(start: bool) -> Vec<u8> {
     wav
 }
 
-pub(super) fn play(start: bool) -> Result<()> {
+fn play(start: bool) -> Result<()> {
     static WAVES: OnceLock<[Vec<u8>; 2]> = OnceLock::new();
     let data = &WAVES.get_or_init(|| [wave(false), wave(true)])[start as usize];
     #[cfg(not(test))]
@@ -41,16 +41,61 @@ pub(super) fn play(start: bool) -> Result<()> {
             fn PlaySoundW(sound: *const u8, module: usize, flags: u32) -> i32;
         }
 
-        // SND_MEMORY | SND_ASYNC | SND_NODEFAULT. A quick release intentionally
-        // replaces the attack tone rather than waiting for it or dropping the release.
+        // SND_MEMORY | SND_NODEFAULT. Only the sound worker waits for playback.
         ensure!(
-            unsafe { PlaySoundW(data.as_ptr(), 0, 7) } != 0,
+            unsafe { PlaySoundW(data.as_ptr(), 0, 6) } != 0,
             "Shortcut sound unavailable."
         );
     }
+
     #[cfg(test)]
     ensure!(data.starts_with(b"RIFF"), "Invalid shortcut sound");
     Ok(())
+}
+
+pub(super) fn enqueue(source: &super::Source, start: bool) -> Result<()> {
+    use std::sync::{
+        LazyLock,
+        mpsc::{self, Sender},
+    };
+    static QUEUE: LazyLock<std::io::Result<Sender<(super::Source, bool)>>> = LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel::<(super::Source, bool)>();
+        std::thread::Builder::new()
+            .name("shortcut sounds".into())
+            .spawn(move || play_queue(rx, play))?;
+        Ok(tx)
+    });
+    QUEUE
+        .as_ref()
+        .map_err(|e| anyhow::anyhow!("Cannot start shortcut sounds: {e}"))?
+        .send((source.clone(), start))
+        .map_err(|_| anyhow::anyhow!("Shortcut sound worker stopped."))
+}
+
+fn play_queue(
+    items: impl IntoIterator<Item = (super::Source, bool)>,
+    mut output: impl FnMut(bool) -> Result<()>,
+) {
+    for (source, start) in items {
+        let muted = source.0.lock().unwrap().muted;
+        if !muted && let Err(e) = output(start) {
+            source.note(e.to_string());
+        }
+    }
+}
+
+#[test]
+fn quick_end_does_not_replace_start_and_mute_suppresses_both() {
+    for mute in [false, true] {
+        let source = super::Source::default();
+        source.mute(mute);
+        let mut heard = Vec::new();
+        play_queue([(source.clone(), true), (source, false)], |start| {
+            heard.push(start);
+            Ok(())
+        });
+        assert_eq!(heard, if mute { vec![] } else { vec![true, false] });
+    }
 }
 
 #[test]
