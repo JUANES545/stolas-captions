@@ -194,6 +194,11 @@ mod tests {
                 String::from_utf16_lossy(&text[..n as usize])
             };
             if std::env::var_os("STOLAS_TOGGLE_PCM").is_some() {
+                let film = std::env::var_os("STOLAS_DEMO_DIR").is_some();
+                let mut frame = 0;
+                if film {
+                    ensure!(SendMessageW(hwnd, 0x8051, 0, 0) == 1);
+                }
                 let report = super::super::tests::live_toggle_audio(
                     |chunk, whole, _| {
                         c.revise(chunk, true, || Ok(()))?;
@@ -201,6 +206,10 @@ mod tests {
                             read() == format!("Before {whole} after"),
                             "Missing native editor receipt"
                         );
+                        if film {
+                            frame += 1;
+                            ensure!(SendMessageW(hwnd, 0x8051, frame, 0) == 1);
+                        }
                         Ok(())
                     },
                     false,

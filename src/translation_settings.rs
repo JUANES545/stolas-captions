@@ -48,6 +48,7 @@ impl App {
         });
         self.translation_position();
         self.retranslate();
+        self.appearance.layout(self);
     }
     pub(crate) fn switch_target(&self) {
         let en = !self.target_en.get();
@@ -100,6 +101,7 @@ impl App {
         }
     }
     fn translation_error(&self, err: anyhow::Error) {
+        let restore_focus = self.translate_target.focus() || self.translate_position.focus();
         self.translation_worker.take();
         self.translation_on.set(false);
         self.translate.set_text("Translation: off");
@@ -107,6 +109,10 @@ impl App {
         let message = format!("Translation off: {err:#}");
         self.settings_status.set_text(&message);
         self.status.set_text(&message);
+        self.appearance.layout(self);
+        if restore_focus {
+            self.translate.set_focus();
+        }
     }
     pub(crate) fn receive_translation(&self) {
         loop {

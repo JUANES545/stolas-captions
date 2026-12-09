@@ -76,6 +76,14 @@ fn synthetic_speech_and_latest_revision() -> Result<()> {
                     "Unexpected translation: {result}"
                 );
                 println!("{}: {text} => {result}", detected.label());
+                if name == "en"
+                    && let Some(dir) = std::env::var_os("STOLAS_DEMO_DIR")
+                {
+                    std::fs::write(
+                        Path::new(&dir).join("decoded.txt"),
+                        format!("{text}\n{result}\n"),
+                    )?;
+                }
                 break;
             }
         }

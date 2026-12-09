@@ -66,8 +66,6 @@ pub struct App {
     #[nwg_control(text:"Use default")]
     #[nwg_events(OnButtonClick:[App::default_icon])]
     icon_reset: nwg::Button,
-    #[nwg_control(text:"PNG or ICO · Up to 4 MiB and 2048 × 2048 pixels. Stored on this PC only.")]
-    icon_hint: nwg::Label,
     #[nwg_control(text:"")]
     icon_state: nwg::Label,
     #[nwg_control(text:"")]
@@ -84,8 +82,6 @@ pub struct App {
     opacity_reset: nwg::Button,
     #[nwg_control(text:"Floating captions")]
     captions_label: nwg::Label,
-    #[nwg_control(text:"Drag the strip to move it. Click-through sends clicks to the app underneath.")]
-    captions_hint: nwg::Label,
     #[nwg_control(text:"Test sound")]
     #[nwg_events(OnButtonClick:[App::test_sound])]
     test_sound_button: nwg::Button,
@@ -103,9 +99,10 @@ pub struct App {
     wave_button: nwg::Button,
     panel_options: Cell<hold_to_type::indicator::Options>,
     placement_panel: RefCell<Option<hold_to_type::indicator::Indicator>>,
-    #[nwg_control(text:"Show captions")]
-    #[nwg_events(OnButtonClick:[App::toggle_captions])]
-    captions_show: nwg::Button,
+    #[nwg_control(text:"Dictation")]
+    #[nwg_events(OnButtonClick:[App::dictation_settings])]
+    dictation_button: nwg::Button,
+    dictation_page: Cell<bool>,
     #[nwg_control(text:"Click-through")]
     #[nwg_events(OnButtonClick:[App::toggle_through])]
     captions_lock: nwg::Button,
@@ -223,7 +220,7 @@ pub struct App {
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
     #[nwg_control(text:"Clear transcript")]
-    #[nwg_events(OnButtonClick:[App::confirm_clear])]
+    #[nwg_events(OnButtonClick:[App::clear_transcript])]
     clear_button: nwg::Button,
     transcript_boundary: Arc<AtomicU64>,
     #[nwg_control(text: "Dictation shortcut")]
@@ -250,8 +247,6 @@ pub struct App {
     #[nwg_control(text: "Reading view")]
     #[nwg_events(OnButtonClick: [App::toggle_panel])]
     panel_button: nwg::Button,
-    #[nwg_control(text: "")]
-    draft_hint: nwg::Label,
     #[nwg_control(parent: window)]
     #[nwg_events(OnNotice: [App::receive])]
     notice: nwg::Notice,
@@ -328,7 +323,7 @@ impl App {
         let result = (|| -> anyhow::Result<bool> {
             let mut dialog = nwg::FileDialog::default();
             nwg::FileDialog::builder()
-                .title("Choose a personal app icon")
+                .title("Choose a PNG or ICO (up to 4 MiB, 2048 × 2048)")
                 .action(nwg::FileDialogAction::Open)
                 .filters("PNG or ICO (*.png;*.ico)")
                 .build(&mut dialog)?;
@@ -344,6 +339,7 @@ impl App {
             Ok(true) => {
                 self.icon_state.set_text("Personal icon");
                 self.icon_error.set_text("");
+                self.appearance.layout(self);
             }
             Ok(false) => (),
             Err(e) => self
@@ -359,6 +355,8 @@ impl App {
             Ok(()) => {
                 self.icon_state.set_text("Stolas Captions default");
                 self.icon_error.set_text("");
+                self.appearance.layout(self);
+                self.icon_choose.set_focus();
             }
             Err(e) => self
                 .icon_error
@@ -376,11 +374,6 @@ impl App {
         let visible = self.floating.is_visible();
         self.captions_button
             .set_text(if visible { "Hide strip" } else { "Captions" });
-        self.captions_show.set_text(if visible {
-            "Hide captions"
-        } else {
-            "Show captions"
-        });
         self.captions_lock.set_enabled(visible);
         self.captions_lock
             .set_text(if self.floating.is_click_through() {
@@ -388,6 +381,9 @@ impl App {
             } else {
                 "Click-through"
             });
+        if self.settings_open.get() {
+            self.appearance.layout(self);
+        }
     }
     fn toggle_captions(&self) {
         if self.floating.is_visible() {
@@ -409,6 +405,10 @@ impl App {
     }
     fn settings_toggle(&self) {
         self.end_placement();
+        if self.dictation_page.get() {
+            self.dictation_settings();
+            return;
+        }
         if self.style_page.get() {
             self.subtitle_settings();
             return;
@@ -423,9 +423,6 @@ impl App {
         self.finish_edit(false);
         let open = !self.settings_open.get();
         self.settings_open.set(open);
-        if open {
-            self.settings_status.set_text(&self.delivery_status.text());
-        }
         self.settings_button
             .set_text(if open { "Back" } else { "Settings" });
         self.appearance.layout(self);
@@ -438,8 +435,8 @@ impl App {
                 RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
             );
         }
-        if open && self.opacity_slider.enabled() {
-            self.opacity_slider.set_focus();
+        if open {
+            self.dictation_button.set_focus();
         } else {
             self.settings_button.set_focus();
         }
@@ -536,6 +533,20 @@ impl App {
     }
     fn next_page(&self) {
         self.picker.navigate(self, 1)
+    }
+    fn dictation_settings(&self) {
+        self.finish_edit(false);
+        self.end_placement();
+        let open = !self.dictation_page.get();
+        self.dictation_page.set(open);
+        self.settings_title
+            .set_text(if open { "Dictation" } else { "Settings" });
+        self.appearance.layout(self);
+        if open {
+            self.mode_button.set_focus()
+        } else {
+            self.dictation_button.set_focus()
+        }
     }
     fn edit_or_save(&self) {
         if self.editing.get() {
@@ -786,6 +797,10 @@ impl App {
             Err(e) => format!("{e:#}"),
             Ok(()) => self.delivery_status.text(),
         });
+        self.appearance.layout(self);
+        if binding && self.shortcut.text() == "F8" {
+            self.mode_button.set_focus();
+        }
     }
     fn sync_panel(&self) {
         let placing = self.placement_panel.borrow().is_some();
@@ -914,18 +929,16 @@ impl App {
     }
 
     fn source_badge(&self, state: &str) {
+        if self.picker.selected.borrow().is_none() {
+            self.source_state.set_text("No source selected");
+            return;
+        }
         let scope = if self.is_entire_pc() {
             "Entire PC audio"
         } else {
             "Window audio"
         };
-        let shortcut = if self.armed.get() {
-            " · Shortcut on"
-        } else {
-            ""
-        };
-        self.source_state
-            .set_text(&format!("{state} · {scope}{shortcut}"));
+        self.source_state.set_text(&format!("{state} · {scope}"));
     }
 
     fn selection(&self) {
@@ -940,6 +953,7 @@ impl App {
         if self.active.borrow().is_none() {
             self.source_badge("Idle");
         }
+        self.appearance.layout(self);
     }
 
     fn start(&self) {
@@ -972,6 +986,7 @@ impl App {
             "Opening app audio..."
         });
         self.source_badge("Starting");
+        self.appearance.layout(self);
         let source = self
             .controller
             .borrow()
@@ -1018,6 +1033,9 @@ impl App {
         if let Some(words) = source.take_recovery() {
             self.recovered.replace(Some(words));
             self.recover_button.set_enabled(true);
+            if self.settings_open.get() {
+                self.appearance.layout(self);
+            }
         }
         let (request, notes) = source.events();
         if request && self.armed.get() && self.active.borrow().is_none() {
@@ -1029,11 +1047,19 @@ impl App {
     }
     fn shortcut_status(&self, message: &str) {
         self.delivery_status.set_text(message);
-        if self.settings_open.get() {
+        if !self.dictation_page.get() {
             self.settings_status.set_text(message);
+            if !self.settings_open.get() {
+                self.status.set_text(message);
+            }
         }
     }
     fn receive(&self) {
+        let before = (
+            self.has_transcript(),
+            self.active.borrow().is_some(),
+            self.confirmed_text_exists(),
+        );
         let shortcuts = self.controller.borrow().as_ref().map(|c| c.source());
         if let Some(src) = shortcuts {
             self.receive_shortcut(&src, || self.begin(true));
@@ -1206,6 +1232,15 @@ impl App {
             }
         }
         self.receive_translation();
+        if before
+            != (
+                self.has_transcript(),
+                self.active.borrow().is_some(),
+                self.confirmed_text_exists(),
+            )
+        {
+            self.appearance.layout(self);
+        }
     }
 
     fn append_final(&self, line: &str, paragraph: bool) -> bool {
@@ -1223,21 +1258,14 @@ impl App {
         false
     }
 
-    fn confirm_clear(&self) {
-        if !self.has_transcript() {
-            return;
-        }
-        unsafe {
-            if MessageBoxW(
-                appearance::hwnd(&self.window.handle),
-                windows::core::w!("Clear the transcript and captions?").as_ptr(),
-                windows::core::w!("Clear transcript").as_ptr(),
-                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-            ) == IDYES
-            {
-                self.clear_transcript();
-            }
-        }
+    fn sync_transcript_actions(&self) {
+        self.clear_button.set_enabled(self.has_transcript());
+        self.all_button.set_enabled(self.confirmed_text_exists());
+        self.copy_button
+            .set_enabled(!self.text.selection().is_empty());
+    }
+    fn confirmed_text_exists(&self) -> bool {
+        unsafe { GetWindowTextLengthW(appearance::hwnd(&self.text.handle)) > 0 }
     }
     fn has_transcript(&self) -> bool {
         unsafe {
@@ -1246,6 +1274,10 @@ impl App {
         }
     }
     fn clear_transcript(&self) {
+        if !self.has_transcript() {
+            return;
+        }
+        let restore_focus = self.clear_button.focus();
         self.transcript_boundary
             .store(hold_to_type::clock(), Ordering::Release);
         self.text.clear();
@@ -1254,6 +1286,12 @@ impl App {
         self.deferred_activity.take();
         self.transcript_label.set_text("Transcript");
         self.display_failed.set(false);
+        self.appearance.layout(self);
+        if restore_focus && self.text.visible() {
+            self.text.set_focus();
+        } else if restore_focus {
+            self.panel_button.set_focus();
+        }
     }
 
     fn copy_selection(&self) {
@@ -1280,6 +1318,9 @@ impl App {
             }
             saved.take();
             self.recover_button.set_enabled(false);
+            drop(saved);
+            self.appearance.layout(self);
+            self.spoken_button.set_focus();
             self.settings_status
                 .set_text("Added to transcript. Select and copy the text you need.");
         }
@@ -1367,6 +1408,22 @@ mod backlog_ui_tests {
             assert_live();
             app.text.set_selection(66000..66022);
             let selected_top = top();
+            let copied = std::rc::Rc::new(Cell::new(0));
+            let receipt = copied.clone();
+            let handler =
+                nwg::bind_raw_event_handler(&app.text.handle, 0x10131, move |_, msg, _, _| {
+                    if msg == WM_COPY {
+                        receipt.set(receipt.get() + 1);
+                        return Some(0); // No clipboard access on the shared machine.
+                    }
+                    None
+                })?;
+            app.sync_transcript_actions();
+            assert!(app.copy_button.enabled() && app.all_button.enabled());
+            SendMessageW(appearance::hwnd(&app.copy_button.handle), BM_CLICK, 0, 0);
+            assert_eq!(copied.get(), 1);
+            nwg::unbind_raw_event_handler(&handler)?;
+            app.settings_button.set_focus(); // Resume the no-focus-on-append check after the click.
             assert!(app.append_final(&phrase, true));
             assert_eq!(app.text.selection(), 66000..66022);
             assert_eq!(top(), selected_top);
@@ -1427,6 +1484,13 @@ mod backlog_ui_tests {
         let root = appearance::hwnd(&app.window.handle);
         unsafe {
             ShowWindow(root, SW_SHOWNOACTIVATE);
+            app.appearance.layout(&app);
+            assert_ne!(
+                IsWindowVisible(appearance::hwnd(&app.clear_button.handle)),
+                0
+            );
+            assert!(!app.clear_button.enabled());
+            app.text.set_text("Before clear");
             for (width, height) in [(1020, 660), (475, 565)] {
                 SetWindowPos(
                     root,
@@ -1463,7 +1527,8 @@ mod backlog_ui_tests {
                 }
             }
         }
-        app.confirm_clear(); // No dialog or capture for an empty transcript.
+        app.clear_transcript();
+        app.clear_transcript(); // Empty is a no-op.
         app.text.set_text("Idle transcript");
         app.clear_transcript();
         assert!(!app.has_transcript() && app.active.borrow().is_none());
@@ -1489,7 +1554,9 @@ mod backlog_ui_tests {
         assert!(app.floating.apply_translation(token, "Draft"));
         send.send((Some(old), Update::Text("Buffered".into(), false, lang)))
             .unwrap();
-        app.clear_transcript();
+        unsafe {
+            SendMessageW(appearance::hwnd(&app.clear_button.handle), BM_CLICK, 0, 0);
+        }
         assert!(!app.floating.apply_translation(token, "Late translation"));
         assert!(!app.has_transcript() && app.is_entire_pc() && !stop.load(Ordering::Acquire));
         let new = app.transcript_boundary.load(Ordering::Acquire);
@@ -1500,7 +1567,10 @@ mod backlog_ui_tests {
         app.receive();
         assert_eq!(app.text.text(), "Nueva frase.");
         assert!(app.draft.text().is_empty() && app.active.borrow().is_some());
-        app.stop();
+        unsafe {
+            SendMessageW(appearance::hwnd(&app.stop_button.handle), BM_CLICK, 0, 0);
+        }
+        assert!(stop.load(Ordering::Acquire) && !app.stop_button.enabled());
         app.clear_transcript();
         send.send((Some(new), Update::Text("Stop tail".into(), false, lang)))
             .unwrap();
@@ -1681,9 +1751,8 @@ mod backlog_ui_tests {
             assert!(app.settings_status.text().contains("Sound requested"));
             assert!(app.active.borrow().is_none());
             app.settings_open.set(true);
-            let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(root).max(96) as i32;
-            let px = |dip| (dip * dpi + 48) / 96;
-            for (width, height) in [(475, 565), (1020, 660)] {
+            for (width, height, dpi) in [(475, 565, 96), (475, 565, 144), (1020, 660, 192)] {
+                let px = |dip| (dip * dpi + 48) / 96;
                 SetWindowPos(
                     root,
                     std::ptr::null_mut(),
@@ -1693,8 +1762,29 @@ mod backlog_ui_tests {
                     px(height),
                     SWP_NOACTIVATE | SWP_NOZORDER,
                 );
-                app.appearance.layout(&app);
+                app.appearance.layout_at_dpi(&app, dpi);
                 assert_ne!(IsWindowVisible(label), 0);
+                let visible = |h: &nwg::ControlHandle| IsWindowVisible(appearance::hwnd(h)) != 0;
+                assert!(
+                    !visible(&app.recover_button.handle)
+                        && visible(&app.translate_target.handle)
+                        && !app.translate_target.enabled()
+                        && !app.translate_position.enabled()
+                );
+                app.toggle_translation();
+                assert!(
+                    visible(&app.translate_target.handle)
+                        && visible(&app.translate_position.handle)
+                        && app.translate_position.enabled()
+                );
+                app.toggle_translation();
+                app.recovered.replace(Some("Recovered fixture".into()));
+                app.recover_button.set_enabled(true);
+                app.appearance.layout_at_dpi(&app, dpi);
+                assert!(visible(&app.recover_button.handle));
+                app.recover_text();
+                assert!(!visible(&app.recover_button.handle));
+                app.appearance.layout_at_dpi(&app, dpi);
                 assert_eq!(
                     app.settings_version.text(),
                     format!("Version {}", env!("CARGO_PKG_VERSION"))
@@ -1992,9 +2082,9 @@ fn launch() -> anyhow::Result<()> {
             } else {
                 "Includes child processes"
             });
-            app.status.set_text("Ready");
+            app.status.set_text("");
         }
-        Ok(None) => app.status.set_text("Choose an audio source."),
+        Ok(None) => app.status.set_text(""),
         Err(e) => app
             .status
             .set_text(&format!("Choose an audio source: {e:#}")),
@@ -2019,7 +2109,6 @@ fn launch() -> anyhow::Result<()> {
         &app.status.handle,
         &app.transcript_label.handle,
         &app.draft_label.handle,
-        &app.draft_hint.handle,
         &app.hold_label.handle,
         &app.delivery_status.handle,
         &app.source_state.handle,
@@ -2031,9 +2120,7 @@ fn launch() -> anyhow::Result<()> {
         &app.opacity_label.handle,
         &app.opacity_value.handle,
         &app.captions_label.handle,
-        &app.captions_hint.handle,
         &app.settings_status.handle,
-        &app.icon_hint.handle,
         &app.icon_state.handle,
         &app.style_size.handle,
         &app.style_preview.handle,
@@ -2084,7 +2171,9 @@ fn launch() -> anyhow::Result<()> {
         &app.icon_button.handle,
         &app.icon_choose.handle,
         &app.icon_reset.handle,
-        &app.captions_show.handle,
+        &app.dictation_button.handle,
+        &app.mode_button.handle,
+        &app.f8_button.handle,
         &app.captions_lock.handle,
         &app.caption_lines.handle,
         &app.translate.handle,
@@ -2156,23 +2245,43 @@ fn launch() -> anyhow::Result<()> {
         &app.targets.handle,
         &app.shortcut.handle,
     ] {
-        buttons.push(nwg::bind_raw_event_handler(h, 0x10006, |h, msg, _, _| {
-            if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
-                unsafe {
-                    use windows_sys::Win32::Graphics::Gdi::{
-                        InflateRect, InvalidateRect, MapWindowPoints,
-                    };
-                    let handle = h.cast();
-                    let parent = GetParent(handle);
-                    let mut r = Default::default();
-                    GetWindowRect(handle, &mut r);
-                    MapWindowPoints(std::ptr::null_mut(), parent, (&raw mut r).cast(), 2);
-                    InflateRect(&mut r, 4, 4);
-                    InvalidateRect(parent, &r, 1);
+        let transcript = h == &app.text.handle;
+        buttons.push(nwg::bind_raw_event_handler(
+            h,
+            0x10006,
+            move |h, msg, _, _| {
+                if transcript
+                    && matches!(
+                        msg,
+                        WM_KEYUP
+                            | WM_LBUTTONUP
+                            | WM_LBUTTONDBLCLK
+                            | WM_SETFOCUS
+                            | WM_SETTEXT
+                            | windows_sys::Win32::UI::Controls::EM_SETSEL
+                    )
+                {
+                    unsafe {
+                        PostMessageW(GetParent(h.cast()), appearance::TRANSCRIPT_ACTIONS, 0, 0);
+                    }
                 }
-            }
-            None
-        })?);
+                if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
+                    unsafe {
+                        use windows_sys::Win32::Graphics::Gdi::{
+                            InflateRect, InvalidateRect, MapWindowPoints,
+                        };
+                        let handle = h.cast();
+                        let parent = GetParent(handle);
+                        let mut r = Default::default();
+                        GetWindowRect(handle, &mut r);
+                        MapWindowPoints(std::ptr::null_mut(), parent, (&raw mut r).cast(), 2);
+                        InflateRect(&mut r, 4, 4);
+                        InvalidateRect(parent, &r, 1);
+                    }
+                }
+                None
+            },
+        )?);
     }
     // Let the edit control size its own non-client frame, rather than NWG's
     // light-colored vertical-centering bands.

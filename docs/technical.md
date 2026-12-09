@@ -1,0 +1,18 @@
+# Build and behavior
+
+Build on Windows x64 with Rust/Cargo and Inno Setup 6. The GNU target requires LLVM's `llvm-dlltool` and `rust-lld`. The build needs network access to fetch dependencies; the installed app does not need it for recognition or translation.
+
+```powershell
+.\Build-Portable.ps1
+.\Build-Setup.ps1
+```
+
+`portable-streaming` contains the offline runtime; `dist` contains Setup. Cargo uses the committed lockfile. The downloader validates the SHA-256 of the multilingual Whisper base model, whisper.cpp CUDA archive, Silero model, Bergamot archives and Node executable. Preserve the `licenses` directory when redistributing. `Build-ReleaseBinary.ps1` remaps local compiler paths and checks the resulting executable. These are repeatable packaging steps, not a promise of byte-identical installers across toolchain versions.
+
+The app captures 16 kHz mono playback through Windows process loopback. Silero checks for voice; whisper.cpp decodes locally on GPU or CPU. Use `--cpu` to request CPU. Continuous captions keep up to 200 ms of pre-roll and confirm after about half a second of quiet or up to 20 seconds of continuous speech. Drafts are provisional. Stop drains pending audio; Clear establishes a new transcript boundary.
+
+Dictation clips audio to the shortcut interval. Auto language may use the immediately preceding confirmed segment from that same interval, never another interval or the caption panel. Dictation passes no text prompt. Toggle delivers confirmed fragments after a pause or roughly four seconds of continuous speech, plus recognition time. A clipped word or different segment boundary can give a different result from continuous captions.
+
+Translation uses Bergamot on CPU. The first translation may take longer while the model loads. A result is tied to its caption revision; a late translation cannot replace a newer phrase. Clipboard actions copy the original transcript.
+
+**Demonstration methodology:** the film combines real source-picker states from a private Windows desktop, the native caption renderer fed by local ASR and translation of file-generated speech, and offscreen captures of a RichEdit fixture after verified insertions. F8 events and audio input are simulated; the editor state changes are real. The station diagram, title cards, timing and instrumental score are editorial. It is not a microphone recording, a performance benchmark or a recording of a personal chat.

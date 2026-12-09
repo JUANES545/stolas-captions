@@ -134,7 +134,9 @@ impl Picker {
                 b.set_text(t.title());
             }
         }
-        let pages = if self.pages() == 1 {
+        let pages = if items.is_empty() {
+            "No app windows available.".to_owned()
+        } else if self.pages() == 1 {
             format!("{} windows", items.len())
         } else {
             format!(
@@ -191,7 +193,7 @@ impl Picker {
             "Includes child processes"
         });
         match saved {
-            Ok(()) => a.status.set_text("Ready"),
+            Ok(()) => a.status.set_text(""),
             Err(e) => a
                 .status
                 .set_text(&format!("Source selected for this session only: {e:#}")),
