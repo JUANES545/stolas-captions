@@ -220,7 +220,7 @@ pub struct App {
     #[nwg_events(OnButtonClick: [App::copy_all])]
     all_button: nwg::Button,
     #[nwg_control(text:"Clear transcript")]
-    #[nwg_events(OnButtonClick:[App::confirm_clear])]
+    #[nwg_events(OnButtonClick:[App::clear_transcript])]
     clear_button: nwg::Button,
     transcript_boundary: Arc<AtomicU64>,
     #[nwg_control(text: "Dictation shortcut")]
@@ -1258,21 +1258,11 @@ impl App {
         false
     }
 
-    fn confirm_clear(&self) {
-        if !self.has_transcript() {
-            return;
-        }
-        unsafe {
-            if MessageBoxW(
-                appearance::hwnd(&self.window.handle),
-                windows::core::w!("Clear the transcript and captions?").as_ptr(),
-                windows::core::w!("Clear transcript").as_ptr(),
-                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
-            ) == IDYES
-            {
-                self.clear_transcript();
-            }
-        }
+    fn sync_transcript_actions(&self) {
+        self.clear_button.set_enabled(self.has_transcript());
+        self.all_button.set_enabled(self.confirmed_text_exists());
+        self.copy_button
+            .set_enabled(!self.text.selection().is_empty());
     }
     fn confirmed_text_exists(&self) -> bool {
         unsafe { GetWindowTextLengthW(appearance::hwnd(&self.text.handle)) > 0 }
@@ -1284,6 +1274,9 @@ impl App {
         }
     }
     fn clear_transcript(&self) {
+        if !self.has_transcript() {
+            return;
+        }
         let restore_focus = self.clear_button.focus();
         self.transcript_boundary
             .store(hold_to_type::clock(), Ordering::Release);
@@ -1294,8 +1287,10 @@ impl App {
         self.transcript_label.set_text("Transcript");
         self.display_failed.set(false);
         self.appearance.layout(self);
-        if restore_focus {
+        if restore_focus && self.text.visible() {
             self.text.set_focus();
+        } else if restore_focus {
+            self.panel_button.set_focus();
         }
     }
 
@@ -1413,6 +1408,22 @@ mod backlog_ui_tests {
             assert_live();
             app.text.set_selection(66000..66022);
             let selected_top = top();
+            let copied = std::rc::Rc::new(Cell::new(0));
+            let receipt = copied.clone();
+            let handler =
+                nwg::bind_raw_event_handler(&app.text.handle, 0x10131, move |_, msg, _, _| {
+                    if msg == WM_COPY {
+                        receipt.set(receipt.get() + 1);
+                        return Some(0); // No clipboard access on the shared machine.
+                    }
+                    None
+                })?;
+            app.sync_transcript_actions();
+            assert!(app.copy_button.enabled() && app.all_button.enabled());
+            SendMessageW(appearance::hwnd(&app.copy_button.handle), BM_CLICK, 0, 0);
+            assert_eq!(copied.get(), 1);
+            nwg::unbind_raw_event_handler(&handler)?;
+            app.settings_button.set_focus(); // Resume the no-focus-on-append check after the click.
             assert!(app.append_final(&phrase, true));
             assert_eq!(app.text.selection(), 66000..66022);
             assert_eq!(top(), selected_top);
@@ -1474,10 +1485,11 @@ mod backlog_ui_tests {
         unsafe {
             ShowWindow(root, SW_SHOWNOACTIVATE);
             app.appearance.layout(&app);
-            assert_eq!(
+            assert_ne!(
                 IsWindowVisible(appearance::hwnd(&app.clear_button.handle)),
                 0
             );
+            assert!(!app.clear_button.enabled());
             app.text.set_text("Before clear");
             for (width, height) in [(1020, 660), (475, 565)] {
                 SetWindowPos(
@@ -1516,7 +1528,7 @@ mod backlog_ui_tests {
             }
         }
         app.clear_transcript();
-        app.confirm_clear(); // No dialog or capture for an empty transcript.
+        app.clear_transcript(); // Empty is a no-op.
         app.text.set_text("Idle transcript");
         app.clear_transcript();
         assert!(!app.has_transcript() && app.active.borrow().is_none());
@@ -1542,7 +1554,9 @@ mod backlog_ui_tests {
         assert!(app.floating.apply_translation(token, "Draft"));
         send.send((Some(old), Update::Text("Buffered".into(), false, lang)))
             .unwrap();
-        app.clear_transcript();
+        unsafe {
+            SendMessageW(appearance::hwnd(&app.clear_button.handle), BM_CLICK, 0, 0);
+        }
         assert!(!app.floating.apply_translation(token, "Late translation"));
         assert!(!app.has_transcript() && app.is_entire_pc() && !stop.load(Ordering::Acquire));
         let new = app.transcript_boundary.load(Ordering::Acquire);
@@ -1553,7 +1567,10 @@ mod backlog_ui_tests {
         app.receive();
         assert_eq!(app.text.text(), "Nueva frase.");
         assert!(app.draft.text().is_empty() && app.active.borrow().is_some());
-        app.stop();
+        unsafe {
+            SendMessageW(appearance::hwnd(&app.stop_button.handle), BM_CLICK, 0, 0);
+        }
+        assert!(stop.load(Ordering::Acquire) && !app.stop_button.enabled());
         app.clear_transcript();
         send.send((Some(new), Update::Text("Stop tail".into(), false, lang)))
             .unwrap();
@@ -1749,12 +1766,16 @@ mod backlog_ui_tests {
                 assert_ne!(IsWindowVisible(label), 0);
                 let visible = |h: &nwg::ControlHandle| IsWindowVisible(appearance::hwnd(h)) != 0;
                 assert!(
-                    !visible(&app.recover_button.handle) && !visible(&app.translate_target.handle)
+                    !visible(&app.recover_button.handle)
+                        && visible(&app.translate_target.handle)
+                        && !app.translate_target.enabled()
+                        && !app.translate_position.enabled()
                 );
                 app.toggle_translation();
                 assert!(
                     visible(&app.translate_target.handle)
                         && visible(&app.translate_position.handle)
+                        && app.translate_position.enabled()
                 );
                 app.toggle_translation();
                 app.recovered.replace(Some("Recovered fixture".into()));
@@ -2224,23 +2245,43 @@ fn launch() -> anyhow::Result<()> {
         &app.targets.handle,
         &app.shortcut.handle,
     ] {
-        buttons.push(nwg::bind_raw_event_handler(h, 0x10006, |h, msg, _, _| {
-            if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
-                unsafe {
-                    use windows_sys::Win32::Graphics::Gdi::{
-                        InflateRect, InvalidateRect, MapWindowPoints,
-                    };
-                    let handle = h.cast();
-                    let parent = GetParent(handle);
-                    let mut r = Default::default();
-                    GetWindowRect(handle, &mut r);
-                    MapWindowPoints(std::ptr::null_mut(), parent, (&raw mut r).cast(), 2);
-                    InflateRect(&mut r, 4, 4);
-                    InvalidateRect(parent, &r, 1);
+        let transcript = h == &app.text.handle;
+        buttons.push(nwg::bind_raw_event_handler(
+            h,
+            0x10006,
+            move |h, msg, _, _| {
+                if transcript
+                    && matches!(
+                        msg,
+                        WM_KEYUP
+                            | WM_LBUTTONUP
+                            | WM_LBUTTONDBLCLK
+                            | WM_SETFOCUS
+                            | WM_SETTEXT
+                            | windows_sys::Win32::UI::Controls::EM_SETSEL
+                    )
+                {
+                    unsafe {
+                        PostMessageW(GetParent(h.cast()), appearance::TRANSCRIPT_ACTIONS, 0, 0);
+                    }
                 }
-            }
-            None
-        })?);
+                if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
+                    unsafe {
+                        use windows_sys::Win32::Graphics::Gdi::{
+                            InflateRect, InvalidateRect, MapWindowPoints,
+                        };
+                        let handle = h.cast();
+                        let parent = GetParent(handle);
+                        let mut r = Default::default();
+                        GetWindowRect(handle, &mut r);
+                        MapWindowPoints(std::ptr::null_mut(), parent, (&raw mut r).cast(), 2);
+                        InflateRect(&mut r, 4, 4);
+                        InvalidateRect(parent, &r, 1);
+                    }
+                }
+                None
+            },
+        )?);
     }
     // Let the edit control size its own non-client frame, rather than NWG's
     // light-colored vertical-centering bands.

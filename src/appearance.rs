@@ -18,6 +18,7 @@ use windows_sys::Win32::{
 
 use crate::{glyph::Glyph, palette::*};
 const REAPPLY: u32 = WM_APP + 321;
+pub(crate) const TRANSCRIPT_ACTIONS: u32 = WM_APP + 322;
 static MANROPE: &[u8] = include_bytes!("../assets/fonts/Manrope.ttf");
 struct FontRegistration(windows_sys::Win32::Foundation::HANDLE);
 impl Drop for FontRegistration {
@@ -568,15 +569,16 @@ impl Appearance {
         let count = a.picker.rows();
         vis(&[&a.draft.handle, &a.draft_label.handle], draft_visible);
         vis(
-            &[&a.copy_button.handle, &a.all_button.handle],
-            transcript && a.confirmed_text_exists(),
+            &[
+                &a.copy_button.handle,
+                &a.all_button.handle,
+                &a.clear_button.handle,
+                &a.start_button.handle,
+                &a.stop_button.handle,
+            ],
+            !settings && !picking,
         );
-        vis(&[&a.clear_button.handle], transcript && a.has_transcript());
-        vis(&[&a.stop_button.handle], !settings && !picking && active);
-        vis(
-            &[&a.start_button.handle],
-            !settings && !picking && !active && a.picker.selected.borrow().is_some(),
-        );
+        a.sync_transcript_actions();
         vis(
             &[&a.prev.handle, &a.next.handle],
             picking && a.picker.pages() > 1,
@@ -606,16 +608,15 @@ impl Appearance {
         vis(&[&a.icon_button.handle], general);
         vis(
             &[&a.translate_target.handle, &a.translate_position.handle],
-            general && a.translation_on.get(),
+            general,
         );
+        a.translate_target.set_enabled(a.translation_on.get());
+        a.translate_position.set_enabled(a.translation_on.get());
         vis(
             &[&a.recover_button.handle],
             general && a.recover_button.enabled(),
         );
-        vis(
-            &[&a.captions_lock.handle],
-            general && a.floating.is_visible(),
-        );
+        vis(&[&a.captions_lock.handle], general);
         vis(&[&a.settings_version.handle], settings);
         vis(&[&a.settings_status.handle], general || dictation);
         vis(
@@ -747,7 +748,14 @@ impl Appearance {
             } else {
                 width
             };
-            p(&a.settings_status.handle, left, status_y, status_w, 45);
+            let status_inset = (76 - left).max(0);
+            p(
+                &a.settings_status.handle,
+                left + status_inset,
+                status_y,
+                status_w - status_inset,
+                45,
+            );
             p(&a.settings_version.handle, version_x, footer_y, 128, 22);
             self.layout_busy.set(false);
             return;
@@ -797,7 +805,7 @@ impl Appearance {
             let viewport = crate::transcript_view::Viewport::capture(&a.text);
             let bottom = if draft_visible {
                 h - 181
-            } else if rw < 524 && a.has_transcript() {
+            } else if rw < 560 {
                 h - 102
             } else {
                 h - 68
@@ -806,7 +814,7 @@ impl Appearance {
             viewport.restore(&a.text);
             let y = h - 166;
             p(&a.draft_label.handle, x, y, 111, 24);
-            let compact_actions = rw < 524;
+            let compact_actions = rw < 560;
             p(
                 &a.draft.handle,
                 x,
@@ -817,15 +825,17 @@ impl Appearance {
             let action_y = if compact_actions { h - 88 } else { h - 53 };
             p(&a.copy_button.handle, x, action_y, 133, 34);
             p(&a.all_button.handle, x + 140, action_y, 96, 34);
-            p(&a.clear_button.handle, x + 243, action_y, 132, 34);
+            p(&a.clear_button.handle, x + 248, action_y, 138, 34);
             p(&a.smaller_button.handle, w - 155, h - 53, 63, 34);
             p(&a.larger_button.handle, w - 86, h - 53, 64, 34);
         } else {
-            p(&a.source_state.handle, 20, h - 116, w - 40, 22);
-            p(&a.status.handle, 20, h - 91, w - 40, 35);
-            p(&a.start_button.handle, 20, h - 51, 72, 33);
-            p(&a.stop_button.handle, 99, h - 51, 72, 33);
-            p(&a.panel_button.handle, w - 180, h - 51, 160, 33);
+            p(&a.source_state.handle, 20, h - 165, w - 40, 22);
+            p(&a.status.handle, 20, h - 139, w - 40, 38);
+            p(&a.panel_button.handle, w - 180, h - 93, 160, 33);
+            let x = (w - 393).clamp(20, 68);
+            p(&a.copy_button.handle, x, h - 48, 132, 34);
+            p(&a.all_button.handle, x + 138, h - 48, 92, 34);
+            p(&a.clear_button.handle, x + 240, h - 48, 138, 34);
         }
         let label = if reading {
             "Audio settings"
@@ -838,8 +848,9 @@ impl Appearance {
             a.panel_button.set_text(label);
         }
         if controls {
-            p(&a.start_button.handle, 20, 202, sw, 42);
-            p(&a.stop_button.handle, 20, 202, sw, 42);
+            let width = ((sw - 8) / 2).min(160);
+            p(&a.start_button.handle, 20, 202, width, 42);
+            p(&a.stop_button.handle, 28 + width, 202, width, 42);
         }
         self.layout_busy.set(false);
     }
@@ -847,6 +858,10 @@ impl Appearance {
     pub fn message(&self, a: &App, msg: u32, wp: usize, lp: isize) -> Option<isize> {
         let win = hwnd(&a.window.handle);
         match msg {
+            TRANSCRIPT_ACTIONS => {
+                a.sync_transcript_actions();
+                Some(0)
+            }
             WM_SIZE => {
                 if wp != SIZE_MINIMIZED as usize {
                     self.layout(a);
@@ -981,37 +996,62 @@ impl Appearance {
                             r.right = px(self.rail(), dpi(win));
                         }
                         FillRect(wp as HDC, &r, c.rail.0);
-                        if !a.personal_icon.active()
-                            && !self.narrow.get()
-                            && r.bottom > px(625, dpi(win))
-                        {
-                            let mut info = BITMAPINFO::default();
-                            info.bmiHeader = BITMAPINFOHEADER {
-                                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                                biWidth: 104,
-                                biHeight: -104,
-                                biPlanes: 1,
-                                biBitCount: 24,
-                                ..Default::default()
-                            };
-                            let z = px(104, dpi(win));
-                            StretchDIBits(
-                                wp as HDC,
-                                r.right - z - px(18, dpi(win)),
-                                r.bottom - z - px(14, dpi(win)),
-                                z,
-                                z,
-                                0,
-                                0,
-                                104,
-                                104,
-                                include_bytes!("../assets/stolas/margin.bgr")
-                                    .as_ptr()
-                                    .cast(),
-                                &info,
-                                DIB_RGB_COLORS,
-                                SRCCOPY,
-                            );
+                    }
+                    let settings = a.settings_open.get();
+                    let compact = self.narrow.get();
+                    if !a.picker.open.get()
+                        && (settings || !self.reading.get())
+                        && !(settings && compact && a.style_page.get())
+                    {
+                        let mut info = BITMAPINFO::default();
+                        info.bmiHeader = BITMAPINFOHEADER {
+                            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                            biWidth: 104,
+                            biHeight: -104,
+                            biPlanes: 1,
+                            biBitCount: 24,
+                            ..Default::default()
+                        };
+                        let d = dpi(win);
+                        let size = if compact {
+                            44
+                        } else if settings {
+                            (r.right * 96 / d / 8 - 24).clamp(44, 96)
+                        } else {
+                            96
+                        };
+                        let z = px(size, d);
+                        let original = include_bytes!("../assets/stolas/margin.bgr");
+                        static ON_CANVAS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+                        let pixels: &[u8] = if settings {
+                            ON_CANVAS.get_or_init(|| {
+                                original
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &v)| v.saturating_sub([12, 12, 13][i % 3]))
+                                    .collect()
+                            })
+                        } else {
+                            original
+                        };
+                        let old = SetStretchBltMode(wp as HDC, COLORONCOLOR);
+                        StretchDIBits(
+                            wp as HDC,
+                            px(if compact { 8 } else { 16 }, d),
+                            r.bottom - z - px(if compact { 8 } else { 14 }, d),
+                            z,
+                            z,
+                            0,
+                            0,
+                            104,
+                            104,
+                            pixels.as_ptr().cast(),
+                            &info,
+                            DIB_RGB_COLORS,
+                            SRCCOPY,
+                        );
+                        if old != 0 {
+                            SetStretchBltMode(wp as HDC, old);
                         }
                     }
                     let mut client = RECT::default();
@@ -1059,6 +1099,17 @@ impl Appearance {
                         }
                     }
                     client.bottom = px(53, d);
+                    if !a.settings_open.get() && !a.picker.open.get() {
+                        let button = hwnd(&a.copy_button.handle);
+                        let mut bar = RECT::default();
+                        GetWindowRect(button, &mut bar);
+                        MapWindowPoints(null_mut(), win, (&raw mut bar).cast(), 2);
+                        bar.left -= px(6, d);
+                        bar.right = bar.left + px(398, d);
+                        bar.top -= px(5, d);
+                        bar.bottom += px(5, d);
+                        FillRect(wp as HDC, &bar, c.field.0);
+                    }
                     FillRect(wp as HDC, &client, c.rail.0);
                     let rule = RECT {
                         left: px(18, d),
@@ -1313,6 +1364,7 @@ impl Appearance {
                     (&a.panel_button.handle, Glyph::Read),
                     (&a.copy_button.handle, Glyph::Selection),
                     (&a.all_button.handle, Glyph::Copy),
+                    (&a.clear_button.handle, Glyph::Clear),
                     (&a.sounds_button.handle, Glyph::Keyboard),
                     (
                         &a.save_button.handle,
@@ -1328,6 +1380,8 @@ impl Appearance {
                     (&a.back.handle, Glyph::Back),
                     (&a.opacity_reset.handle, Glyph::Reset),
                     (&a.dictation_button.handle, Glyph::Keyboard),
+                    (&a.style_button.handle, Glyph::Settings),
+                    (&a.position_button.handle, Glyph::Move),
                     (
                         &a.captions_lock.handle,
                         if a.floating.is_click_through() {

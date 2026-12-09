@@ -84,6 +84,8 @@ def photograph(exe, out, desktop):
                         expected={'A−':'Smaller transcript text','A+':'Larger transcript text','Copy all':'Copy all confirmed text'}.get(label(h),label(h))
                         assert name==expected and name,f'{key}: {label(h)!r} exposed as {name!r}'
                 (out/(key+'.json')).write_text(json.dumps(cs,ensure_ascii=False),encoding='utf8')
+                states={label(h):bool(G.IsWindowEnabled(h)) for h in children() if G.GetClassName(h)=='Button'}
+                (out/(key+'-actions.json')).write_text(json.dumps(states,ensure_ascii=False),encoding='utf8')
                 print(key,len(cs),sum(len(s.split()) for _,s in cs),flush=True)
             G.SetWindowPos(root,0,0,0,1020,660,W.SWP_NOACTIVATE|W.SWP_NOZORDER)
             shot('home');click('Choose source');shot('picker');click('Entire PC audio')
@@ -93,6 +95,8 @@ def photograph(exe, out, desktop):
             G.SendMessage(text,W.WM_SETTEXT,0,'The evening train arrives at six.\r\nPlatform four is open.')
             G.SendMessage(root,W.WM_SIZE,0,0)
             shot('reading')
+            G.SendMessage(text,0xB1,0,17)  # EM_SETSEL on the fixture process only.
+            shot('selection')
             click('Settings');shot('settings')
             if any(label(h)=='Dictation' for h in children()):
                 click('Dictation');shot('dictation');click('Back')
@@ -104,6 +108,7 @@ def photograph(exe, out, desktop):
             if any(label(h)=='Dictation' for h in children()):
                 click('Dictation');shot('dictation-narrow');click('Change');shot('edit-narrow')
                 click('Cancel');click('Back')
+            click('Back');shot('reading-narrow');click('Audio settings');shot('home-narrow')
             (out/'dpi.txt').write_text(str(user.GetDpiForWindow(root)))
         finally:
             win32job.TerminateJobObject(job,0);win32event.WaitForSingleObject(proc,5000);job.Close()
