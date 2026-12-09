@@ -1,12 +1,15 @@
 # Stolas Captions
 
-Read English or Spanish playback as captions on Windows. Choose one app, keep its captions above your other windows, or send its speech to a focused text field with F8. Recognition and optional Spanish ↔ English translation run on your PC. No account or microphone is required.
+![Turn app audio into English or Spanish captions.](docs/media/app-audio-header.png)
 
-**[Download the Windows x64 installer](https://github.com/JUANES545/stolas-captions/releases/download/v0.16.2/StolasCaptions-0.16.2-Setup.exe)** · [Release notes and checksum](https://github.com/JUANES545/stolas-captions/releases/tag/v0.16.2)
+Keep the original words above your windows, add a translation underneath, or press F8 to dictate into a text field. Everything runs on your PC, without an account or microphone.
 
-[![A local station broadcast captioned in English and translated into Spanish. Watch the 42-second product film.](docs/media/stolas-captions-poster.jpg)](https://github.com/JUANES545/stolas-captions/releases/download/v0.16.2/StolasCaptions-product-film.mp4)
+<a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.16.2/StolasCaptions-0.16.2-Setup.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
+<a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.16.2"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
 
-[Watch or download the 42-second film (MP4)](https://github.com/JUANES545/stolas-captions/releases/download/v0.16.2/StolasCaptions-product-film.mp4). It shows the source picker, bilingual captions and dictation into a Windows editor, using synthetic speech.
+https://github.com/user-attachments/assets/7f428441-7580-40ff-8f07-39b90f81148f
+
+[Download the demo (MP4, 42 seconds)](https://github.com/JUANES545/stolas-captions/releases/download/v0.16.2/StolasCaptions-product-film.mp4)
 
 ## Get captions
 
