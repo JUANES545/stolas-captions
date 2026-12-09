@@ -9,8 +9,6 @@ Keep the original words above your windows, add a translation underneath, or pre
 
 https://github.com/user-attachments/assets/7f428441-7580-40ff-8f07-39b90f81148f
 
-[Download the demo (MP4, 42 seconds)](https://github.com/JUANES545/stolas-captions/releases/download/v0.16.2/StolasCaptions-product-film.mp4)
-
 ## Get captions
 
 1. Select **Choose source** and pick the app playing the audio. Window capture includes its child processes; a browser window is not a single-tab filter. **Entire PC audio** can include notifications and other apps.
