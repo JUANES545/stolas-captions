@@ -131,24 +131,145 @@ fn insert_native(field: HWND, text: &str, revalidate: impl Fn() -> Result<()>) -
     Ok(())
 }
 
-unsafe fn web_edit(uia: &IUIAutomation, pid: u32) -> Result<IUIAutomationElement> {
+// Walk the UIA fragment, not the process tree: WebView renderers can live
+// in another process, and unrelated windows can share a browser process.
+unsafe fn owned_editor(uia: &IUIAutomation, focus: Focus, el: &IUIAutomationElement) -> Result<()> {
     unsafe {
-        let el = uia.GetFocusedElement()?;
+        let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+        let walker = uia.RawViewWalker()?;
+        let mut node = el.clone();
+        let mut nearest: HWND = std::ptr::null_mut();
+        for _ in 0..64 {
+            ensure!(
+                !node.CurrentIsPassword()?.as_bool(),
+                "Protected editor; nothing captured."
+            );
+            let hwnd = node.CurrentNativeWindowHandle()?.0;
+            if nearest.is_null() && !hwnd.is_null() {
+                nearest = hwnd;
+            }
+            if uia.CompareElements(&root, &node)?.as_bool() {
+                ensure!(
+                    !nearest.is_null()
+                        && (nearest == focus.field
+                            || IsChild(nearest, focus.field) != 0
+                            || IsChild(focus.field, nearest) != 0),
+                    "Editor belongs to another input window."
+                );
+                return Ok(());
+            }
+            node = walker
+                .GetParentElement(&node)
+                .context("Cannot verify editor window ownership")?;
+        }
+        anyhow::bail!("Editor does not belong to the focused window.")
+    }
+}
+
+unsafe fn web_edit(
+    uia: &IUIAutomation,
+    focus: Focus,
+    el: IUIAutomationElement,
+) -> Result<IUIAutomationElement> {
+    unsafe {
+        owned_editor(uia, focus, &el)?;
         ensure!(
-            el.CurrentProcessId()? as u32 == pid
-                && el.CurrentHasKeyboardFocus()?.as_bool()
-                && el.CurrentIsEnabled()?.as_bool()
-                && !el.CurrentIsPassword()?.as_bool()
-                && el.CurrentControlType()? == UIA_EditControlTypeId
-                && el.CurrentFrameworkId()?.to_string() == "Chrome",
-            "Focus an editable, non-password browser field."
+            el.CurrentHasKeyboardFocus()?.as_bool(),
+            "Editor does not report keyboard focus."
         );
-        let value: IUIAutomationValuePattern = el.GetCurrentPatternAs(UIA_ValuePatternId)?;
+        ensure!(el.CurrentIsEnabled()?.as_bool(), "Editor is disabled.");
         ensure!(
-            !value.CurrentIsReadOnly()?.as_bool(),
-            "Read-only browser field."
+            !el.CurrentIsPassword()?.as_bool(),
+            "Protected editor; nothing captured."
         );
-        let text: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId)?;
+        let role = el.CurrentAriaRole()?.to_string();
+        let legacy: Option<IUIAutomationLegacyIAccessiblePattern> =
+            el.GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId).ok();
+        let legacy_text = legacy
+            .as_ref()
+            .is_some_and(|p| p.CurrentRole().ok() == Some(0x2a));
+        let control = el.CurrentControlType()?;
+        let text_role = control == UIA_EditControlTypeId
+            || role
+                .split_ascii_whitespace()
+                .any(|r| r == "textbox" || r == "searchbox")
+            || legacy_text;
+        ensure!(
+            text_role || control == UIA_GroupControlTypeId || control == UIA_PaneControlTypeId,
+            "Focused element is not an identifiable text editor."
+        );
+        ensure!(
+            !el.CurrentAriaProperties()?
+                .to_string()
+                .split(';')
+                .any(|p| p.trim().eq_ignore_ascii_case("readonly=true")),
+            "Editor is read-only."
+        );
+        if let Some(p) = &legacy {
+            let state = p.CurrentState()?;
+            ensure!(
+                state & (0x20000000 | 0x40 | 1) == 0,
+                "Protected, disabled or read-only editor."
+            );
+        }
+        let (scope, caret) = editor_ranges(uia, &el)?;
+        let writable = |range: &IUIAutomationTextRange| -> Result<Option<bool>> {
+            let v = range.GetAttributeValue(UIA_IsReadOnlyAttributeId)?;
+            Ok((v.vt() == windows::Win32::System::Variant::VT_BOOL)
+                .then(|| !v.Anonymous.Anonymous.Anonymous.boolVal.as_bool()))
+        };
+        let can_write = writable(&caret)?;
+        ensure!(can_write != Some(false), "Caret is in read-only text.");
+        if let Ok(value) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            ensure!(
+                !value.CurrentIsReadOnly()?.as_bool(),
+                "Editor is read-only."
+            );
+        } else {
+            ensure!(
+                can_write == Some(true),
+                "Cannot verify that this editor is writable."
+            );
+        }
+        if !text_role {
+            ensure!(
+                can_write == Some(true) && writable(&scope)? == Some(true),
+                "Focused group does not expose a writable editor range."
+            );
+        }
+        Ok(el)
+    }
+}
+
+// Some Chromium editables expose selection on their document provider only.
+// In that case clip the document range to the editor *before* reading any text.
+unsafe fn editor_ranges(
+    uia: &IUIAutomation,
+    el: &IUIAutomationElement,
+) -> Result<(IUIAutomationTextRange, IUIAutomationTextRange)> {
+    unsafe {
+        let walker = uia.RawViewWalker()?;
+        let mut node = el.clone();
+        let mut provider = None;
+        for depth in 0..16 {
+            if let Ok(t) = node.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+                let scope = if depth == 0 {
+                    t.DocumentRange()?
+                } else {
+                    t.RangeFromChild(el)
+                        .context("Cannot isolate this editor's text")?
+                };
+                provider = Some((t, scope, depth == 0));
+                break;
+            }
+            if node.CurrentControlType()? == UIA_WindowControlTypeId {
+                break;
+            }
+            node = walker
+                .GetParentElement(&node)
+                .context("Editor has no text selection provider")?;
+        }
+        let (text, scope, direct) = provider.context("Editor has no text selection provider")?;
         let selection = text.GetSelection()?;
         ensure!(selection.Length()? == 1, "Cannot verify the browser caret.");
         let range = selection.GetElement(0)?;
@@ -160,13 +281,102 @@ unsafe fn web_edit(uia: &IUIAutomation, pid: u32) -> Result<IUIAutomationElement
             )? == 0,
             "Place the caret without selecting existing text."
         );
-        Ok(el)
+        let contained = scope.CompareEndpoints(
+            TextPatternRangeEndpoint_Start,
+            &range,
+            TextPatternRangeEndpoint_Start,
+        )? <= 0
+            && scope.CompareEndpoints(
+                TextPatternRangeEndpoint_End,
+                &range,
+                TextPatternRangeEndpoint_End,
+            )? >= 0;
+        if !contained {
+            // Chromium can put a collapsed caret on the trailing BR, beyond
+            // its text interval. Clamp only inside this editor's own subtree.
+            ensure!(direct, "The caret is outside the focused editor.");
+            let mut owner = range.GetEnclosingElement()?;
+            for _ in 0..8 {
+                if uia.CompareElements(&owner, el)?.as_bool() {
+                    let at = scope.Clone()?;
+                    if scope.CompareEndpoints(
+                        TextPatternRangeEndpoint_Start,
+                        &range,
+                        TextPatternRangeEndpoint_Start,
+                    )? > 0
+                    {
+                        at.MoveEndpointByRange(
+                            TextPatternRangeEndpoint_End,
+                            &scope,
+                            TextPatternRangeEndpoint_Start,
+                        )?;
+                    } else {
+                        at.MoveEndpointByRange(
+                            TextPatternRangeEndpoint_Start,
+                            &scope,
+                            TextPatternRangeEndpoint_End,
+                        )?;
+                    }
+                    return Ok((scope, at));
+                }
+                owner = walker
+                    .GetParentElement(&owner)
+                    .context("Editor does not own the boundary caret")?;
+            }
+            anyhow::bail!("Editor does not own the boundary caret.");
+        }
+        Ok((scope, range))
     }
+}
+
+unsafe fn editor_parts(uia: &IUIAutomation, el: &IUIAutomationElement) -> Result<(String, String)> {
+    unsafe {
+        let (before, caret) = editor_ranges(uia, el)?;
+        let after = before.Clone()?;
+        before.MoveEndpointByRange(
+            TextPatternRangeEndpoint_End,
+            &caret,
+            TextPatternRangeEndpoint_Start,
+        )?;
+        after.MoveEndpointByRange(
+            TextPatternRangeEndpoint_Start,
+            &caret,
+            TextPatternRangeEndpoint_End,
+        )?;
+        let read = |r: IUIAutomationTextRange| -> Result<String> {
+            let s = r.GetText(32769)?;
+            ensure!(s.len() < 32769, "Editor is too large to verify safely.");
+            Ok(s.to_string())
+        };
+        Ok((read(before)?, read(after)?))
+    }
+}
+fn stamp(parts: &(String, String)) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    parts.hash(&mut h);
+    h.finish()
+}
+fn native_stamp(hwnd: HWND) -> Result<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let length = send(hwnd, WM_GETTEXTLENGTH, 0, 0)?;
+    ensure!(length <= 1_048_576, "Editor is too large to verify safely.");
+    let mut units = vec![0u16; length + 1];
+    ensure!(
+        send(hwnd, WM_GETTEXT, units.len(), units.as_mut_ptr() as isize)? == length,
+        "Editor changed during verification."
+    );
+    let mut h = DefaultHasher::new();
+    units.hash(&mut h);
+    native_caret(hwnd)?.hash(&mut h);
+    Ok(h.finish())
 }
 
 pub(super) struct Destination {
     focus: Focus,
     web: Option<IUIAutomationElement>,
+    pub(super) prepared: Option<super::composition::Composition>,
+    expected: std::cell::Cell<u64>,
 }
 
 pub(super) struct Caret {
@@ -182,14 +392,9 @@ impl Destination {
     pub fn is_web(&self) -> bool {
         self.web.is_some()
     }
-    pub fn caret(&self) -> Result<Caret> {
+    pub fn caret(&self, uia: &IUIAutomation) -> Result<Caret> {
         let (native_offset, web) = if let Some(el) = &self.web {
-            unsafe {
-                let text: IUIAutomationTextPattern = el.GetCurrentPatternAs(UIA_TextPatternId)?;
-                let selection = text.GetSelection()?;
-                ensure!(selection.Length()? == 1, "Unknown browser caret.");
-                (None, Some((el.clone(), selection.GetElement(0)?)))
-            }
+            unsafe { (None, Some((el.clone(), editor_ranges(uia, el)?.1))) }
         } else {
             (Some(native_caret(self.focus.field)?), None)
         };
@@ -204,7 +409,9 @@ impl Destination {
         if self.focus != original.focus {
             return false;
         }
-        let Ok(next) = self.caret() else { return false };
+        let Ok(next) = self.caret(uia) else {
+            return false;
+        };
         match (&original.web, &next.web) {
             (None, None) => original.native_offset == next.native_offset,
             (Some((a, pos)), Some((b, now))) => unsafe {
@@ -228,7 +435,16 @@ impl Destination {
     }
 
     pub fn capture(uia: &IUIAutomation) -> Result<Self> {
-        let focus = Focus::current()?;
+        Self::capture_at(uia, Focus::current()?, || {
+            Ok(unsafe { uia.GetFocusedElement()? })
+        })
+    }
+
+    fn capture_at(
+        uia: &IUIAutomation,
+        focus: Focus,
+        focused: impl FnOnce() -> Result<IUIAutomationElement>,
+    ) -> Result<Self> {
         let field = class(focus.field);
         let web = if matches!(
             field.as_str(),
@@ -238,15 +454,45 @@ impl Destination {
             None
         } else {
             ensure!(
-                class(focus.top).starts_with("chrome_widgetwin_"),
-                "This app does not expose a supported text field."
+                field.starts_with("chrome_widgetwin_") || field == "chrome_renderwidgethosthwnd",
+                "No supported text input window. Use Start in Stolas Captions and copy the transcript manually."
             );
-            Some(unsafe { web_edit(uia, focus.pid) }.context("Cannot verify browser field")?)
+            Some(unsafe { web_edit(uia, focus, focused()?) }.context("Cannot verify editor")?)
         };
-        Ok(Self { focus, web })
+        let prepared = if web.is_none() && field.starts_with("richedit") {
+            super::composition::Composition::open(focus.field)?
+        } else {
+            None
+        };
+        let expected = match &web {
+            Some(el) => stamp(&unsafe { editor_parts(uia, el) }?),
+            None if prepared.is_some() => 0,
+            None => native_stamp(focus.field)?,
+        };
+        Ok(Self {
+            focus,
+            web,
+            prepared,
+            expected: expected.into(),
+        })
     }
 
-    fn verify(&self, uia: &IUIAutomation) -> Result<()> {
+    pub(super) fn verify_draft(&self, uia: &IUIAutomation) -> Result<()> {
+        self.verify(uia)?;
+        if let Some(el) = &self.web {
+            ensure!(
+                stamp(&unsafe { editor_parts(uia, el) }?) == self.expected.get(),
+                "Editor text or caret changed; draft cancelled."
+            );
+        } else if self.prepared.is_none() {
+            ensure!(
+                native_stamp(self.focus.field)? == self.expected.get(),
+                "Editor or caret changed; draft cancelled."
+            );
+        }
+        Ok(())
+    }
+    pub(super) fn verify(&self, uia: &IUIAutomation) -> Result<()> {
         ensure!(
             Focus::current()? == self.focus,
             "Focus changed; delivery cancelled."
@@ -254,8 +500,11 @@ impl Destination {
         if let Some(original) = &self.web {
             unsafe {
                 ensure!(
-                    uia.CompareElements(original, &web_edit(uia, self.focus.pid)?)?
-                        .as_bool(),
+                    uia.CompareElements(
+                        original,
+                        &web_edit(uia, self.focus, uia.GetFocusedElement()?)?
+                    )?
+                    .as_bool(),
                     "Browser focus changed; delivery cancelled."
                 );
             }
@@ -266,27 +515,76 @@ impl Destination {
     }
 
     pub fn insert(&self, uia: &IUIAutomation, text: &str, valid: impl Fn() -> bool) -> Result<()> {
+        self.insert_verified(uia, text, valid, || self.verify(uia))
+    }
+
+    fn insert_verified(
+        &self,
+        uia: &IUIAutomation,
+        text: &str,
+        valid: impl Fn() -> bool,
+        verify: impl Fn() -> Result<()>,
+    ) -> Result<()> {
         ensure!(
             !text.chars().any(char::is_control),
             "Cannot insert control characters into a text field."
         );
-        self.verify(uia)?;
+        verify()?;
         ensure!(valid(), "Shortcut cancelled before insertion.");
-        if self.web.is_some() {
+        if let Some(el) = &self.web {
+            let mut expected = unsafe { editor_parts(uia, el) }?;
+            ensure!(
+                stamp(&expected) == self.expected.get(),
+                "Editor text or caret changed before delivery. Nothing inserted."
+            );
+            // A single BR is Chromium's placeholder in an empty rich editor.
+            // It may disappear on the first edit. Never discard a real draft suffix.
+            let blank_paragraph =
+                expected.0.is_empty() && matches!(expected.1.as_str(), "\n" | "\r\n");
+            expected.0.push_str(text);
             // Never route input through the desktop's changing foreground window.
             for ch in text.chars() {
-                self.verify(uia)?;
+                verify()?;
                 ensure!(valid(), "Shortcut cancelled before insertion.");
                 for &mut unit in ch.encode_utf16(&mut [0; 2]) {
                     send(self.focus.field, WM_CHAR, unit as usize, 1)?;
                 }
             }
+            let start = std::time::Instant::now();
+            loop {
+                verify()?;
+                ensure!(valid(), "Shortcut cancelled during confirmation.");
+                let observed = unsafe { editor_parts(uia, el) }?;
+                let same = |a: &str, b: &str| {
+                    a == b || a.replace('\u{a0}', " ") == b.replace('\u{a0}', " ")
+                };
+                if same(&expected.0, &observed.0)
+                    && (same(&expected.1, &observed.1) || blank_paragraph && observed.1.is_empty())
+                {
+                    self.expected.set(stamp(&observed));
+                    break;
+                }
+                ensure!(
+                    start.elapsed() < std::time::Duration::from_millis(500),
+                    "Editor did not confirm the full insertion. Check the draft; nothing was retried."
+                );
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
         } else {
+            ensure!(
+                native_stamp(self.focus.field)? == self.expected.get(),
+                "Editor or caret changed before insertion."
+            );
             insert_native(self.focus.field, text, || {
-                self.verify(uia)?;
+                verify()?;
                 ensure!(valid(), "Shortcut cancelled before insertion.");
+                ensure!(
+                    native_stamp(self.focus.field)? == self.expected.get(),
+                    "Editor changed before insertion."
+                );
                 Ok(())
             })?;
+            self.expected.set(native_stamp(self.focus.field)?);
         }
         Ok(())
     }
@@ -296,6 +594,381 @@ impl Destination {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETSEL};
+
+    #[test]
+    #[ignore = "requires tools/private_composer.py, never runs on the input desktop"]
+    fn isolated_contenteditable() -> Result<()> {
+        use windows::Win32::System::Com::*;
+        use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
+        let expected = std::env::var("STOLAS_COMPOSER_DESKTOP")?;
+        let pid = std::env::var("STOLAS_COMPOSER_PID")?.parse::<u32>()?;
+        let path = std::env::var("STOLAS_COMPOSER_RESULT")?;
+        let run = || unsafe {
+            let desk = GetThreadDesktop(GetCurrentThreadId());
+            let mut name = [0u16; 128];
+            let mut len = 0;
+            ensure!(
+                GetUserObjectInformationW(desk, UOI_NAME, name.as_mut_ptr().cast(), 256, &mut len)
+                    != 0
+            );
+            ensure!(
+                expected.starts_with("StolasComposer")
+                    && String::from_utf16_lossy(&name[..(len as usize / 2) - 1]) == expected,
+                "Not the private fixture desktop"
+            );
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            unsafe extern "system" fn visit(hwnd: HWND, arg: isize) -> i32 {
+                unsafe {
+                    let pair = &mut *(arg as *mut (u32, HWND));
+                    let mut id = 0;
+                    GetWindowThreadProcessId(hwnd, &mut id);
+                    if id == pair.0
+                        && IsWindowVisible(hwnd) != 0
+                        && GetAncestor(hwnd, GA_ROOT) == hwnd
+                    {
+                        let mut title = [0u16; 128];
+                        let n = GetWindowTextW(hwnd, title.as_mut_ptr(), 128);
+                        if !String::from_utf16_lossy(&title[..n as usize])
+                            .contains("Stolas isolated composer")
+                        {
+                            return 1;
+                        }
+                        pair.1 = hwnd;
+                        return 0;
+                    }
+                    1
+                }
+            }
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(18);
+            let mut stages = String::from("host not visible");
+            let (focus, el) = loop {
+                let mut pair: (u32, HWND) = (pid, std::ptr::null_mut());
+                EnumDesktopWindows(desk, Some(visit), (&raw mut pair) as isize);
+                if !pair.1.is_null() {
+                    let mut gui = GUITHREADINFO {
+                        cbSize: size_of::<GUITHREADINFO>() as u32,
+                        ..Default::default()
+                    };
+                    let tid = GetWindowThreadProcessId(pair.1, std::ptr::null_mut());
+                    stages = format!("top={} no keyboard focus", class(pair.1));
+                    if GetGUIThreadInfo(tid, &mut gui) != 0
+                        && !gui.hwndFocus.is_null()
+                        && GetAncestor(gui.hwndFocus, GA_ROOT) == pair.1
+                    {
+                        let f = Focus {
+                            top: pair.1,
+                            field: gui.hwndFocus,
+                            pid,
+                        };
+                        let root =
+                            uia.ElementFromHandle(windows::Win32::Foundation::HWND(pair.1))?;
+                        let all =
+                            root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                        let mut found = None;
+                        stages = format!(
+                            "top={} field={} nodes={}",
+                            class(pair.1),
+                            class(gui.hwndFocus),
+                            all.Length()?
+                        );
+                        for i in 0..all.Length()? {
+                            let e = all.GetElement(i)?;
+                            if e.CurrentName()?.to_string() == "Synthetic composer" {
+                                stages.push_str(&format!(
+                                    " composer focus={}",
+                                    e.CurrentHasKeyboardFocus()?.as_bool()
+                                ));
+                            }
+                            if e.CurrentName()?.to_string() == "Synthetic composer"
+                                && e.CurrentHasKeyboardFocus()?.as_bool()
+                            {
+                                found = Some(e);
+                                break;
+                            }
+                        }
+                        if let Some(e) = found {
+                            break (f, e);
+                        }
+                    }
+                }
+                ensure!(
+                    std::time::Instant::now() < until,
+                    "Private browser did not expose a focused synthetic composer: {stages}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(120));
+            };
+            let metadata = format!(
+                "top={} field={} type={} role={} framework={} same_pid={} value={} text={}",
+                class(focus.top),
+                class(focus.field),
+                el.CurrentControlType()?.0,
+                el.CurrentAriaRole()?,
+                el.CurrentFrameworkId()?,
+                el.CurrentProcessId()? as u32 == pid,
+                el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .is_ok(),
+                el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    .is_ok()
+            );
+            let mode = std::env::var("STOLAS_COMPOSER_CASE")?;
+            if mode == "capabilities" {
+                let unicode = send(focus.field, WM_UNICHAR, 0xffff, 0)?;
+                return Ok(format!(
+                    "{metadata}; WM_UNICHAR advertised={}",
+                    unicode != 0
+                ));
+            }
+            let probe = match mode.as_str() {
+                "probe-alt-minus" => Some((true, 0xbdusize, 0x0cisize)),
+                "probe-f8" => Some((false, 0x77, 0x42)),
+                _ => None,
+            };
+            if let Some((alt, key, scan)) = probe {
+                // Only the disposable HWND receives these messages. This is not a
+                // substitute for physical GetAsyncKeyState on an input desktop.
+                if alt {
+                    send(focus.field, WM_SYSKEYDOWN, 0x12, 0x20380001)?;
+                }
+                send(
+                    focus.field,
+                    if alt { WM_SYSKEYDOWN } else { WM_KEYDOWN },
+                    key,
+                    1 | (scan << 16) | if alt { 1 << 29 } else { 0 },
+                )?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                loop {
+                    let root =
+                        uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                    let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                    if (0..all.Length()?).any(|i| {
+                        all.GetElement(i)
+                            .and_then(|e| e.CurrentName())
+                            .is_ok_and(|s| s.to_string() == "Fixture key down")
+                    }) {
+                        break;
+                    }
+                    ensure!(
+                        std::time::Instant::now() < until,
+                        "Fixture did not observe the requested key + modifier state; inconclusive"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            }
+            let dest = Destination::capture_at(&uia, focus, || Ok(el.clone()));
+            if matches!(mode.as_str(), "selection" | "password" | "readonly") {
+                let failed = dest.err().context("Unsafe fixture was accepted")?;
+                let reason = format!("{failed:#}").to_lowercase();
+                let required = match mode.as_str() {
+                    "password" => "protected",
+                    "selection" => "selecting",
+                    _ => "read-only",
+                };
+                ensure!(reason.contains(required), "Unexpected refusal: {reason}");
+                return Ok(format!("{mode} refused before capture"));
+            }
+            let dest = dest.with_context(|| format!("admission: {metadata}"))?;
+            let parts = editor_parts(&uia, &el).context("initial snapshot")?;
+            if mode == "focus-change" {
+                let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                let button = (0..all.Length()?)
+                    .filter_map(|i| all.GetElement(i).ok())
+                    .find(|e| e.CurrentName().is_ok_and(|s| s.to_string() == "Send"))
+                    .context("Missing fixture button")?;
+                button.SetFocus()?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while el.CurrentHasKeyboardFocus()?.as_bool() {
+                    ensure!(
+                        std::time::Instant::now() < until,
+                        "Fixture focus did not move"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ensure!(web_edit(&uia, focus, el.clone()).is_err());
+                return Ok("Transient focus change rejected before delivery".into());
+            }
+            if mode == "composition-fallback" {
+                use windows::core::{GUID, IUnknown, Interface};
+                let legacy: IUIAutomationLegacyIAccessiblePattern =
+                    el.GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId)?;
+                if let Ok(accessible) = legacy.GetIAccessible() {
+                    let mut raw = std::ptr::null_mut();
+                    let supported = accessible
+                        .query(
+                            &GUID::from_u128(0xa59aa09a_7011_4b65_939d_32b1fb5547e3),
+                            &mut raw,
+                        )
+                        .is_ok();
+                    if supported {
+                        drop(IUnknown::from_raw(raw));
+                    }
+                    ensure!(
+                        !supported,
+                        "Host exposes IA2 EditableText; re-evaluate write support"
+                    );
+                }
+                // Only the opt-in test inspects the renderer's native model.
+                ensure!(
+                    super::super::composition::Composition::open(focus.field)?.is_none(),
+                    "Host exposes TOM; re-evaluate capability"
+                );
+                let mut b = super::super::indicator::Indicator::new()?;
+                for _ in 0..3 {
+                    b.update(Some((super::super::Phase::Listening, focus.field)))?;
+                    ensure!(b.visible_label() == "Hold to type");
+                    ensure!(
+                        editor_parts(&uia, &el)? == parts,
+                        "Indicator changed the host document"
+                    );
+                    b.update(None)?;
+                }
+            }
+            ensure!(
+                mode == "empty"
+                    || mode == "chip"
+                    || (parts.0.replace('\u{a0}', " ") == "Before "
+                        && parts.1.replace('\u{a0}', " ") == " after"),
+                "Synthetic initial caret is not in the middle: {:?}",
+                parts
+            );
+            let insert = |chunk: &str| {
+                dest.insert_verified(
+                    &uia,
+                    chunk,
+                    || true,
+                    || {
+                        let mut gui = GUITHREADINFO {
+                            cbSize: size_of::<GUITHREADINFO>() as u32,
+                            ..Default::default()
+                        };
+                        ensure!(
+                            GetGUIThreadInfo(
+                                GetWindowThreadProcessId(focus.top, std::ptr::null_mut()),
+                                &mut gui
+                            ) != 0
+                                && gui.hwndFocus == focus.field
+                        );
+                        web_edit(&uia, focus, el.clone())?;
+                        Ok(())
+                    },
+                )
+            };
+            if mode == "live-toggle" {
+                let edge = |down| {
+                    send(
+                        focus.field,
+                        if down { WM_KEYDOWN } else { WM_KEYUP },
+                        0x77,
+                        if down {
+                            0x420001
+                        } else {
+                            0xc0420001u32 as isize
+                        },
+                    )
+                };
+                edge(true)?;
+                edge(false)?;
+                let report = super::super::tests::live_toggle_audio(
+                    |chunk, whole, stopped| {
+                        if stopped {
+                            edge(true)?;
+                            edge(false)?;
+                        }
+                        insert(chunk)?;
+                        let root =
+                            uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                        let expected =
+                            format!("DOM {}: Before {whole} after", if stopped { 2 } else { 1 });
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                        loop {
+                            let nodes =
+                                root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                            if (0..nodes.Length()?).any(|i| {
+                                nodes
+                                    .GetElement(i)
+                                    .and_then(|e| e.CurrentName())
+                                    .is_ok_and(|s| s.to_string() == expected)
+                            }) {
+                                break;
+                            }
+                            ensure!(
+                                std::time::Instant::now() < until,
+                                "Missing independent DOM receipt"
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(15));
+                        }
+                        Ok(())
+                    },
+                    true,
+                )?;
+                return Ok(report);
+            }
+            let delivery = insert("café");
+            if mode == "ignored" {
+                let err = delivery
+                    .err()
+                    .context("Ignored input reported as a successful insertion")?;
+                ensure!(format!("{err:#}").contains("did not confirm"));
+                ensure!(
+                    editor_parts(&uia, &el)? == parts,
+                    "Rejected input changed existing text"
+                );
+                return Ok("Ignored character messages did not produce a success receipt".into());
+            }
+            delivery.context("delivery")?;
+            if probe.is_some() {
+                insert(" aquí")?;
+            }
+            let receipt = |name: &str| -> Result<()> {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                loop {
+                    let root =
+                        uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                    let all = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                    if (0..all.Length()?).any(|i| {
+                        all.GetElement(i)
+                            .and_then(|e| e.CurrentName())
+                            .is_ok_and(|s| s.to_string() == name)
+                    }) {
+                        break;
+                    }
+                    ensure!(
+                        std::time::Instant::now() < deadline,
+                        "DOM receipt or no-submit check failed"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                Ok(())
+            };
+            receipt("Verified synthetic insertion")?;
+            if let Some((alt, key, scan)) = probe {
+                send(
+                    focus.field,
+                    if alt { WM_SYSKEYUP } else { WM_KEYUP },
+                    key,
+                    1 | (scan << 16) | (3 << 30) | if alt { 1 << 29 } else { 0 },
+                )?;
+                if alt {
+                    send(focus.field, WM_SYSKEYUP, 0x12, 0xc0380001)?;
+                }
+                receipt("Released without duplication")?;
+                return Ok(format!(
+                    "{mode}: two DOM insertions confirmed before targeted keyup, intact afterwards; physical keyboard untouched"
+                ));
+            }
+            Ok(metadata)
+        };
+        let result: Result<String> = run();
+        std::fs::write(
+            path,
+            match &result {
+                Ok(m) => format!("Verified: {m}"),
+                Err(e) => format!("{e:#}"),
+            },
+        )?;
+        result.map(|_| ())
+    }
 
     #[test]
     fn capacity_refuses_whole_chunk_without_touching_existing_text() -> Result<()> {
@@ -348,7 +1021,8 @@ mod tests {
                 result.is_err() && length == 3,
                 "Partial insert acknowledged"
             );
-            insert_native(field, "ñ", || Ok(())).context("Exact-fit insert")?;
+            let inserted = insert_native(field, "ñ", || Ok(()));
+            inserted.context("Exact-fit insert")?;
             let mut out = [0u16; 5];
             send(field, WM_GETTEXT, out.len(), out.as_mut_ptr() as isize)?;
             assert_eq!(String::from_utf16(&out[..4])?, "añbc");
@@ -395,6 +1069,15 @@ mod tests {
             assert_eq!(observed[..70_000], long[..70_000]);
             assert_eq!(&observed[70_000..], &[b'o' as u16, b'k' as u16, 0]);
             let style = unsafe { GetWindowLongW(field, GWL_STYLE) };
+            for restricted in [ES_PASSWORD, ES_READONLY] {
+                unsafe {
+                    SetWindowLongW(field, GWL_STYLE, style | restricted);
+                }
+                assert!(
+                    native_edit(field).is_err(),
+                    "Protected fields must not start a hold"
+                );
+            }
             unsafe {
                 SetWindowLongW(field, GWL_STYLE, style | ES_UPPERCASE);
             }

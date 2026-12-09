@@ -65,12 +65,38 @@ pub fn load() -> Result<u8> {
 pub fn save(n: u8) -> Result<()> {
     save_value(path()?, &n.to_string())
 }
-fn save_value(file: PathBuf, value: &str) -> Result<()> {
+pub(crate) fn save_value(file: PathBuf, value: &str) -> Result<()> {
     fs::create_dir_all(file.parent().unwrap())?;
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, value)?;
     fs::rename(tmp, file)?;
     Ok(())
+}
+pub fn sound_enabled() -> Result<bool> {
+    match fs::read_to_string(crate::profile::directory()?.join("shortcut-sounds.txt")) {
+        Ok(v) => Ok(v.trim().parse()?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+pub fn save_sound(enabled: bool) -> Result<()> {
+    save_value(
+        crate::profile::directory()?.join("shortcut-sounds.txt"),
+        if enabled { "true" } else { "false" },
+    )
+}
+pub fn save_source(source: &crate::targets::AudioSource) -> Result<()> {
+    save_value(
+        crate::profile::directory()?.join("shortcut-source.txt"),
+        &source.identity(),
+    )
+}
+pub fn load_source() -> Result<Option<crate::targets::AudioSource>> {
+    match fs::read_to_string(crate::profile::directory()?.join("shortcut-source.txt")) {
+        Ok(v) => crate::targets::AudioSource::restore(v.trim()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 pub fn apply(win: HWND, n: u8) -> Result<()> {
     ensure!((70..=100).contains(&n), "opacity outside readable range");

@@ -165,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "stolas-captions"
-version = "0.11.0"
+version = "0.15.1"
 dependencies = [
  "anyhow",
  "libloading",

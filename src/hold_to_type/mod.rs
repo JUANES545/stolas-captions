@@ -1,11 +1,15 @@
+mod composition;
+mod cues;
 mod destination;
-mod indicator;
+pub(crate) mod indicator;
 #[cfg(test)]
 mod tests;
+mod wave;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use destination::Destination;
 use indicator::{Indicator, Phase};
+
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -32,15 +36,47 @@ use windows_sys::Win32::{
 
 const FRAME: u64 = 625; // 100 ns units per 16 kHz sample
 const SECOND: u64 = 10_000_000;
-const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+-";
+const DEFAULT_SHORTCUT: &str = "F8";
 
-fn clock() -> u64 {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Hold,
+    Toggle,
+}
+impl Mode {
+    fn browser_ready(self, active: bool, own: bool, keys_clear: bool) -> bool {
+        keys_clear && (!active || self == Self::Toggle && own)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hold => "Hold",
+            Self::Toggle => "Toggle",
+        }
+    }
+    fn action(self, active: bool, press: bool, down: bool) -> (bool, bool) {
+        match self {
+            Self::Hold => (active && down && !press, press && down),
+            Self::Toggle => (active && !press, !active && press),
+        }
+    }
+}
+
+pub(crate) fn clock() -> u64 {
     let (mut ticks, mut freq) = (0, 0);
     unsafe {
         QueryPerformanceCounter(&mut ticks);
         QueryPerformanceFrequency(&mut freq);
     }
+
     (ticks as u128 * SECOND as u128 / freq as u128) as u64
+}
+
+fn distinct_tap(previous: &mut Option<u32>, stamp: u32) -> bool {
+    if previous.is_some_and(|last| stamp.wrapping_sub(last) < 20) {
+        return false;
+    }
+    *previous = Some(stamp);
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -139,7 +175,9 @@ impl Binding {
     }
 
     fn held(self) -> bool {
-        let down = |k| unsafe { GetAsyncKeyState(k) < 0 };
+        self.held_with(|k| unsafe { GetAsyncKeyState(k) < 0 })
+    }
+    fn held_with(self, down: impl Fn(i32) -> bool) -> bool {
         down(self.key as i32)
             && [
                 (MOD_CONTROL, VK_CONTROL),
@@ -152,7 +190,7 @@ impl Binding {
 }
 
 struct Ticket {
-    valid: AtomicBool,
+    valid: Arc<AtomicBool>,
 }
 type Tag = Arc<Ticket>;
 struct Hold {
@@ -163,13 +201,27 @@ struct Hold {
     packets: VecDeque<(u64, Vec<u8>)>,
     pcm: Vec<u8>,
     last_voice: u64,
+    segment: u64,
+    preview_bytes: usize,
+    compose: bool,
 }
 
 #[derive(Default)]
 struct State {
+    panel: indicator::Options,
+    level: wave::Level,
+    placing: bool,
+    recovery: Option<String>,
     holds: VecDeque<Hold>,
     notes: Vec<String>,
     output: Option<mpsc::Sender<Delivery>>,
+    selected: Option<crate::targets::AudioSource>,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+    requested: bool,
+    ready: bool,
+    draining: bool,
+    muted: bool,
+    tickets: Vec<Weak<AtomicBool>>,
 }
 
 #[derive(Clone, Default)]
@@ -178,8 +230,22 @@ pub struct Source(Arc<Mutex<State>>);
 pub struct Clip {
     tag: Tag,
     pub pcm: Vec<u8>,
+    pub provisional: bool,
+    generation: u64,
 }
+pub struct ClipKey(Weak<Ticket>, u64, usize);
 impl Clip {
+    pub fn key(&self) -> ClipKey {
+        ClipKey(Arc::downgrade(&self.tag), self.generation, self.pcm.len())
+    }
+    pub fn matches(&self, key: &ClipKey) -> bool {
+        key.0.ptr_eq(&Arc::downgrade(&self.tag))
+            && self.generation == key.1
+            && self.pcm.len() == key.2
+    }
+    pub fn cancel(&self) {
+        self.tag.valid.store(false, Ordering::Release);
+    }
     pub fn is_valid(&self) -> bool {
         self.tag.valid.load(Ordering::Acquire)
     }
@@ -188,19 +254,161 @@ impl Clip {
     pub(crate) fn fixture(pcm: Vec<u8>) -> Self {
         Self {
             tag: Arc::new(Ticket {
-                valid: AtomicBool::new(true),
+                valid: Arc::new(AtomicBool::new(true)),
             }),
             pcm,
+            provisional: false,
+            generation: 0,
         }
     }
 }
 struct Delivery {
     tag: Tag,
     text: String,
+    provisional: bool,
+    generation: u64,
     reply: mpsc::SyncSender<Result<()>>,
 }
 
 impl Source {
+    fn cue(&self, start: bool) {
+        if let Err(e) = cues::enqueue(self, start) {
+            self.note(e.to_string());
+        }
+    }
+    pub fn preview_sounds(&self) -> Result<()> {
+        cues::enqueue(self, true)?;
+        cues::enqueue(self, false)
+    }
+    pub fn panel(&self, options: indicator::Options, placing: bool) {
+        let mut s = self.0.lock().unwrap();
+        s.panel = options;
+        s.placing = placing;
+    }
+    fn retain_unconfirmed(&self, words: String, error: &anyhow::Error) {
+        let mut s = self.0.lock().unwrap();
+        s.recovery = Some(words);
+        s.notes.push(format!(
+            "{error:#} Check the draft. Settings → Recover text."
+        ));
+        if let Some(notify) = &s.notify {
+            notify();
+        }
+    }
+    pub fn take_recovery(&self) -> Option<String> {
+        self.0.lock().unwrap().recovery.take()
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_press(&self) -> Result<()> {
+        self.accept(
+            Arc::new(Ticket {
+                valid: Arc::new(AtomicBool::new(true)),
+            }),
+            self.timestamp(),
+            false,
+        )
+    }
+    pub fn setup(&self, notify: impl Fn() + Send + Sync + 'static) {
+        self.0.lock().unwrap().notify = Some(Arc::new(notify));
+    }
+    pub fn select(&self, target: Option<crate::targets::AudioSource>) {
+        let mut s = self.0.lock().unwrap();
+        if s.selected.as_ref().map(|t| t.identity()) != target.as_ref().map(|t| t.identity()) {
+            for h in &s.holds {
+                h.tag.valid.store(false, Ordering::Release);
+            }
+            s.requested = false;
+        }
+        s.selected = target;
+    }
+    fn accept(&self, tag: Tag, now: u64, compose: bool) -> Result<()> {
+        let mut s = self.0.lock().unwrap();
+        ensure!(!s.placing, "Save the indicator position before dictating.");
+        s.level = wave::Level::default();
+        ensure!(
+            s.selected.as_ref().is_some_and(|t| t.open_window().is_ok()),
+            "Choose an audio source"
+        );
+        ensure!(!s.draining, "Finishing the previous hold.");
+        s.tickets.retain(|w| w.strong_count() != 0);
+        s.tickets.push(Arc::downgrade(&tag.valid));
+        s.holds.push_back(Hold {
+            tag,
+            start: now,
+            confirmed: now,
+            closed: false,
+            packets: VecDeque::new(),
+            pcm: Vec::new(),
+            last_voice: 0,
+            segment: 0,
+            preview_bytes: 0,
+            compose,
+        });
+        s.requested = true;
+        if let Some(n) = &s.notify {
+            n();
+        }
+        Ok(())
+    }
+    pub fn mute(&self, mute: bool) {
+        self.0.lock().unwrap().muted = mute;
+    }
+    pub fn events(&self) -> (bool, Vec<String>) {
+        let mut s = self.0.lock().unwrap();
+        (
+            std::mem::take(&mut s.requested)
+                && s.holds
+                    .iter()
+                    .any(|h| !h.closed && h.tag.valid.load(Ordering::Acquire)),
+            std::mem::take(&mut s.notes),
+        )
+    }
+    fn note(&self, message: String) {
+        let mut s = self.0.lock().unwrap();
+        s.notes.push(message);
+        if let Some(n) = &s.notify {
+            n();
+        }
+    }
+    pub fn held(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .holds
+            .iter()
+            .any(|h| !h.closed && h.tag.valid.load(Ordering::Acquire))
+    }
+    pub fn ready(&self) {
+        self.0.lock().unwrap().ready = true;
+    }
+    pub fn finish_if_empty(&self) -> bool {
+        let mut s = self.0.lock().unwrap();
+        if s.holds.is_empty() {
+            s.ready = false;
+            s.draining = true;
+            true
+        } else {
+            false
+        }
+    }
+    pub fn seal(&self, failed: bool) {
+        let mut s = self.0.lock().unwrap();
+        for h in s.holds.iter().filter(|h| !h.closed) {
+            h.tag.valid.store(false, Ordering::Release);
+        }
+        if failed {
+            for flag in s.tickets.iter().filter_map(Weak::upgrade) {
+                flag.store(false, Ordering::Release);
+            }
+        }
+        s.holds.clear();
+        s.ready = false;
+        s.draining = true;
+        s.requested = false;
+    }
+    pub fn finished(&self) {
+        self.0.lock().unwrap().draining = false;
+    }
     pub fn packet(&self, stamp: u64, bytes: &[u8]) {
         let end = stamp + (bytes.len() / 2) as u64 * FRAME;
         for h in &mut self.0.lock().unwrap().holds {
@@ -215,6 +423,9 @@ impl Source {
 
     pub fn drain(&self, now: u64, finish: bool) -> (Vec<Clip>, Vec<String>) {
         let mut s = self.0.lock().unwrap();
+        let mut level = s.level;
+        let meter = s.panel.wave && !s.placing;
+        let clock = std::time::Instant::now();
         let mut clips = Vec::new();
         s.holds.retain_mut(|h| {
             if !h.tag.valid.load(Ordering::Acquire) {
@@ -226,6 +437,9 @@ impl Source {
                 let to = ((h.confirmed.saturating_sub(*stamp) / FRAME) as usize).min(frames);
                 if to > from {
                     let part = &bytes[from * 2..to * 2];
+                    if meter && !h.closed {
+                        level.packet(part, clock);
+                    }
                     if super::audio::has_signal(part) {
                         h.last_voice = *stamp + to as u64 * FRAME;
                     }
@@ -253,19 +467,43 @@ impl Source {
                     clips.push(Clip {
                         tag: h.tag.clone(),
                         pcm: std::mem::take(&mut h.pcm),
+                        provisional: false,
+                        generation: h.segment,
                     });
                 } else {
                     h.pcm.clear();
                 }
                 h.last_voice = 0;
+                h.segment += 1;
+                h.preview_bytes = 0;
             }
             !done
         });
+        s.level = level;
         (clips, std::mem::take(&mut s.notes))
     }
 
+    pub fn preview_clip(&self) -> Option<Clip> {
+        let mut s = self.0.lock().unwrap();
+        let h = s.holds.back_mut()?;
+        if !h.compose
+            || h.closed
+            || h.last_voice == 0
+            || !h.tag.valid.load(Ordering::Acquire)
+            || h.pcm.len() < h.preview_bytes + 32_000
+        {
+            return None;
+        }
+        h.preview_bytes = h.pcm.len();
+        Some(Clip {
+            tag: h.tag.clone(),
+            pcm: h.pcm.clone(),
+            provisional: true,
+            generation: h.segment,
+        })
+    }
     pub fn deliver(&self, clip: Clip, text: String) -> Result<()> {
-        if text.is_empty() || !clip.tag.valid.load(Ordering::Acquire) {
+        if !clip.tag.valid.load(Ordering::Acquire) {
             return Ok(());
         }
         let tx = self.0.lock().unwrap().output.clone();
@@ -274,6 +512,8 @@ impl Source {
             tx.send(Delivery {
                 tag: clip.tag,
                 text,
+                provisional: clip.provisional,
+                generation: clip.generation,
                 reply,
             })
             .map_err(|_| anyhow!("Shortcut disarmed before delivery."))?;
@@ -292,6 +532,7 @@ impl Source {
 pub struct Controller {
     file: PathBuf,
     binding: Mutex<String>,
+    mode: Cell<Mode>,
     source: Source,
     worker: Mutex<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>>,
 }
@@ -305,15 +546,40 @@ impl Controller {
             Err(e) => return Err(e.into()),
         };
         Binding::parse(&binding)?;
+        let mode = match fs::read_to_string(file.with_file_name("dictation-mode.txt")) {
+            Ok(s) => match s.trim() {
+                "Hold" => Mode::Hold,
+                "Toggle" => Mode::Toggle,
+                _ => bail!("Invalid saved dictation mode."),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Mode::Hold,
+            Err(e) => return Err(e.into()),
+        };
         Ok(Self {
             file,
             binding: Mutex::new(binding),
+            mode: Cell::new(mode),
             source: Source::default(),
             worker: Mutex::new(None),
         })
     }
     pub fn source(&self) -> Source {
         self.source.clone()
+    }
+    pub fn mode(&self) -> Mode {
+        self.mode.get()
+    }
+    pub fn set_mode(&self, mode: Mode) -> Result<()> {
+        ensure!(
+            self.worker.lock().unwrap().is_none(),
+            "Disarm the shortcut before changing mode."
+        );
+        crate::preferences::save_value(
+            self.file.with_file_name("dictation-mode.txt"),
+            mode.label(),
+        )?;
+        self.mode.set(mode);
+        Ok(())
     }
     pub fn binding(&self) -> String {
         self.binding.lock().unwrap().clone()
@@ -363,8 +629,9 @@ impl Controller {
             let (ready, result) = mpsc::sync_channel(1);
             let stop = Arc::new(AtomicBool::new(false));
             let (flag, source) = (stop.clone(), self.source());
+            let mode = self.mode.get();
             let handle = thread::spawn(move || {
-                if let Err(e) = listen(binding, &source, flag, &ready) {
+                if let Err(e) = listen(binding, mode, &source, flag, &ready) {
                     let _ = ready.send(Err(e));
                 }
             });
@@ -410,17 +677,39 @@ struct Entry {
     wrote: bool,
     pending: String,
     pending_tag: Option<Tag>,
+    sounded: bool,
+    composition: Option<composition::Composition>,
+    next_segment: u64,
+    leading_space: Option<bool>,
+}
+// Consume the held interval once. Decoder, browser delivery and key repeat
+// can outlive it; none of them is a second release.
+fn release_cue(
+    active: &mut Option<Tag>,
+    down: bool,
+    repeated_press: bool,
+    captured: bool,
+    same_focus: bool,
+    muted: bool,
+) -> bool {
+    let Some(tag) = active.take() else {
+        return false;
+    };
+    !down
+        && !repeated_press
+        && captured
+        && same_focus
+        && tag.valid.load(Ordering::Acquire)
+        && !muted
 }
 fn phase_for(ticket: &Weak<Ticket>, active: Option<&Tag>, same_focus: bool) -> Option<Phase> {
     let tag = ticket.upgrade()?;
     if !same_focus || !tag.valid.load(Ordering::Acquire) {
         return None;
     }
-    Some(if active.is_some_and(|a| Arc::ptr_eq(a, &tag)) {
-        Phase::Listening
-    } else {
-        Phase::Finishing
-    })
+    active
+        .is_some_and(|a| Arc::ptr_eq(a, &tag))
+        .then_some(Phase::Listening)
 }
 struct Com;
 impl Drop for Com {
@@ -433,6 +722,7 @@ impl Drop for Com {
 
 fn listen(
     binding: Binding,
+    mode: Mode,
     src: &Source,
     stop: Arc<AtomicBool>,
     ready: &mpsc::SyncSender<Result<()>>,
@@ -469,12 +759,19 @@ fn listen(
     let mut entries = Vec::<Entry>::new();
     let mut last_insert = None;
     let mut active: Option<Tag> = None;
+    let mut started = std::time::Instant::now();
+    let mut inspected = started;
+    let mut previous_tap = None;
     while !stop.load(Ordering::Acquire) {
         let mut msg = MSG::default();
         let mut press = false;
         while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
             if msg.message == WM_HOTKEY && msg.wParam == 1 {
+                if mode == Mode::Toggle && !distinct_tap(&mut previous_tap, msg.time) {
+                    continue;
+                }
                 press = true;
+                break; // MOD_NOREPEAT supplies one message per physical press; do not collapse two taps.
             } else {
                 unsafe {
                     DispatchMessageW(&msg);
@@ -489,26 +786,49 @@ fn listen(
                 return true;
             }
             if tag.valid.swap(false, Ordering::AcqRel) {
-                src.0
-                    .lock()
-                    .unwrap()
-                    .notes
-                    .push("Focus changed; pending delivery cancelled.".into());
+                src.note("Focus changed; pending delivery cancelled.".into());
             }
             false
         });
         let now = clock();
         let down = (active.is_some() || press) && binding.held();
+        let (continuing, start) = mode.action(active.is_some(), press, down);
+        if mode == Mode::Hold && press && !down {
+            src.note("Shortcut released before the editor could be checked.".into());
+        }
         if let Some(tag) = active.as_ref() {
-            let keep = down && !press && tag.valid.load(Ordering::Acquire);
-            if let Some(h) = src
-                .0
-                .lock()
-                .unwrap()
-                .holds
-                .iter_mut()
-                .find(|h| Arc::ptr_eq(&h.tag, tag))
-            {
+            if continuing && inspected.elapsed() >= Duration::from_millis(250) {
+                inspected = std::time::Instant::now();
+                let check = (|| -> Result<()> {
+                    ensure!(
+                        mode != Mode::Toggle || started.elapsed() < Duration::from_secs(300),
+                        "Toggle dictation timed out after five minutes."
+                    );
+                    ensure!(src.held(), "Capture stopped.");
+                    let source = src
+                        .0
+                        .lock()
+                        .unwrap()
+                        .selected
+                        .clone()
+                        .context("Choose an audio source")?;
+                    source.open_window()?;
+                    entries
+                        .iter()
+                        .find(|e| e.tag.ptr_eq(&Arc::downgrade(tag)))
+                        .context("Editor lost focus.")?
+                        .target
+                        .verify(&uia)
+                })();
+                if let Err(e) = check
+                    && tag.valid.swap(false, Ordering::AcqRel)
+                {
+                    src.note(format!("Dictation cancelled: {e:#}"));
+                }
+            }
+            let keep = continuing && tag.valid.load(Ordering::Acquire);
+            let mut s = src.0.lock().unwrap();
+            if let Some(h) = s.holds.iter_mut().find(|h| Arc::ptr_eq(&h.tag, tag)) {
                 if keep {
                     h.confirmed = now;
                 } else {
@@ -516,37 +836,79 @@ fn listen(
                 }
             }
             if !keep {
-                active = None;
+                let entry = entries.iter().find(|e| e.tag.ptr_eq(&Arc::downgrade(tag)));
+                let captured = s.ready || entry.is_some_and(|e| e.sounded);
+                let same_focus = entry.is_some_and(|e| e.epoch == FOCUS_EPOCH.get());
+                let muted = s.muted;
+                if !s.ready {
+                    s.holds.retain(|h| !Arc::ptr_eq(&h.tag, tag));
+                }
+                drop(s);
+                let ended = if mode == Mode::Toggle {
+                    press
+                } else {
+                    !down && !press
+                };
+                if !captured && ended && same_focus {
+                    src.note("Dictation ended before audio capture was ready.".into());
+                }
+                if release_cue(&mut active, !ended, false, captured, same_focus, muted) {
+                    // Capture may have become ready since the last monitor tick.
+                    if entry.is_some_and(|e| !e.sounded) {
+                        src.cue(true);
+                    }
+                    src.cue(false);
+                }
             }
         }
-        if press && down {
+        if start {
             let epoch = FOCUS_EPOCH.get();
+            if !src
+                .0
+                .lock()
+                .unwrap()
+                .selected
+                .as_ref()
+                .is_some_and(|t| t.open_window().is_ok())
+            {
+                src.note("Choose an audio source".into());
+                continue;
+            }
             let tag = Arc::new(Ticket {
-                valid: AtomicBool::new(true),
-            });
-            src.0.lock().unwrap().holds.push_back(Hold {
-                tag: tag.clone(),
-                start: now,
-                confirmed: now,
-                closed: false,
-                packets: VecDeque::new(),
-                pcm: Vec::new(),
-                last_voice: 0,
+                valid: Arc::new(AtomicBool::new(true)),
             });
             match Destination::capture(&uia) {
-                Ok(target)
-                    if epoch == FOCUS_EPOCH.get() && binding.held() && {
-                        #[cfg(test)]
-                        {
-                            target.belongs_to(tests::FIXTURE_PID.load(Ordering::Acquire))
-                        }
-                        #[cfg(not(test))]
-                        {
-                            true
-                        }
-                    } =>
+                Ok(mut target)
+                    if epoch == FOCUS_EPOCH.get()
+                        && (mode == Mode::Toggle || binding.held())
+                        && {
+                            #[cfg(test)]
+                            {
+                                target.belongs_to(tests::FIXTURE_PID.load(Ordering::Acquire))
+                            }
+                            #[cfg(not(test))]
+                            {
+                                true
+                            }
+                        } =>
                 {
+                    if mode == Mode::Hold && !binding.held() {
+                        src.note("Shortcut released before capture.".into());
+                        continue;
+                    }
+                    if let Err(e) = target.verify_draft(&uia) {
+                        src.note(format!("Cannot start dictation: {e:#}"));
+                        continue;
+                    }
+                    if let Err(e) = src.accept(tag.clone(), now, target.prepared.is_some()) {
+                        src.note(e.to_string());
+                        continue;
+                    }
                     entries.push(Entry {
+                        composition: target.prepared.take(),
+                        next_segment: 0,
+                        leading_space: None,
+                        sounded: false,
                         tag: Arc::downgrade(&tag),
                         target,
                         epoch,
@@ -555,25 +917,47 @@ fn listen(
                         pending_tag: None,
                     });
                     active = Some(tag);
+                    started = std::time::Instant::now();
+                    inspected = started;
                 }
                 Err(e) => {
                     tag.valid.store(false, Ordering::Release);
-                    src.0.lock().unwrap().notes.push(format!("{e:#}"));
+                    src.note(format!("{e:#}"));
                 }
                 _ => {
                     tag.valid.store(false, Ordering::Release);
+                    src.note("Editor changed or shortcut released before capture.".into());
                 }
             }
         }
+        let (ready_now, muted) = {
+            let s = src.0.lock().unwrap();
+            (s.ready, s.muted)
+        };
+        if ready_now
+            && let Some(tag) = &active
+            && let Some(entry) = entries
+                .iter_mut()
+                .find(|e| e.tag.ptr_eq(&Arc::downgrade(tag)))
+            && !entry.sounded
+        {
+            entry.sounded = true;
+            if !muted {
+                src.cue(true);
+            }
+        }
         if let Some(badge) = indicator.as_mut() {
-            // Entries own only weak tickets. The capture tail, a queued decode or a pending
-            // browser insert keeps Finishing alive; the badge must never extend that lifetime.
+            let (options, level) = {
+                let s = src.0.lock().unwrap();
+                (s.panel, s.level)
+            };
+            badge.configure(options, level);
             let next = entries.iter().rev().find_map(|e| {
                 phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
                     .map(|phase| (phase, e.target.field()))
             });
             if let Err(e) = badge.update(next) {
-                src.0.lock().unwrap().notes.push(e.to_string());
+                src.note(e.to_string());
                 indicator = None;
             }
         }
@@ -583,8 +967,58 @@ fn listen(
                 .find(|e| e.tag.ptr_eq(&Arc::downgrade(&d.tag)))
             {
                 let words = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if d.generation < entry.next_segment
+                    || !d.tag.valid.load(Ordering::Acquire)
+                    || d.provisional
+                        && (!active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &d.tag))
+                            || mode == Mode::Hold && !binding.held())
+                {
+                    let _ = d.reply.send(Ok(()));
+                    continue;
+                }
+                if let Some(c) = entry.composition.as_mut() {
+                    let adjacent = last_insert.as_ref().is_some_and(|(epoch, caret)| {
+                        *epoch == entry.epoch && entry.target.continues(&uia, caret)
+                    });
+                    let space = *entry.leading_space.get_or_insert(entry.wrote || adjacent);
+                    let chunk = if space && !words.is_empty() {
+                        format!(" {words}")
+                    } else {
+                        words.clone()
+                    };
+                    let result = c.revise(&chunk, !d.provisional, || {
+                        ensure!(
+                            !stop.load(Ordering::Acquire)
+                                && entry.epoch == FOCUS_EPOCH.get()
+                                && d.tag.valid.load(Ordering::Acquire),
+                            "Focus changed; draft cancelled."
+                        );
+                        entry.target.verify(&uia)
+                    });
+                    if result.is_err() {
+                        d.tag.valid.store(false, Ordering::Release);
+                    } else if !d.provisional {
+                        entry.wrote |= !words.is_empty();
+                        entry.leading_space = None;
+                        entry.next_segment = d.generation + 1;
+                        last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
+                    }
+                    let _ = d.reply.send(result);
+                    continue;
+                }
+                if d.provisional {
+                    let _ = d
+                        .reply
+                        .send(Err(anyhow!("Editor does not support live composition.")));
+                    continue;
+                }
+                entry.next_segment = d.generation + 1;
+                if words.is_empty() {
+                    let _ = d.reply.send(Ok(()));
+                    continue;
+                }
                 // Chromium can discard WM_CHAR while Ctrl/Alt is physically down.
-                // Buffer text (not audio), then revalidate and insert on release.
+                // Queue confirmed text until physical keys and the logical mode permit insertion.
                 if entry.target.is_web() {
                     if entry.pending.len() + words.len() + 1 > 32_768 {
                         d.tag.valid.store(false, Ordering::Release);
@@ -620,7 +1054,7 @@ fn listen(
                     d.tag.valid.store(false, Ordering::Release);
                 } else {
                     entry.wrote = true;
-                    last_insert = entry.target.caret().ok().map(|pos| (entry.epoch, pos));
+                    last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
                 }
                 result
             } else {
@@ -628,35 +1062,51 @@ fn listen(
             };
             let _ = d.reply.send(result);
         }
-        if active.is_none()
-            && ![VK_CONTROL, VK_MENU, VK_SHIFT]
+        for entry in &mut entries {
+            let Some(tag) = entry.pending_tag.as_ref() else {
+                continue;
+            };
+            let keys_clear = || {
+                ![
+                    binding.key as i32,
+                    VK_CONTROL as i32,
+                    VK_MENU as i32,
+                    VK_SHIFT as i32,
+                    VK_LWIN as i32,
+                    VK_RWIN as i32,
+                ]
                 .iter()
-                .any(|&k| unsafe { GetAsyncKeyState(k as i32) < 0 })
-        {
-            for entry in &mut entries {
-                let Some(tag) = entry.pending_tag.take() else {
-                    continue;
-                };
-                let mut words = std::mem::take(&mut entry.pending);
-                if entry.wrote
-                    || last_insert.as_ref().is_some_and(|(epoch, caret)| {
-                        *epoch == entry.epoch && entry.target.continues(&uia, caret)
-                    })
-                {
-                    words.insert(0, ' ');
-                }
-                let result = entry.target.insert(&uia, &words, || {
-                    !stop.load(Ordering::Acquire)
-                        && entry.epoch == FOCUS_EPOCH.get()
-                        && tag.valid.load(Ordering::Acquire)
-                });
-                if let Err(e) = result {
-                    tag.valid.store(false, Ordering::Release);
-                    src.0.lock().unwrap().notes.push(format!("{e:#}"));
-                } else {
-                    entry.wrote = true;
-                    last_insert = entry.target.caret().ok().map(|pos| (entry.epoch, pos));
-                }
+                .any(|&k| unsafe { GetAsyncKeyState(k) < 0 })
+            };
+            if !mode.browser_ready(
+                active.is_some(),
+                active.as_ref().is_some_and(|t| Arc::ptr_eq(t, tag)),
+                keys_clear(),
+            ) {
+                continue;
+            }
+            let tag = tag.clone();
+            entry.pending_tag = None;
+            let mut words = std::mem::take(&mut entry.pending);
+            if entry.wrote
+                || last_insert.as_ref().is_some_and(|(epoch, caret)| {
+                    *epoch == entry.epoch && entry.target.continues(&uia, caret)
+                })
+            {
+                words.insert(0, ' ');
+            }
+            let result = entry.target.insert(&uia, &words, || {
+                !stop.load(Ordering::Acquire)
+                    && keys_clear()
+                    && entry.epoch == FOCUS_EPOCH.get()
+                    && tag.valid.load(Ordering::Acquire)
+            });
+            if let Err(e) = result {
+                tag.valid.store(false, Ordering::Release);
+                src.retain_unconfirmed(words, &e);
+            } else {
+                entry.wrote = true;
+                last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
             }
         }
         thread::sleep(Duration::from_millis(4));

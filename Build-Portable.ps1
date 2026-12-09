@@ -38,6 +38,7 @@ try {
     Copy-Item 'models\ggml-base.bin','target\release\StolasCaptions.exe','README.md','WHISPER-NOTICES.txt' -Destination $out
     [void][IO.Directory]::CreateDirectory((Join-Path $out 'licenses'))
     Copy-Item 'assets\fonts\Manrope-OFL.txt' (Join-Path $out 'licenses')
+    Copy-Item 'assets\SiriWave-MIT.txt' (Join-Path $out 'licenses')
     & .\Get-Translation.ps1
     $vad = Join-Path $out 'ggml-silero-v6.2.0.bin'
     if (!(Test-Path $vad)) {

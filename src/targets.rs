@@ -29,11 +29,48 @@ pub enum AudioSource {
 }
 
 impl AudioSource {
+    pub fn identity(&self) -> String {
+        match self {
+            Self::EntirePc => "pc".into(),
+            Self::Window(t) => format!("window {} {} {}", t.pid, t.created, t.window),
+        }
+    }
+    pub fn restore(id: &str) -> Result<Option<Self>> {
+        if id == "pc" {
+            return Ok(Some(Self::EntirePc));
+        }
+        let fields: Vec<_> = id.split_whitespace().collect();
+        let ["window", pid, birth, window] = fields.as_slice() else {
+            anyhow::bail!("Invalid saved audio source");
+        };
+        let mut t = Target {
+            pid: pid.parse()?,
+            created: birth.parse()?,
+            window: window.parse()?,
+            title: String::new(),
+        };
+        let allowed = allowed_pids()?;
+        if t.pid == 0
+            || t.pid == std::process::id()
+            || (!allowed.is_empty() && !allowed.contains(&t.pid))
+            || t.open().is_err()
+            || unsafe { IsWindowVisible(t.hwnd()) } == 0
+        {
+            return Ok(None);
+        }
+        let mut title = [0u16; 512];
+        let n = unsafe { GetWindowTextW(t.hwnd(), title.as_mut_ptr(), title.len() as i32) };
+        if n == 0 {
+            return Ok(None);
+        }
+        t.title = String::from_utf16_lossy(&title[..n as usize]);
+        Ok(Some(Self::Window(t)))
+    }
     pub fn loopback_tree(&self) -> (u32, bool) {
         match self {
             Self::Window(target) => (target.pid, true),
             // WASAPI exclusion is independent of the playback endpoint. This
-            // app does not render audio; exclude its own process tree.
+            // app's own process tree (including shortcut sounds) is excluded.
             Self::EntirePc => (std::process::id(), false),
         }
     }
@@ -129,13 +166,16 @@ pub fn exited(handle: &OwnedHandle) -> Result<bool> {
     }
 }
 
-pub fn list() -> Result<Vec<Target>> {
+fn allowed_pids() -> Result<Vec<u32>> {
     // A caller may restrict its own chooser, e.g. for a controlled presentation.
     // Filter before querying titles or opening processes; malformed filters fail closed.
-    let allowed = std::env::args()
+    std::env::args()
         .filter_map(|s| s.strip_prefix("--window-pid=").map(str::to_owned))
-        .map(|s| s.parse::<u32>())
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|s| Ok(s.parse::<u32>()?))
+        .collect()
+}
+pub fn list() -> Result<Vec<Target>> {
+    let allowed = allowed_pids()?;
     struct Enumeration {
         allowed: Vec<u32>,
         items: Vec<Target>,
