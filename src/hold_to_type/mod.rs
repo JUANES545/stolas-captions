@@ -243,6 +243,18 @@ impl Clip {
             && self.generation == key.1
             && self.pcm.len() == key.2
     }
+    pub(crate) fn follows(&self, key: &ClipKey) -> bool {
+        key.0.ptr_eq(&Arc::downgrade(&self.tag)) && key.1.checked_add(1) == Some(self.generation)
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_prefix(&self, len: usize) -> Self {
+        Self {
+            tag: self.tag.clone(),
+            generation: self.generation,
+            pcm: self.pcm[..len].to_vec(),
+            provisional: true,
+        }
+    }
     pub fn cancel(&self) {
         self.tag.valid.store(false, Ordering::Release);
     }
@@ -271,6 +283,39 @@ struct Delivery {
 }
 
 impl Source {
+    #[cfg(test)]
+    pub(crate) fn replay_interval(
+        &self,
+        pcm: &[u8],
+        start: usize,
+        end: usize,
+    ) -> Result<Vec<(usize, Clip)>> {
+        let timestamp = |byte: usize| SECOND + (byte / 2) as u64 * FRAME;
+        self.select(Some(crate::targets::AudioSource::EntirePc));
+        self.accept(Clip::fixture(Vec::new()).tag, timestamp(start), false)?;
+        let mut clips = Vec::new();
+        for (i, frame) in pcm.chunks(640).enumerate() {
+            let from = i * 640;
+            let at = from + frame.len();
+            self.packet(timestamp(from), frame);
+            let mut s = self.0.lock().unwrap();
+            let h = s.holds.back_mut().unwrap();
+            h.confirmed = timestamp(at.clamp(start, end));
+            h.closed = at >= end;
+            drop(s);
+            let done = at >= end;
+            clips.extend(
+                self.drain(timestamp(at), done)
+                    .0
+                    .into_iter()
+                    .map(|c| (at, c)),
+            );
+            if done {
+                break;
+            }
+        }
+        Ok(clips)
+    }
     fn cue(&self, start: bool) {
         if let Err(e) = cues::enqueue(self, start) {
             self.note(e.to_string());
@@ -461,7 +506,9 @@ impl Source {
             let done = finish || (h.closed && now.saturating_sub(h.confirmed) >= SECOND / 5);
             if done
                 || h.pcm.len() >= 4 * 32_000
-                || (h.last_voice != 0 && h.confirmed.saturating_sub(h.last_voice) >= SECOND / 2)
+                || (h.last_voice != 0
+                    && h.confirmed.saturating_sub(h.last_voice)
+                        >= super::audio::PAUSE.as_millis() as u64 * SECOND / 1000)
             {
                 if super::audio::has_signal(&h.pcm) {
                     clips.push(Clip {

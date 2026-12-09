@@ -11,8 +11,7 @@ try {
         # Use the same linker family for import libraries and the final PE import table.
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = '-C dlltool=llvm-dlltool.exe -C linker=rust-lld.exe -C linker-flavor=ld.lld'
     }
-    cargo build --release --locked
-    if ($LASTEXITCODE) { throw 'Cargo Release build failed.' }
+    & .\Build-ReleaseBinary.ps1
     $out = Join-Path $PSScriptRoot 'portable-streaming'
     $engine = Join-Path $out 'engine'
     [void][IO.Directory]::CreateDirectory($engine)
@@ -39,6 +38,10 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $out 'licenses'))
     Copy-Item 'assets\fonts\Manrope-OFL.txt' (Join-Path $out 'licenses')
     Copy-Item 'assets\SiriWave-MIT.txt' (Join-Path $out 'licenses')
+    Copy-Item 'docs\third-party.md' (Join-Path $out 'licenses')
+    [void][IO.Directory]::CreateDirectory((Join-Path $out 'docs\media'))
+    Copy-Item 'docs\install.md','docs\technical.md','docs\third-party.md' (Join-Path $out 'docs')
+    Copy-Item 'docs\media\stolas-captions-poster.jpg' (Join-Path $out 'docs\media')
     & .\Get-Translation.ps1
     $vad = Join-Path $out 'ggml-silero-v6.2.0.bin'
     if (!(Test-Path $vad)) {

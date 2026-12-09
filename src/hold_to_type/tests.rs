@@ -1,5 +1,18 @@
 use super::*;
 #[test]
+fn language_hint_requires_the_immediately_preceding_segment_of_this_hold() {
+    let mut clip = Clip::fixture(vec![1; 10]);
+    let first = clip.key();
+    assert!(!clip.follows(&first));
+    clip.generation = 1;
+    assert!(clip.follows(&first));
+    let other = Clip::fixture(vec![1; 10]);
+    assert!(!clip.follows(&other.key()));
+    assert!(!other.follows(&clip.key()));
+    clip.generation = 2;
+    assert!(!clip.follows(&first));
+}
+#[test]
 fn stable_browser_segments_can_arrive_between_toggle_presses() {
     for mode in [Mode::Toggle, Mode::Hold] {
         assert!(!mode.browser_ready(true, true, false));
@@ -50,13 +63,24 @@ pub(super) fn live_toggle_audio(
     let mut boundaries = Vec::new();
     let mut stamp = SECOND;
     // One pause boundary, a continuous four-second passage, then a short stop tail.
-    let stream = [
-        phrase.clone(),
-        vec![0; 19_200],
-        phrase.iter().copied().cycle().take(128_000).collect(),
-        phrase.clone(),
-    ]
-    .concat();
+    let stream = if let Some(dir) = std::env::var_os("STOLAS_DEMO_DIR") {
+        [
+            phrase.clone(),
+            vec![0; 19_200],
+            fs::read(PathBuf::from(&dir).join("es.pcm"))?,
+            vec![0; 19_200],
+            phrase.clone(),
+        ]
+        .concat()
+    } else {
+        [
+            phrase.clone(),
+            vec![0; 19_200],
+            phrase.iter().copied().cycle().take(128_000).collect(),
+            phrase.clone(),
+        ]
+        .concat()
+    };
     for frame in stream.chunks(3200).chain(std::iter::once(&[][..])) {
         let stopping = frame.is_empty();
         if stopping {

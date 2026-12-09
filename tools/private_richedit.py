@@ -20,7 +20,22 @@ def host(root):
     pythoncom.OleInitialize()
     lib = ctypes.WinDLL("msftedit")
     hwnd = win32gui.CreateWindowEx(0, "RICHEDIT50W", "Before  after",
-                                    0x40000004, 0, 0, 220, 45, -3, 0, 0, None)
+                                    0x50000004, 0, 0, 920, 160, -3, 0, 0, None)
+    if "STOLAS_DEMO_DIR" in os.environ:
+        import win32ui
+        from PIL import Image
+        font=win32ui.CreateFont({"name":"Segoe UI","height":-27,"weight":400})
+        win32gui.SendMessage(hwnd,0x30,font.GetSafeHandle(),1)
+        def capture(h,msg,wp,lp):
+            if msg!=0x8051:return win32gui.CallWindowProc(old,h,msg,wp,lp)
+            ref=win32gui.GetDC(h);dc=win32ui.CreateDCFromHandle(ref);mem=dc.CreateCompatibleDC()
+            bmp=win32ui.CreateBitmap();bmp.CreateCompatibleBitmap(dc,920,160);mem.SelectObject(bmp)
+            win32gui.SendMessage(h,0x318,mem.GetSafeHdc(),4|8)
+            im=Image.frombuffer('RGB',(920,160),bmp.GetBitmapBits(True),'raw','BGRX',0,1)
+            im.save(Path(os.environ["STOLAS_DEMO_DIR"])/f"native-{wp}.png")
+            mem.DeleteDC();win32gui.DeleteObject(bmp.GetHandle());win32gui.ReleaseDC(h,ref)
+            return 1
+        old=win32gui.SetWindowLong(hwnd,-4,capture)
     win32gui.SendMessage(hwnd, 0x00B1, 7, 7)
     (root/"field").write_text(str(hwnd))
     win32gui.PumpMessages()

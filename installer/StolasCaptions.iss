@@ -4,8 +4,8 @@
 AppId={code:SetupId}
 UsePreviousLanguage=no
 AppName=Stolas Captions
-AppVersion=0.15.1
-VersionInfoVersion=0.15.1.0
+AppVersion=0.16.2
+VersionInfoVersion=0.16.2.0
 VersionInfoProductName=Stolas Captions
 VersionInfoDescription=Stolas Captions Setup
 SetupIconFile=..\assets\stolas\stolas.ico
@@ -17,7 +17,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.20348
 OutputDir=..\dist
-OutputBaseFilename=StolasCaptions-0.15.1-Setup
+OutputBaseFilename=StolasCaptions-0.16.2-Setup
 Compression=lzma2/fast
 SolidCompression=no
 CloseApplications=no
@@ -35,6 +35,7 @@ Source: "..\portable-streaming\ggml-silero-v6.2.0.bin"; DestDir: "{app}"; Flags:
 Source: "..\portable-streaming\engine\*.dll"; DestDir: "{app}\engine"; Flags: ignoreversion
 Source: "..\portable-streaming\translation\*"; DestDir: "{app}\translation"; Flags: ignoreversion recursesubdirs
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\portable-streaming\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs
 Source: "..\WHISPER-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\portable-streaming\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion
 

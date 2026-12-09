@@ -570,6 +570,52 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "file-only release media fixture; requires the packaged offline engines"]
+    fn release_caption_frame() -> Result<()> {
+        let out = PathBuf::from(std::env::var("STOLAS_DEMO_DIR")?);
+        let decoded = fs::read_to_string(out.join("decoded.txt"))?;
+        let (text, translated) = decoded
+            .trim_end()
+            .split_once('\n')
+            .ok_or_else(|| anyhow::anyhow!("Missing translated fixture"))?;
+        for (name, pair) in [
+            ("english", None),
+            (
+                "bilingual",
+                Some((TranslationPosition::Below, translated.trim())),
+            ),
+        ] {
+            let (w, h) = (970, 190);
+            let mut s = Surface::render_pair(
+                w,
+                h,
+                144,
+                CaptionStyle::default(),
+                2,
+                &text,
+                false,
+                false,
+                false,
+                pair,
+            )?;
+            let mut rgba = Vec::with_capacity((4 * w * h) as usize);
+            for &p in s.pixels().iter() {
+                let a = p >> 24;
+                let channel = |shift: u32| {
+                    if a == 0 {
+                        0
+                    } else {
+                        (((p >> shift) & 255) * 255 / a).min(255) as u8
+                    }
+                };
+                rgba.extend([channel(16), channel(8), channel(0), a as u8]);
+            }
+            fs::write(out.join(format!("{name}.rgba")), rgba)?;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn composited_caption_on_synthetic_backgrounds() -> Result<()> {
         let (w, h) = (700, 145);
         let s = CaptionStyle::default();
