@@ -854,6 +854,56 @@ mod tests {
                     },
                 )
             };
+            if mode == "live-toggle" {
+                let edge = |down| {
+                    send(
+                        focus.field,
+                        if down { WM_KEYDOWN } else { WM_KEYUP },
+                        0x77,
+                        if down {
+                            0x420001
+                        } else {
+                            0xc0420001u32 as isize
+                        },
+                    )
+                };
+                edge(true)?;
+                edge(false)?;
+                let report = super::super::tests::live_toggle_audio(
+                    |chunk, whole, stopped| {
+                        if stopped {
+                            edge(true)?;
+                            edge(false)?;
+                        }
+                        insert(chunk)?;
+                        let root =
+                            uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                        let expected =
+                            format!("DOM {}: Before {whole} after", if stopped { 2 } else { 1 });
+                        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                        loop {
+                            let nodes =
+                                root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                            if (0..nodes.Length()?).any(|i| {
+                                nodes
+                                    .GetElement(i)
+                                    .and_then(|e| e.CurrentName())
+                                    .is_ok_and(|s| s.to_string() == expected)
+                            }) {
+                                break;
+                            }
+                            ensure!(
+                                std::time::Instant::now() < until,
+                                "Missing independent DOM receipt"
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(15));
+                        }
+                        Ok(())
+                    },
+                    true,
+                )?;
+                return Ok(report);
+            }
             let delivery = insert("café");
             if mode == "ignored" {
                 let err = delivery

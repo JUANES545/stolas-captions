@@ -1,4 +1,14 @@
 use super::*;
+#[test]
+fn stable_browser_segments_can_arrive_between_toggle_presses() {
+    for mode in [Mode::Toggle, Mode::Hold] {
+        assert!(!mode.browser_ready(true, true, false));
+        assert_eq!(mode.browser_ready(true, true, true), mode == Mode::Toggle);
+        assert!(!mode.browser_ready(true, false, true));
+        assert!(!mode.browser_ready(false, false, false));
+        assert!(mode.browser_ready(false, false, true));
+    }
+}
 use std::{
     process::{Child, Command},
     time::Instant,
@@ -6,6 +16,95 @@ use std::{
 use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
 use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL};
 pub(super) static FIXTURE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+// Only called by the private desktop hosts. Capture and keyboard state are simulated;
+// packet clipping, segmentation, ASR and the receiving editor are real.
+pub(super) fn live_toggle_audio(
+    mut append: impl FnMut(&str, &str, bool) -> Result<()>,
+    web: bool,
+) -> Result<String> {
+    use crate::engine::{Engine, Language};
+    let pcm = fs::read(std::env::var("STOLAS_TOGGLE_PCM")?)?;
+    let voice = pcm.chunks_exact(320).collect::<Vec<_>>();
+    let first = voice
+        .iter()
+        .position(|f| crate::audio::has_signal(f))
+        .context("Silent fixture")?;
+    let last = voice
+        .iter()
+        .rposition(|f| crate::audio::has_signal(f))
+        .unwrap();
+    let phrase = voice[first..=last].concat();
+    ensure!(phrase.len() < 96_000, "Use a short fixture phrase");
+    let mode = Mode::Toggle;
+    ensure!(
+        mode.action(false, true, true) == (false, true)
+            && mode.action(true, false, false) == (true, false)
+    );
+    let source = Source::default();
+    source.select(Some(crate::targets::AudioSource::EntirePc));
+    source.accept(hold(0, 0).tag, SECOND, false)?;
+    let mut engine =
+        Engine::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("portable-streaming"))?;
+    let mut text = String::new();
+    let mut boundaries = Vec::new();
+    let mut stamp = SECOND;
+    // One pause boundary, a continuous four-second passage, then a short stop tail.
+    let stream = [
+        phrase.clone(),
+        vec![0; 19_200],
+        phrase.iter().copied().cycle().take(128_000).collect(),
+        phrase.clone(),
+    ]
+    .concat();
+    for frame in stream.chunks(3200).chain(std::iter::once(&[][..])) {
+        let stopping = frame.is_empty();
+        if stopping {
+            ensure!(
+                boundaries.len() >= 2,
+                "Fewer than two live receipts before second F8"
+            );
+            ensure!(mode.action(true, true, true) == (false, false));
+            source.0.lock().unwrap().holds[0].closed = true;
+        } else {
+            source.packet(stamp, frame);
+            stamp += (frame.len() / 2) as u64 * FRAME;
+            source.0.lock().unwrap().holds[0].confirmed = stamp;
+        }
+        for clip in source.drain(stamp, stopping).0 {
+            ensure!(!clip.provisional);
+            let words = engine
+                .decode(&clip.pcm, Some(Language::Spanish), None, "")?
+                .1
+                .require_clean()?;
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            if words.is_empty() {
+                continue;
+            }
+            ensure!(
+                !web || mode.browser_ready(!stopping, !stopping, true),
+                "Stable ASR segment blocked until second F8"
+            );
+            let chunk = if text.is_empty() {
+                words
+            } else {
+                format!(" {words}")
+            };
+            text.push_str(&chunk);
+            append(&chunk, &text, stopping)?;
+            boundaries.push((clip.generation, (stamp - SECOND) / 10_000, stopping));
+        }
+    }
+    ensure!(
+        text.contains('é') || text.contains('í') || text.contains('á'),
+        "Expected accented Spanish receipt"
+    );
+    ensure!(
+        boundaries.last().is_some_and(|b| b.2) && source.drain(stamp, true).0.is_empty(),
+        "Missing or duplicate stop tail"
+    );
+    Ok(format!("generation/audio-ms/after-stop: {boundaries:?}"))
+}
 
 #[test]
 fn indicator_follows_only_the_active_hold_even_before_capture_is_ready() {

@@ -166,7 +166,7 @@ mod tests {
         let name = std::env::var("STOLAS_RICH_DESKTOP")?;
         let hwnd = std::env::var("STOLAS_RICH_HWND")?.parse::<usize>()?
             as windows_sys::Win32::Foundation::HWND;
-        let result = (|| unsafe {
+        let result: Result<String> = (|| unsafe {
             let mut buf = [0u16; 128];
             let mut len = 0;
             ensure!(
@@ -189,10 +189,24 @@ mod tests {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             let mut c = Composition::open(hwnd)?.context("No external TOM interface")?;
             let read = || -> String {
-                let mut text = [0u16; 128];
-                let n = SendMessageW(hwnd, WM_GETTEXT, 128, text.as_mut_ptr() as isize);
+                let mut text = [0u16; 1024];
+                let n = SendMessageW(hwnd, WM_GETTEXT, text.len(), text.as_mut_ptr() as isize);
                 String::from_utf16_lossy(&text[..n as usize])
             };
+            if std::env::var_os("STOLAS_TOGGLE_PCM").is_some() {
+                let report = super::super::tests::live_toggle_audio(
+                    |chunk, whole, _| {
+                        c.revise(chunk, true, || Ok(()))?;
+                        ensure!(
+                            read() == format!("Before {whole} after"),
+                            "Missing native editor receipt"
+                        );
+                        Ok(())
+                    },
+                    false,
+                )?;
+                return Ok(report);
+            }
             let binding = super::super::Binding::parse("Alt+-")?.unwrap();
             for (words, final_text) in [("casa", false), ("café", false), ("café aquí", true)] {
                 let simulated_hold = binding.held_with(|k| {
@@ -249,15 +263,15 @@ mod tests {
                     && read() == edited,
                 "Focus change ignored"
             );
-            Ok(())
+            Ok("RichEdit A/B/C confirmed across processes; moved caret rejected.".into())
         })();
         std::fs::write(
             std::env::var("STOLAS_RICH_RESULT")?,
             match &result {
-                Ok(()) => "RichEdit A/B/C confirmed across processes; moved caret rejected.".into(),
+                Ok(report) => report.clone(),
                 Err(e) => format!("{e:#}"),
             },
         )?;
-        result
+        result.map(|_| ())
     }
 }

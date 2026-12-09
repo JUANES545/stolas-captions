@@ -44,6 +44,9 @@ pub enum Mode {
     Toggle,
 }
 impl Mode {
+    fn browser_ready(self, active: bool, own: bool, keys_clear: bool) -> bool {
+        keys_clear && (!active || self == Self::Toggle && own)
+    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Hold => "Hold",
@@ -1015,7 +1018,7 @@ fn listen(
                     continue;
                 }
                 // Chromium can discard WM_CHAR while Ctrl/Alt is physically down.
-                // Buffer text (not audio), then revalidate and insert on release.
+                // Queue confirmed text until physical keys and the logical mode permit insertion.
                 if entry.target.is_web() {
                     if entry.pending.len() + words.len() + 1 > 32_768 {
                         d.tag.valid.store(false, Ordering::Release);
@@ -1059,36 +1062,51 @@ fn listen(
             };
             let _ = d.reply.send(result);
         }
-        if active.is_none()
-            && unsafe { GetAsyncKeyState(binding.key as i32) >= 0 }
-            && ![VK_CONTROL, VK_MENU, VK_SHIFT]
+        for entry in &mut entries {
+            let Some(tag) = entry.pending_tag.as_ref() else {
+                continue;
+            };
+            let keys_clear = || {
+                ![
+                    binding.key as i32,
+                    VK_CONTROL as i32,
+                    VK_MENU as i32,
+                    VK_SHIFT as i32,
+                    VK_LWIN as i32,
+                    VK_RWIN as i32,
+                ]
                 .iter()
-                .any(|&k| unsafe { GetAsyncKeyState(k as i32) < 0 })
-        {
-            for entry in &mut entries {
-                let Some(tag) = entry.pending_tag.take() else {
-                    continue;
-                };
-                let mut words = std::mem::take(&mut entry.pending);
-                if entry.wrote
-                    || last_insert.as_ref().is_some_and(|(epoch, caret)| {
-                        *epoch == entry.epoch && entry.target.continues(&uia, caret)
-                    })
-                {
-                    words.insert(0, ' ');
-                }
-                let result = entry.target.insert(&uia, &words, || {
-                    !stop.load(Ordering::Acquire)
-                        && entry.epoch == FOCUS_EPOCH.get()
-                        && tag.valid.load(Ordering::Acquire)
-                });
-                if let Err(e) = result {
-                    tag.valid.store(false, Ordering::Release);
-                    src.retain_unconfirmed(words, &e);
-                } else {
-                    entry.wrote = true;
-                    last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
-                }
+                .any(|&k| unsafe { GetAsyncKeyState(k) < 0 })
+            };
+            if !mode.browser_ready(
+                active.is_some(),
+                active.as_ref().is_some_and(|t| Arc::ptr_eq(t, tag)),
+                keys_clear(),
+            ) {
+                continue;
+            }
+            let tag = tag.clone();
+            entry.pending_tag = None;
+            let mut words = std::mem::take(&mut entry.pending);
+            if entry.wrote
+                || last_insert.as_ref().is_some_and(|(epoch, caret)| {
+                    *epoch == entry.epoch && entry.target.continues(&uia, caret)
+                })
+            {
+                words.insert(0, ' ');
+            }
+            let result = entry.target.insert(&uia, &words, || {
+                !stop.load(Ordering::Acquire)
+                    && keys_clear()
+                    && entry.epoch == FOCUS_EPOCH.get()
+                    && tag.valid.load(Ordering::Acquire)
+            });
+            if let Err(e) = result {
+                tag.valid.store(false, Ordering::Release);
+                src.retain_unconfirmed(words, &e);
+            } else {
+                entry.wrote = true;
+                last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
             }
         }
         thread::sleep(Duration::from_millis(4));

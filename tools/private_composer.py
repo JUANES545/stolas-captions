@@ -53,6 +53,12 @@ e.oninput=report;</script>"""
         if case in ("password","readonly"):
             kind = "type=password" if case == "password" else "type=text readonly"
             html=f'<!doctype html><title>Stolas isolated composer</title><input {kind} autofocus aria-label="Synthetic composer">'
+        elif case == "live-toggle":
+            html=html.replace('e.oninput=report;',"""let taps=0,down=false;
+function state(){out.setAttribute('aria-label', submitted?'Unexpected submit':`DOM ${down?'down':taps}: ${e.textContent.replaceAll('\\u00a0',' ')}`)}
+document.addEventListener('keydown',ev=>{if(ev.code==='F8' && !ev.repeat){taps++;down=true;state()}});
+document.addEventListener('keyup',ev=>{if(ev.code==='F8'){down=false;state()}});
+e.oninput=state;""")
         elif case == "selection":
             html=html.replace("e.oninput=report;", "getSelection().extend(e.firstChild.firstChild,11);e.oninput=report;")
         elif case == "ignored":
@@ -118,5 +124,5 @@ let w;app.whenReady().then(()=>{app.setAccessibilitySupportEnabled(true);w=new B
 
 
 if __name__ == "__main__":
-    for case in ("composition-fallback","empty","insert","chip","focus-change","ignored","selection","password","readonly"):
+    for case in (sys.argv[4:] or ("composition-fallback","empty","insert","chip","focus-change","ignored","selection","password","readonly")):
         main(sys.argv[1],sys.argv[2],case,sys.argv[3] if len(sys.argv)>3 else "chromium")
