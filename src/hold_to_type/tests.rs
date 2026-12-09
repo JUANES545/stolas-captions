@@ -1,5 +1,18 @@
 use super::*;
 #[test]
+fn language_hint_requires_the_immediately_preceding_segment_of_this_hold() {
+    let mut clip = Clip::fixture(vec![1; 10]);
+    let first = clip.key();
+    assert!(!clip.follows(&first));
+    clip.generation = 1;
+    assert!(clip.follows(&first));
+    let other = Clip::fixture(vec![1; 10]);
+    assert!(!clip.follows(&other.key()));
+    assert!(!other.follows(&clip.key()));
+    clip.generation = 2;
+    assert!(!clip.follows(&first));
+}
+#[test]
 fn stable_browser_segments_can_arrive_between_toggle_presses() {
     for mode in [Mode::Toggle, Mode::Hold] {
         assert!(!mode.browser_ready(true, true, false));

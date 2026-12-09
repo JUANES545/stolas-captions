@@ -17,10 +17,13 @@ use std::{
     time::{Duration, Instant},
 };
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
+#[cfg(test)]
+mod alignment;
 
 const RATE: u32 = 16000;
 pub(crate) const SECOND: usize = RATE as usize * 2;
 const BLOCK: usize = SECOND * 20;
+pub(crate) const PAUSE: Duration = Duration::from_millis(500);
 
 struct Job {
     boundary: u64,
@@ -269,197 +272,16 @@ pub fn run(
                 Some(e) => e,
                 None => Engine::load(&root)?,
             };
-            emit(Update::Backend(engine.backend.clone()));
-            let mut context = String::new();
-            let mut context_language = None;
-            let mut draft_language = None;
-            let mut last_estimate = None;
-            let mut trusted_language = None;
-            let mut preview = Preview::default();
-            let mut last_mode = None;
-            let mut shortcut_language = None;
-            let mut last_hold_decode: Option<(crate::hold_to_type::ClipKey, Language, String)> =
-                None;
-            let mut last_empty_draft = None;
-            let mut previous_boundary = 0;
-            for job in &rx {
-                let current = boundary.load(Ordering::Acquire);
-                if job.delivery.is_none() && job.boundary != current {
-                    if !job.final_text {
-                        draft_busy.store(false, Ordering::Release);
-                    }
-                    continue;
-                }
-                let mode = *spoken
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Spoken-language setting unavailable"))?;
-                let mode_changed = last_mode.replace(mode) != Some(mode);
-                if mode_changed || previous_boundary != current {
-                    last_empty_draft = None;
-                    context.clear();
-                    context_language = None;
-                    if mode_changed {
-                        shortcut_language = None;
-                        last_hold_decode = None;
-                    }
-                    previous_boundary = current;
-                    draft_language = None;
-                    last_estimate = None;
-                    trusted_language = None;
-                    preview = Preview::default();
-                }
-                if let Some(clip) = job.delivery {
-                    if !clip.is_valid() {
-                        continue;
-                    }
-                    // A release with no additional samples needs no second model pass.
-                    let cached = last_hold_decode
-                        .take()
-                        .filter(|(k, _, _)| !clip.provisional && clip.matches(k));
-                    let decoded = if let Some((_, lang, text)) = cached {
-                        Ok((lang, Passage::Clean(text)))
-                    } else {
-                        engine.decode(
-                            &clip.pcm,
-                            mode.fixed(),
-                            shortcut_language.or(context_language),
-                            "",
-                        )
-                    };
-                    if decoded.is_err() {
-                        clip.cancel();
-                    }
-                    let (language, text) = decoded?;
-                    if clip.provisional && matches!(text, Passage::DisplayOnly(_)) {
-                        continue;
-                    }
-                    if matches!(text, Passage::DisplayOnly(_)) {
-                        clip.cancel();
-                    }
-                    let Some(text) = clean_passage(text, CaptionStage::Shortcut, &emit) else {
-                        continue;
-                    };
-                    if !clip.provisional && !text.is_empty() {
-                        shortcut_language = Some(language);
-                    }
-                    if clip.provisional {
-                        last_hold_decode = Some((clip.key(), language, text.clone()));
-                    }
-                    if let Err(e) = source.deliver(clip, text) {
-                        emit(Update::Delivery(format!("{e:#}")));
-                    }
-                    continue;
-                }
-                if job.paragraph {
-                    context.clear();
-                }
-                let emit = |update| publish(Some(job.boundary), update);
-                // A short fragment may not distinguish the languages. Wait for 1.2 s
-                // for the first estimate and always reconsider on the final passage.
-                let early = !job.final_text && job.audio.len() < SECOND * 6 / 5;
-                if early
-                    && mode.fixed().is_none()
-                    && (trusted_language.is_none() || default_ms != "600")
-                {
-                    draft_busy.store(false, Ordering::Release);
-                    continue;
-                }
-                let known = if job.final_text {
-                    None
-                } else if early {
-                    trusted_language
-                } else {
-                    draft_language
-                };
-                let window = if job.final_text {
-                    Some((0, job.audio.len(), false))
-                } else {
-                    preview.window(&job.audio)
-                };
-                let Some((start, end, cut)) = window else {
-                    draft_busy.store(false, Ordering::Release);
-                    continue;
-                };
-                let prior = last_estimate.or(context_language);
-                let (language, text) = engine.decode(
-                    &job.audio[start..end],
-                    mode.fixed().or(known),
-                    prior,
-                    if early || prior != context_language {
-                        ""
-                    } else {
-                        &context
-                    },
-                )?;
-                let stage = if job.final_text {
-                    CaptionStage::Final(job.paragraph)
-                } else {
-                    CaptionStage::Draft
-                };
-                let no_voice = matches!(text, Passage::NoVoice);
-                let empty_status = if no_voice {
-                    "Playback received; no voice detected."
-                } else {
-                    "Voice detected; no words recognized."
-                };
-                let Some(text) = clean_passage(text, stage, &emit) else {
-                    if job.final_text {
-                        preview = Preview::default();
-                        draft_language = None;
-                        last_estimate = None;
-                        trusted_language = None;
-                        context.clear();
-                    } else {
-                        preview = Preview::default();
-                        draft_busy.store(false, Ordering::Release);
-                    }
-                    continue;
-                };
-                if !early && !text.is_empty() {
-                    emit(Update::Language(language.label()));
-                }
-                if job.final_text {
-                    last_empty_draft = None;
-                    draft_language = None;
-                    last_estimate = None;
-                    preview = Preview::default();
-                    trusted_language = (engine.language_confident
-                        && job.audio.len() >= 2 * SECOND
-                        && text.split_whitespace().count() >= 3)
-                        .then_some(language);
-                    if text.is_empty() {
-                        emit(Update::Draft(String::new(), language));
-                        emit(Update::Activity(empty_status));
-                    } else {
-                        let words: Vec<_> = text.split_whitespace().collect();
-                        context = words[words.len().saturating_sub(32)..].join(" ");
-                        context_language = Some(language);
-                        emit(Update::Text(text, job.paragraph, language));
-                    }
-                } else {
-                    if text.is_empty() {
-                        if last_empty_draft.replace(empty_status) != Some(empty_status) {
-                            emit(Update::Activity(empty_status));
-                        }
-                    } else if last_empty_draft.take().is_some() {
-                        emit(Update::Activity("Receiving playback audio..."));
-                    }
-                    if !text.is_empty() && !early {
-                        last_estimate = Some(language);
-                    }
-                    if job.audio.len() >= SECOND * 2
-                        && engine.language_confident
-                        && !text.is_empty()
-                    {
-                        draft_language = Some(language);
-                    }
-                    if let Some(text) = preview.update(&text, end, cut) {
-                        emit(Update::Draft(text, language));
-                    }
-                    draft_busy.store(false, Ordering::Release);
-                }
-            }
-            Ok(())
+            decode_jobs(
+                &mut engine,
+                &rx,
+                &boundary,
+                &spoken,
+                &draft_busy,
+                default_ms,
+                &publish,
+                |clip, text| source.deliver(clip, text),
+            )
         })();
         if decoded.is_err() {
             source.seal(true);
@@ -471,6 +293,197 @@ pub fn run(
             .map_err(|_| anyhow::anyhow!("Capture worker stopped unexpectedly."))?;
         decoded.and(captured)
     })
+}
+
+fn decode_jobs(
+    engine: &mut Engine,
+    jobs: impl IntoIterator<Item = Job>,
+    boundary: &AtomicU64,
+    spoken: &std::sync::Mutex<crate::preferences::Spoken>,
+    draft_busy: &AtomicBool,
+    default_ms: &str,
+    publish: &impl Fn(Option<u64>, Update),
+    mut deliver: impl FnMut(Clip, String) -> Result<()>,
+) -> Result<()> {
+    let emit = |update| publish(None, update);
+    emit(Update::Backend(engine.backend.clone()));
+    let mut context = String::new();
+    let mut context_language = None;
+    let mut draft_language = None;
+    let mut last_estimate = None;
+    let mut trusted_language = None;
+    let mut preview = Preview::default();
+    let mut last_mode = None;
+    let mut previous_clip: Option<(crate::hold_to_type::ClipKey, Language)> = None;
+    let mut last_hold_decode: Option<(crate::hold_to_type::ClipKey, Language, String)> = None;
+    let mut last_empty_draft = None;
+    let mut previous_boundary = 0;
+    for job in jobs {
+        let current = boundary.load(Ordering::Acquire);
+        if job.delivery.is_none() && job.boundary != current {
+            if !job.final_text {
+                draft_busy.store(false, Ordering::Release);
+            }
+            continue;
+        }
+        let mode = *spoken
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Spoken-language setting unavailable"))?;
+        let mode_changed = last_mode.replace(mode) != Some(mode);
+        if mode_changed || previous_boundary != current {
+            last_empty_draft = None;
+            context.clear();
+            context_language = None;
+            previous_clip = None;
+            last_hold_decode = None;
+            previous_boundary = current;
+            draft_language = None;
+            last_estimate = None;
+            trusted_language = None;
+            preview = Preview::default();
+        }
+        if let Some(clip) = job.delivery {
+            if !clip.is_valid() {
+                continue;
+            }
+            // A release with no additional samples needs no second model pass.
+            let cached = last_hold_decode
+                .take()
+                .filter(|(k, _, _)| !clip.provisional && clip.matches(k));
+            let decoded = if let Some((_, lang, text)) = cached {
+                Ok((lang, Passage::Clean(text)))
+            } else {
+                let prev = previous_clip.as_ref().filter(|(k, _)| clip.follows(k));
+                engine.decode(&clip.pcm, mode.fixed(), prev.map(|(_, l)| *l), "")
+            };
+            if decoded.is_err() {
+                clip.cancel();
+            }
+            let (language, text) = decoded?;
+            if clip.provisional && matches!(text, Passage::DisplayOnly(_)) {
+                continue;
+            }
+            if matches!(text, Passage::DisplayOnly(_)) {
+                clip.cancel();
+            }
+            let Some(text) = clean_passage(text, CaptionStage::Shortcut, &emit) else {
+                continue;
+            };
+            if !clip.provisional && !text.is_empty() {
+                previous_clip = Some((clip.key(), language));
+            }
+            if clip.provisional {
+                last_hold_decode = Some((clip.key(), language, text.clone()));
+            }
+            if let Err(e) = deliver(clip, text) {
+                emit(Update::Delivery(format!("{e:#}")));
+            }
+            continue;
+        }
+        if job.paragraph {
+            context.clear();
+        }
+        let emit = |update| publish(Some(job.boundary), update);
+        // A short fragment may not distinguish the languages. Wait for 1.2 s
+        // for the first estimate and always reconsider on the final passage.
+        let early = !job.final_text && job.audio.len() < SECOND * 6 / 5;
+        if early && mode.fixed().is_none() && (trusted_language.is_none() || default_ms != "600") {
+            draft_busy.store(false, Ordering::Release);
+            continue;
+        }
+        let known = if job.final_text {
+            None
+        } else if early {
+            trusted_language
+        } else {
+            draft_language
+        };
+        let window = if job.final_text {
+            Some((0, job.audio.len(), false))
+        } else {
+            preview.window(&job.audio)
+        };
+        let Some((start, end, cut)) = window else {
+            draft_busy.store(false, Ordering::Release);
+            continue;
+        };
+        let prior = last_estimate.or(context_language);
+        let (language, text) = engine.decode(
+            &job.audio[start..end],
+            mode.fixed().or(known),
+            prior,
+            if early || prior != context_language {
+                ""
+            } else {
+                &context
+            },
+        )?;
+        let stage = if job.final_text {
+            CaptionStage::Final(job.paragraph)
+        } else {
+            CaptionStage::Draft
+        };
+        let no_voice = matches!(text, Passage::NoVoice);
+        let empty_status = if no_voice {
+            "Playback received; no voice detected."
+        } else {
+            "Voice detected; no words recognized."
+        };
+        let Some(text) = clean_passage(text, stage, &emit) else {
+            if job.final_text {
+                preview = Preview::default();
+                draft_language = None;
+                last_estimate = None;
+                trusted_language = None;
+                context.clear();
+            } else {
+                preview = Preview::default();
+                draft_busy.store(false, Ordering::Release);
+            }
+            continue;
+        };
+        if !early && !text.is_empty() {
+            emit(Update::Language(language.label()));
+        }
+        if job.final_text {
+            last_empty_draft = None;
+            draft_language = None;
+            last_estimate = None;
+            preview = Preview::default();
+            trusted_language = (engine.language_confident
+                && job.audio.len() >= 2 * SECOND
+                && text.split_whitespace().count() >= 3)
+                .then_some(language);
+            if text.is_empty() {
+                emit(Update::Draft(String::new(), language));
+                emit(Update::Activity(empty_status));
+            } else {
+                let words: Vec<_> = text.split_whitespace().collect();
+                context = words[words.len().saturating_sub(32)..].join(" ");
+                context_language = Some(language);
+                emit(Update::Text(text, job.paragraph, language));
+            }
+        } else {
+            if text.is_empty() {
+                if last_empty_draft.replace(empty_status) != Some(empty_status) {
+                    emit(Update::Activity(empty_status));
+                }
+            } else if last_empty_draft.take().is_some() {
+                emit(Update::Activity("Receiving playback audio..."));
+            }
+            if !text.is_empty() && !early {
+                last_estimate = Some(language);
+            }
+            if job.audio.len() >= SECOND * 2 && engine.language_confident && !text.is_empty() {
+                draft_language = Some(language);
+            }
+            if let Some(text) = preview.update(&text, end, cut) {
+                emit(Update::Draft(text, language));
+            }
+            draft_busy.store(false, Ordering::Release);
+        }
+    }
+    Ok(())
 }
 
 fn capture(
@@ -637,11 +650,7 @@ fn capture(
             if shortcut_only && source.finish_if_empty() {
                 break true;
             }
-            if !pending.is_empty()
-                && monitor
-                    .signal
-                    .is_some_and(|t| t.elapsed() >= Duration::from_millis(1100))
-            {
+            if !pending.is_empty() && monitor.signal.is_some_and(|t| t.elapsed() >= PAUSE) {
                 flush(&mut pending, &mut backlog, paragraph);
                 next_preview = step;
             }

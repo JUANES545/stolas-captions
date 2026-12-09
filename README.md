@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.16.1-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.16.2-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -35,7 +35,7 @@ In **Settings**, turn on **Translation**, select **Target: ES** or **Target: EN*
 Translation uses the unmodified [Bergamot Spanish–English and English–Spanish tiny11 v1 models](https://data.statmt.org/bergamot/models/esen/) (curator: Roman Grundkiewicz, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)), the [Bergamot WASM engine](https://github.com/browsermt/bergamot-translator/tree/4917c1124e394acd8deb78100b7c81a69999ffe8) (MPL 2.0), and a bundled Node.js runtime. Model catalog entries and license texts ship with the app. Inference uses the CPU and loads one direction at a time; the first line can take longer. No model downloads occur at runtime.
 
 1. Select **Choose source**. Use **Refresh** for newly opened windows or **Back** to keep your current source.
-2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
+2. Select **Start**, then play the audio. **Live draft** revises recent audio as words arrive. After about half a second of quiet, or at most 20 seconds of continuous speech, the app decodes the passage and appends it to the transcript. A pause of two seconds or more before new speech starts a new paragraph.
 3. Use **Copy selection** or **Copy all** in the confirmed transcript. You can also select text and press **Ctrl+C**. Selecting or copying does not pause capture. **Stop** finishes the remaining speech, including phrases too short for a draft.
 
 **Clear transcript** clears confirmed text, the live draft and floating captions immediately, without confirmation. If capture is running, it continues from that point with the same source. Clearing does not change the clipboard or text already typed into another app.
@@ -58,7 +58,7 @@ The curve envelope is adapted from [SiriWave ClassicCurve](https://github.com/ko
 
 **Live draft while holding:** Stolas takes provisional snapshots of the held audio when the decoder is free. In compatible Windows RichEdit fields exposing the Text Object Model, it revises only the range it created. If the caret, selection or text changes, it stops rather than replacing other text. An interrupted draft may remain in the field; review it before dictating again.
 
-Plain Edit and embedded Chromium editors receive confirmed chunks rather than revisable drafts. Neither runs provisional recognition. The wave never displays dictated words, even in its accessible name.
+Plain Edit and embedded Chromium editors receive confirmed chunks rather than revisable drafts. Neither runs provisional recognition. The wave never displays dictated words, even in its accessible name. Dictation uses only audio inside the shortcut interval. Auto language may use the previous confirmed segment from that same interval, never another interval or the caption panel. Dictation does not use a text prompt. Captions and dictation can still differ at a clipped word or when four-second dictation chunks split a longer caption passage.
 
 **No shortcut sound:** choose **Settings → Dictation → Test sound** to hear the start and end tones in order without capturing or typing. **Shortcut sounds** mutes both. If you hear nothing, check the output device and Stolas Captions in the Windows volume mixer. A rejected editor produces no tones.
 
