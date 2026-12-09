@@ -1,4 +1,14 @@
 use super::*;
+#[test]
+fn stable_browser_segments_can_arrive_between_toggle_presses() {
+    for mode in [Mode::Toggle, Mode::Hold] {
+        assert!(!mode.browser_ready(true, true, false));
+        assert_eq!(mode.browser_ready(true, true, true), mode == Mode::Toggle);
+        assert!(!mode.browser_ready(true, false, true));
+        assert!(!mode.browser_ready(false, false, false));
+        assert!(mode.browser_ready(false, false, true));
+    }
+}
 use std::{
     process::{Child, Command},
     time::Instant,
@@ -7,8 +17,97 @@ use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatt
 use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETPASSWORDCHAR, EM_SETSEL};
 pub(super) static FIXTURE_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+// Only called by the private desktop hosts. Capture and keyboard state are simulated;
+// packet clipping, segmentation, ASR and the receiving editor are real.
+pub(super) fn live_toggle_audio(
+    mut append: impl FnMut(&str, &str, bool) -> Result<()>,
+    web: bool,
+) -> Result<String> {
+    use crate::engine::{Engine, Language};
+    let pcm = fs::read(std::env::var("STOLAS_TOGGLE_PCM")?)?;
+    let voice = pcm.chunks_exact(320).collect::<Vec<_>>();
+    let first = voice
+        .iter()
+        .position(|f| crate::audio::has_signal(f))
+        .context("Silent fixture")?;
+    let last = voice
+        .iter()
+        .rposition(|f| crate::audio::has_signal(f))
+        .unwrap();
+    let phrase = voice[first..=last].concat();
+    ensure!(phrase.len() < 96_000, "Use a short fixture phrase");
+    let mode = Mode::Toggle;
+    ensure!(
+        mode.action(false, true, true) == (false, true)
+            && mode.action(true, false, false) == (true, false)
+    );
+    let source = Source::default();
+    source.select(Some(crate::targets::AudioSource::EntirePc));
+    source.accept(hold(0, 0).tag, SECOND, false)?;
+    let mut engine =
+        Engine::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("portable-streaming"))?;
+    let mut text = String::new();
+    let mut boundaries = Vec::new();
+    let mut stamp = SECOND;
+    // One pause boundary, a continuous four-second passage, then a short stop tail.
+    let stream = [
+        phrase.clone(),
+        vec![0; 19_200],
+        phrase.iter().copied().cycle().take(128_000).collect(),
+        phrase.clone(),
+    ]
+    .concat();
+    for frame in stream.chunks(3200).chain(std::iter::once(&[][..])) {
+        let stopping = frame.is_empty();
+        if stopping {
+            ensure!(
+                boundaries.len() >= 2,
+                "Fewer than two live receipts before second F8"
+            );
+            ensure!(mode.action(true, true, true) == (false, false));
+            source.0.lock().unwrap().holds[0].closed = true;
+        } else {
+            source.packet(stamp, frame);
+            stamp += (frame.len() / 2) as u64 * FRAME;
+            source.0.lock().unwrap().holds[0].confirmed = stamp;
+        }
+        for clip in source.drain(stamp, stopping).0 {
+            ensure!(!clip.provisional);
+            let words = engine
+                .decode(&clip.pcm, Some(Language::Spanish), None, "")?
+                .1
+                .require_clean()?;
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            if words.is_empty() {
+                continue;
+            }
+            ensure!(
+                !web || mode.browser_ready(!stopping, !stopping, true),
+                "Stable ASR segment blocked until second F8"
+            );
+            let chunk = if text.is_empty() {
+                words
+            } else {
+                format!(" {words}")
+            };
+            text.push_str(&chunk);
+            append(&chunk, &text, stopping)?;
+            boundaries.push((clip.generation, (stamp - SECOND) / 10_000, stopping));
+        }
+    }
+    ensure!(
+        text.contains('é') || text.contains('í') || text.contains('á'),
+        "Expected accented Spanish receipt"
+    );
+    ensure!(
+        boundaries.last().is_some_and(|b| b.2) && source.drain(stamp, true).0.is_empty(),
+        "Missing or duplicate stop tail"
+    );
+    Ok(format!("generation/audio-ms/after-stop: {boundaries:?}"))
+}
+
 #[test]
-fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
+fn indicator_follows_only_the_active_hold_even_before_capture_is_ready() {
     let src = Source::default();
     let h = hold(0, 4 * SECOND);
     let ticket = Arc::downgrade(&h.tag);
@@ -20,7 +119,9 @@ fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
     src.packet(0, &vec![1; 128000]);
     let clips = src.drain(5 * SECOND, true).0;
     assert_eq!(clips.len(), 1);
-    assert_eq!(phase_for(&ticket, None, true), Some(Phase::Finishing));
+    assert_eq!(phase_for(&ticket, None, true), None);
+    assert_eq!(phase_for(&ticket, Some(&hold(0, 0).tag), true), None);
+    assert_eq!(phase_for(&ticket, Some(&clips[0].tag), false), None);
     assert_eq!(phase_for(&ticket, None, false), None);
     clips[0].tag.valid.store(false, Ordering::Release);
     assert_eq!(phase_for(&ticket, None, true), None);
@@ -28,10 +129,93 @@ fn indicator_follows_accepted_interval_and_pending_delivery_not_success() {
     assert!(ticket.upgrade().is_none());
     assert_eq!(phase_for(&ticket, None, true), None);
 }
+
+#[test]
+fn preview_uses_only_confirmed_hold_pcm_and_never_queues_the_same_revision() {
+    let s = Source::default();
+    let start = SECOND;
+    let frame = vec![44u8; 32_000];
+    let mut h = hold(start, start + SECOND);
+    h.packets.push_back((start - 2 * FRAME, vec![77; 4]));
+    s.0.lock().unwrap().holds.push_back(h);
+    s.packet(start, &frame);
+    assert!(s.drain(start + SECOND, false).0.is_empty());
+    assert!(s.0.lock().unwrap().level.at(Instant::now()) > 0.);
+    s.0.lock().unwrap().holds[0].compose = false;
+    assert!(s.preview_clip().is_none());
+    s.0.lock().unwrap().holds[0].compose = true;
+    let a = s.preview_clip().unwrap();
+    assert!(a.provisional && a.pcm == frame);
+    assert!(s.preview_clip().is_none());
+    s.0.lock().unwrap().holds[0].confirmed += SECOND;
+    s.packet(start + SECOND, &frame);
+    s.drain(start + 2 * SECOND, false);
+    let b = s.preview_clip().unwrap();
+    assert!(!b.matches(&a.key()));
+    s.0.lock().unwrap().holds[0].closed = true;
+    let final_clip = s.drain(start + 3 * SECOND, true).0.pop().unwrap();
+    assert!(!final_clip.provisional && final_clip.matches(&b.key()));
+    assert!(s.preview_clip().is_none());
+}
+
+#[test]
+#[ignore = "uses only file-generated Spanish PCM, see Test-Translation.ps1"]
+fn held_span_decodes_before_synthetic_release() -> Result<()> {
+    use crate::engine::{Engine, Language};
+    let audio = fs::read(PathBuf::from(std::env::var("STOLAS_TEST_PCM")?).join("es.pcm"))?;
+    let mut engine =
+        Engine::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("portable-streaming"))?;
+    let source = Source::default();
+    let binding = Binding::parse("Alt+-")?.unwrap();
+    source
+        .0
+        .lock()
+        .unwrap()
+        .holds
+        .push_back(hold(SECOND, SECOND));
+    let mut drafts = 0;
+    for (i, frame) in audio.chunks(32000).enumerate() {
+        ensure!(binding.held_with(|k| k == VK_MENU as i32 || k == VK_OEM_MINUS as i32));
+        source.0.lock().unwrap().holds[0].confirmed =
+            SECOND + i as u64 * SECOND + (frame.len() / 2) as u64 * FRAME;
+        source.packet(SECOND + i as u64 * SECOND, frame);
+        let (finals, _) = source.drain(SECOND + (i + 1) as u64 * SECOND, false);
+        ensure!(
+            finals.is_empty(),
+            "Unexpected pause in this short speech fixture"
+        );
+        if let Some(d) = source.preview_clip() {
+            if !engine
+                .decode(&d.pcm, Some(Language::Spanish), None, "")?
+                .1
+                .require_clean()?
+                .is_empty()
+            {
+                drafts += 1;
+            }
+        }
+    }
+    ensure!(
+        drafts >= 2,
+        "Expected at least two nonempty ASR drafts during the synthetic hold"
+    );
+    let (finals, _) = source.drain(10 * SECOND, true);
+    ensure!(
+        finals.len() == 1
+            && !finals[0].provisional
+            && engine
+                .decode(&finals[0].pcm, Some(Language::Spanish), None, "")?
+                .1
+                .require_clean()?
+                .to_lowercase()
+                .contains("tren")
+    );
+    Ok(())
+}
 fn hold(start: u64, confirmed: u64) -> Hold {
     Hold {
         tag: Arc::new(Ticket {
-            valid: AtomicBool::new(true),
+            valid: Arc::new(AtomicBool::new(true)),
         }),
         start,
         confirmed,
@@ -39,7 +223,152 @@ fn hold(start: u64, confirmed: u64) -> Hold {
         packets: VecDeque::new(),
         pcm: Vec::new(),
         last_voice: 0,
+        segment: 0,
+        preview_bytes: 0,
+        compose: true,
     }
+}
+
+#[test]
+fn release_is_once_even_with_pending_delivery_or_no_words() {
+    for (binding, key, modifier) in [("Alt+-", VK_OEM_MINUS, Some(VK_MENU)), ("F8", VK_F8, None)] {
+        let binding = Binding::parse(binding).unwrap().unwrap();
+        let mut active = Some(hold(0, 0).tag);
+        assert!(binding.held_with(|k| k == key as i32 || modifier.is_some_and(|m| k == m as i32)));
+        let down = binding.held_with(|k| modifier.is_some_and(|m| k == m as i32));
+        assert!(!down);
+        assert!(release_cue(&mut active, down, false, true, true, false));
+        assert!(!release_cue(&mut active, down, false, true, true, false));
+    }
+}
+
+#[test]
+fn trigger_modes_distinguish_taps_from_held_key_polls() {
+    let mut last = None;
+    assert!(distinct_tap(&mut last, u32::MAX - 5));
+    assert!(!distinct_tap(&mut last, 0));
+    assert!(distinct_tap(&mut last, 24));
+    for mode in [Mode::Hold, Mode::Toggle] {
+        let mut active = false;
+        let mut transitions = vec![];
+        for (i, (press, down)) in [
+            (true, true),
+            (false, true),
+            (false, true),
+            (false, false),
+            (false, false),
+            (true, true),
+            (false, true),
+            (false, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (keep, start) = mode.action(active, press, down);
+            if active && !keep {
+                transitions.push((i, false));
+            }
+            if start {
+                transitions.push((i, true));
+            }
+            active = keep || start;
+        }
+        assert_eq!(
+            transitions,
+            if mode == Mode::Hold {
+                vec![(0, true), (3, false), (5, true), (7, false)]
+            } else {
+                vec![(0, true), (5, false)]
+            }
+        );
+    }
+    assert_eq!(Mode::Toggle.action(false, true, false), (false, true));
+    assert_eq!(Mode::Toggle.action(true, true, false), (false, false));
+    assert_eq!(Mode::Hold.action(false, true, false), (false, false));
+}
+#[test]
+fn release_cues_ignore_late_delivery_and_cancelled_intervals() {
+    for pending in [false, true] {
+        let mut active = Some(hold(0, 0).tag);
+        let late = pending.then(|| active.as_ref().unwrap().clone());
+        assert!(release_cue(&mut active, false, false, true, true, false));
+        drop(late);
+        assert!(!release_cue(&mut active, false, false, true, true, false));
+    }
+    for (valid, down, repeat, captured, focus, muted) in [
+        (false, false, false, true, true, false),
+        (true, true, true, true, true, false),
+        (true, false, false, false, true, false),
+        (true, false, false, true, false, false),
+        (true, false, false, true, true, true),
+    ] {
+        let mut active = Some(hold(0, 0).tag);
+        active
+            .as_ref()
+            .unwrap()
+            .valid
+            .store(valid, Ordering::Release);
+        assert!(!release_cue(
+            &mut active,
+            down,
+            repeat,
+            captured,
+            focus,
+            muted
+        ));
+    }
+}
+
+#[test]
+fn cold_decoder_receives_whole_short_clip_after_capture_finishes() {
+    let s = Source::default();
+    s.select(Some(crate::targets::AudioSource::EntirePc));
+    let tag = hold(0, 0).tag;
+    s.accept(tag.clone(), 10 * FRAME, false).unwrap();
+    assert!(s.events().0);
+    s.ready();
+    let pcm: Vec<_> = (40i16..60).flat_map(i16::to_le_bytes).collect();
+    s.packet(7 * FRAME, &pcm);
+    {
+        let mut state = s.0.lock().unwrap();
+        let h = state.holds.front_mut().unwrap();
+        h.confirmed = 19 * FRAME;
+        h.closed = true;
+    }
+    let (clips, _) = s.drain(SECOND, false);
+    assert!(s.finish_if_empty());
+    assert_eq!(clips[0].pcm, pcm[6..24]);
+    assert!(s.accept(hold(0, 0).tag, SECOND, false).is_err());
+    s.seal(true);
+    assert!(!clips[0].is_valid());
+    assert!(!s.held());
+}
+
+#[test]
+fn toggle_keeps_pcm_after_keyup_then_drains_once_without_restarting() {
+    let src = Source::default();
+    src.select(Some(crate::targets::AudioSource::EntirePc));
+    let tag = hold(0, 0).tag;
+    src.accept(tag.clone(), SECOND, false).unwrap();
+    assert!(src.events().0);
+    src.ready();
+    let (keep, start) = Mode::Toggle.action(true, false, false);
+    assert!(keep && !start);
+    src.0.lock().unwrap().holds[0].confirmed = 2 * SECOND;
+    let pcm = vec![22; 32_000];
+    src.packet(SECOND, &pcm);
+    let (keep, start) = Mode::Toggle.action(true, true, true);
+    assert!(!keep && !start);
+    src.0.lock().unwrap().holds[0].closed = true;
+    let (clips, _) = src.drain(3 * SECOND, false);
+    assert_eq!(clips.len(), 1);
+    assert_eq!(clips[0].pcm, pcm);
+    assert!(src.finish_if_empty());
+    assert!(src.accept(hold(0, 0).tag, 3 * SECOND, false).is_err());
+    src.finished();
+    src.accept(hold(0, 0).tag, 4 * SECOND, false).unwrap();
+    src.seal(true);
+    assert!(!src.held() && !clips[0].is_valid());
 }
 
 #[test]
@@ -115,11 +444,7 @@ fn shortcut_rejects_typing_and_reserved_keys() {
         (0x41, MOD_CONTROL, "Ctrl+A"),
         (0x37, MOD_ALT | MOD_SHIFT, "Alt+Shift+7"),
         (VK_F8 as u32, 0, "F8"),
-        (
-            VK_OEM_MINUS as u32,
-            MOD_CONTROL | MOD_SHIFT,
-            DEFAULT_SHORTCUT,
-        ),
+        (VK_OEM_MINUS as u32, MOD_CONTROL | MOD_SHIFT, "Ctrl+Shift+-"),
     ] {
         assert_eq!(Binding::shortcut_name(key, mods).unwrap(), name);
         let saved = Binding::parse(name).unwrap().unwrap();
@@ -367,11 +692,15 @@ fn synthetic_fields() -> Result<()> {
         .transpose()?;
     let s = Source::default();
     let controller = Controller {
+        mode: Cell::new(Mode::Hold),
         source: s.clone(),
         file: dir.join("unused"),
         binding: Mutex::new(DEFAULT_SHORTCUT.into()),
         worker: Mutex::new(None),
     };
+    s.select(Some(crate::targets::AudioSource::EntirePc));
+    s.ready();
+    s.mute(true);
     FIXTURE_PID.store(pid, Ordering::Release);
     controller.arm(true)?;
     assert!(

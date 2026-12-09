@@ -9,6 +9,13 @@ use anyhow::{Context, Result};
 impl App {
     pub(crate) fn clear_pair(&self) {
         self.translation_worker.take();
+        self.clear_caption_text();
+    }
+
+    pub(crate) fn clear_caption_text(&self) {
+        if let Some(worker) = self.translation_worker.borrow().as_ref() {
+            worker.discard_pending();
+        }
         self.caption_draft.take();
         self.caption_final.take();
         self.floating.clear();

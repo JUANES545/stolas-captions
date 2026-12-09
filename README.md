@@ -1,8 +1,8 @@
 # Stolas Captions
 
-Transcribe English or Spanish speech from a window or from **Entire PC audio**. No source is selected at launch. Window audio includes the selected process and its children; it does not isolate a single Chrome tab. Closing a window never switches capture to the entire PC.
+Transcribe English or Spanish playback from a window or from **Entire PC audio**. The first launch has no source. Later launches restore your explicit choice only if it is still valid. Closing a window never switches capture to the entire PC. Window audio includes that process and its children, not just one Chrome tab.
 
-**Choose source** opens a gallery. Pick a window tile or the monitor tile for **Entire PC audio**, then press **Start** or **Arm & listen**. Picking a tile does not start listening. Stop before changing sources. Neither mode uses the microphone.
+**Choose source** opens a gallery. Pick a window or **Entire PC audio**. Press **Start** for continuous captions or use the dictation shortcut. Selecting a source does not open capture. Neither mode uses the microphone.
 
 Window thumbnails are local, live compositions provided by Windows DWM: the app never reads, saves or transmits their pixels. The gallery registers only its current page and releases previews when closed or minimized. Minimized windows or unavailable previews keep their title and window icon; Windows may mask protected content. High contrast uses native text buttons instead. The interaction follows the [application vs. entire-screen choice](https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share), but selects audio, not a screen-sharing session.
 
@@ -22,7 +22,7 @@ Use Windows x64 build 20348 or later (including Windows 11). The native Rust app
 portable-streaming\StolasCaptions.exe
 ```
 
-For a per-user installation, run `dist\StolasCaptions-0.11.0-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
+For a per-user installation, run `dist\StolasCaptions-0.15.1-Setup.exe`. The installer includes the models, runtimes and third-party notices, creates a Start menu entry and supports removal through Windows Settings. It neither installs a driver nor enables listening at login. For portable use, keep `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine` and `translation` beside the executable.
 
 **Settings → Spoken language** cycles through Auto, Spanish and English. The choice is saved on this PC and applies to captions and hold-to-type, independently of the translation target. Auto keeps the previous language when a new estimate is uncertain.
 
@@ -38,17 +38,33 @@ Translation uses the unmodified [Bergamot Spanish–English and English–Spanis
 2. Select **Start**, then play the audio. **Live draft** revises the same recent audio as words arrive. After about 1.1 seconds of quiet, or after at most 20 seconds of continuous speech, the app decodes the whole passage again and appends it to **Spanish transcript**. It separates adjacent passages with a space, not a line break. A pause of two seconds or more before new speech starts a new paragraph.
 3. Use **Copy selection** or **Copy all** in the confirmed transcript. You can also select text and press **Ctrl+C**. Selecting or copying does not pause capture. **Stop** finishes the remaining speech, including phrases too short for a draft.
 
+**Clear transcript** clears confirmed text, the live draft and floating captions after confirmation. If capture is running, it continues from that point with the same source. Clearing does not change the clipboard or text already typed into another app.
+
 The app runs offline after setup. It keeps audio and text in memory, with no recording files or transcript history. Text you copy goes to the Windows clipboard; your clipboard history or sync settings can retain it.
 
 In Auto, the first language estimate waits for about 1.2 seconds of audio. On CUDA a draft can reuse a confident previous estimate after about 0.6 seconds. Auto checks again on the final passage; fixed Spanish or English skips detection entirely. Switching between turns is more reliable than mixing languages within one turn.
 
 **0.9.0 file replay:** `Test-SpeechQuality.ps1` compares the actual 0.8.0 decoder, the language/marker changes alone and the full release. Two passes per configuration used the same Whisper base model, RTX 5070 Ti, ten short synthetic speech clips and three non-speech clips (silence, chime, noise). All three scored 4 word errors over 108 reference words with no omissions; the repeated Spanish *sí* lost its written accents. Non-speech word counts (final/draft, including repeated drafts) were 8/18, 4/10 and 0/0 respectively. Median/p95 time to a correct first word from clip start was 626/2316, 623/2321 and 627/2318 ms. Final latency after clip end was 1158/1165, 1154/1163 and 1161/1176 ms. These are warm decoder timings on a simulated 600 ms draft schedule with the 1100 ms final quiet period, not capture-to-screen measurements or a guarantee for other voices or hardware.
 
-**Hold to type:** the keycaps show your saved shortcut (default **Ctrl+Shift+-**, main keyboard hyphen). Select **Change**, press a new combination, then **Save**, or **Cancel** to keep the previous one. Only the focused field in edit mode records a combination. **Delete** followed by **Save** clears it. **Arm & listen** starts local listening; saving never arms the shortcut. Hold it in a supported text field while the source plays. A click-through badge shows **Listening** while held and **Finishing…** while delivery is pending after release. It does not activate a window or show the transcript. Disarm when done.
+**Dictation:** F8 is the default unless you saved another shortcut or disabled it. To switch an existing profile, choose **Settings → Use F8**. In **Mode: Hold** (default), hold the shortcut to dictate and release it to stop. Click the mode button for **Mode: Toggle**: tap once to start and again to stop. Either mode works with your chosen shortcut while the app is open or minimized. The click-through wave marks the dictation interval. The first tone marks capture readiness; the second marks the end of capture, not insertion. Changing focus cancels pending delivery. Toggle also cancels after five minutes. Independent continuous captions keep running.
 
-Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-keyboard hyphen or F1–F11; Shift is optional. Saving checks availability. A failed save keeps the previous shortcut; Windows or another app can reserve a combination before you arm it. Your choice is reserved while armed; occupied combinations are rejected. The target must have a caret with no selected text. Standard Windows Edit/RichEdit controls and Chromium text fields exposing a verifiable editable accessibility element are supported; password fields, read-only fields and unverified targets are rejected. Changing focus cancels pending delivery. Native fields receive confirmed chunks while held. Browser fields receive the held text after you release the shortcut and modifier keys: Chromium can discard typed characters while Ctrl or Alt is down. Keep the caret in place until the final words arrive. External typing does not use or replace the clipboard.
+Use **Change** to record a binding, then **Save**. **Delete** followed by **Save** disables the shortcut until you choose another. Choose F8 or F13–F24 alone, or combine Ctrl or Alt with a letter, digit, main-keyboard hyphen or F1–F11; Shift is optional. Occupied combinations are rejected. The target must have a caret with no selected text. In **Toggle**, release the shortcut and its modifiers after the first press. Supported Chromium editors then receive confirmed speech after a pause (about half a second) or about four seconds of continuous speech, plus recognition time. Press again to finish the last fragment. In **Hold**, Chromium still receives text after release. Keep the caret in place until the final words arrive. Password fields, read-only fields and unverified targets are rejected. External typing does not use or replace the clipboard.
 
 ## Build from source
+
+The hold indicator sits at the bottom center of the focused field's monitor, above the taskbar. Its coral wave follows the level of the held playback audio, not the microphone. Silence settles to a flat line. **Settings → Wave: off** keeps the panel static; reduced motion and high contrast also suppress animation. **Move indicator** lets you drag the panel or use the arrow keys on **Save position**. Save to reuse the relative position on the active monitor, or select **Reset to auto** to return to bottom center. Placement does not start capture.
+
+The curve envelope is adapted from [SiriWave ClassicCurve](https://github.com/kopiro/siriwave/blob/744cb00235b7900733efff25dc73b4d1ab77c92d/src/classic-curve.ts) by Flavio Maria De Stefano (MIT, `licenses\SiriWave-MIT.txt`). Rendering is native Windows GDI.
+
+**Live draft while holding:** Stolas takes provisional snapshots of the held audio when the decoder is free. In compatible Windows RichEdit fields exposing the Text Object Model, it revises only the range it created. If the caret, selection or text changes, it stops rather than replacing other text. An interrupted draft may remain in the field; review it before dictating again.
+
+Plain Edit and embedded Chromium editors receive confirmed chunks rather than revisable drafts. Neither runs provisional recognition. The wave never displays dictated words, even in its accessible name.
+
+**No shortcut sound:** choose **Settings → Test sound** to hear the start and end tones in order without capturing or typing. **Shortcut sounds** mutes both. If you hear nothing, check the output device and Stolas Captions in the Windows volume mixer. A rejected editor produces no tones.
+
+**Editor compatibility:** Stolas checks the focused editor and caret before starting a hold. In Chromium-based apps, an editable chat composer can expose a writable text range rather than a standard text box. Stolas checks whether the expected text appeared at the caret and does not send Enter or retry unconfirmed input.
+
+If delivery fails after decoding, check the target draft before using **Settings → Recover text**. This appends the most recent unconfirmed browser fragment to the local transcript without touching the clipboard. Select and copy only what is missing. If the editor could not be verified at the start, there is no recorded fragment: use **Start** in Stolas Captions and copy from its transcript instead.
 
 ### Stolas Captions workspace
 
@@ -102,8 +118,9 @@ The dark reading workspace uses Segoe UI and a separate draft area. **A−** and
 **Reading view** hides source and shortcut settings; **Audio settings** brings
 them back. At narrow widths, **Show transcript** switches from setup to reading.
 Start and Stop stay available in either view. Windows high-contrast mode takes
-precedence over the app palette. New text does not force the selection or the
-reading position back to the end when you are reviewing earlier speech.
+precedence over the app palette. Confirmed text scrolls to the latest line
+without taking focus. Scroll up or select text to pause following. Clear the
+selection and scroll back to the bottom to resume.
 
 Install stable Rust for Windows x64. With the GNU toolchain, put `llvm-dlltool.exe` and its dependencies on `PATH` or in `%LOCALAPPDATA%\StolasCaptions\build-tools`. The build pairs it with Rust's bundled LLVM linker. From this directory in PowerShell:
 

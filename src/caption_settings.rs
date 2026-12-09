@@ -51,6 +51,7 @@ impl App {
         }
     }
     pub(crate) fn subtitle_settings(&self) {
+        self.end_placement();
         let open = !self.style_page.get();
         self.style_page.set(open);
         self.settings_title

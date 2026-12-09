@@ -114,6 +114,9 @@ impl Worker {
         // One wake-up covers the newest pending revision.
         let _ = self.wake.try_send(());
     }
+    pub fn discard_pending(&self) {
+        self.pending.lock().unwrap().take();
+    }
 }
 impl Drop for Worker {
     fn drop(&mut self) {

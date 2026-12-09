@@ -1,23 +1,68 @@
 use native_windows_gui::TextBox;
-use windows_sys::Win32::UI::{
-    Controls::{EM_GETFIRSTVISIBLELINE, EM_LINESCROLL, EM_REPLACESEL, EM_SCROLLCARET, EM_SETSEL},
-    WindowsAndMessaging::*,
+use windows_sys::Win32::{
+    Foundation::HWND,
+    UI::{
+        Controls::{
+            EM_GETFIRSTVISIBLELINE, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINESCROLL, EM_REPLACESEL,
+            EM_SETSEL,
+        },
+        WindowsAndMessaging::*,
+    },
 };
+
+pub enum Viewport {
+    Live,
+    Reading(usize), // Character offset survives line wrapping and font changes.
+}
+impl Viewport {
+    pub fn capture(control: &TextBox) -> Self {
+        let hwnd = control.handle.hwnd().unwrap().cast();
+        unsafe {
+            let mut s = SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+                ..Default::default()
+            };
+            let has_scroll = GetScrollInfo(hwnd, SB_VERT, &mut s) != 0;
+            if control.selection().is_empty()
+                && (!has_scroll
+                    || s.nPos >= s.nMax.saturating_sub(s.nPage.saturating_sub(1) as i32))
+            {
+                return Self::Live;
+            }
+            let first = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+            Self::Reading(SendMessageW(hwnd, EM_LINEINDEX, first as usize, 0).max(0) as usize)
+        }
+    }
+    pub fn restore(self, control: &TextBox) {
+        let hwnd = control.handle.hwnd().unwrap().cast();
+        unsafe {
+            match self {
+                Self::Live => {
+                    SendMessageW(hwnd, WM_VSCROLL, SB_BOTTOM as usize, 0);
+                }
+                Self::Reading(anchor) => {
+                    scroll_to(hwnd, SendMessageW(hwnd, EM_LINEFROMCHAR, anchor, 0))
+                }
+            }
+        }
+    }
+}
+unsafe fn scroll_to(hwnd: HWND, top: isize) {
+    unsafe {
+        let current = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
+        if top != current {
+            SendMessageW(hwnd, EM_LINESCROLL, 0, top - current);
+        }
+    }
+}
 
 pub fn append(control: &TextBox, line: &str, paragraph: bool) -> bool {
     let hwnd = control.handle.hwnd().unwrap().cast();
     unsafe {
         let end = GetWindowTextLengthW(hwnd);
         let selection = control.selection();
-        let top = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
-        let mut scroll = SCROLLINFO {
-            cbSize: size_of::<SCROLLINFO>() as u32,
-            fMask: SIF_ALL,
-            ..Default::default()
-        };
-        let follow = selection.is_empty()
-            && (GetScrollInfo(hwnd, SB_VERT, &mut scroll) == 0
-                || scroll.nPos + scroll.nPage as i32 >= scroll.nMax);
+        let viewport = Viewport::capture(control);
         let sep = if end == 0 {
             ""
         } else if paragraph {
@@ -47,38 +92,30 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) -> bool {
         }
         SendMessageW(hwnd, EM_SETSEL, end as usize, end as isize);
         SendMessageW(hwnd, EM_REPLACESEL, 0, suffix.as_ptr() as isize);
-        if follow {
-            SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
-        }
-        let wanted = if follow {
-            SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0)
-        } else {
-            top
-        };
         control.set_selection(selection);
-        let current = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
-        SendMessageW(hwnd, EM_LINESCROLL, 0, wanted - current);
         if visible {
             SendMessageW(hwnd, WM_SETREDRAW, 1, 0);
         }
+        viewport.restore(control);
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
         GetWindowTextLengthW(hwnd) as usize == expected
     }
 }
 
 pub fn copy_all(control: &TextBox) {
+    with_all_selected(control, |hwnd| unsafe {
+        SendMessageW(hwnd, WM_COPY, 0, 0);
+    });
+}
+
+pub(crate) fn with_all_selected(control: &TextBox, copy: impl FnOnce(HWND)) {
     let hwnd = control.handle.hwnd().unwrap().cast();
     unsafe {
         let selection = control.selection();
         let top = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
         SendMessageW(hwnd, EM_SETSEL, 0, -1);
-        SendMessageW(hwnd, WM_COPY, 0, 0);
+        copy(hwnd);
         control.set_selection(selection);
-        SendMessageW(
-            hwnd,
-            EM_LINESCROLL,
-            0,
-            top - SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0),
-        );
+        scroll_to(hwnd, top);
     }
 }

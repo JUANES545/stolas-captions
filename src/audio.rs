@@ -10,7 +10,7 @@ use std::{
     mem,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -23,6 +23,7 @@ pub(crate) const SECOND: usize = RATE as usize * 2;
 const BLOCK: usize = SECOND * 20;
 
 struct Job {
+    boundary: u64,
     delivery: Option<Clip>,
     audio: Vec<u8>,
     final_text: bool,
@@ -32,6 +33,7 @@ struct Job {
 // Only the capture thread owns this buffer. The zero-slot channel hands jobs
 // directly to an idle decoder, so drafts never queue behind other work.
 struct Backlog {
+    boundary: u64,
     tx: mpsc::SyncSender<Job>,
     required: VecDeque<(Job, Instant)>,
     bytes: usize,
@@ -46,13 +48,15 @@ impl Job {
 impl Backlog {
     fn new(tx: mpsc::SyncSender<Job>) -> Self {
         Self {
+            boundary: 0,
             tx,
             required: VecDeque::new(),
             bytes: 0,
         }
     }
 
-    fn push(&mut self, job: Job) {
+    fn push(&mut self, mut job: Job) {
+        job.boundary = self.boundary;
         debug_assert!(job.final_text);
         self.bytes += job.bytes();
         self.required.push_back((job, Instant::now()));
@@ -79,6 +83,16 @@ impl Backlog {
         self.bytes >= 8 * 1024 * 1024 || self.required.len() >= 128
     }
 
+    fn advance_boundary(&mut self, cut: u64) -> bool {
+        if cut == self.boundary {
+            return false;
+        }
+        self.boundary = cut;
+        self.required.retain(|(job, _)| job.delivery.is_some());
+        self.bytes = self.required.iter().map(|(job, _)| job.bytes()).sum();
+        true
+    }
+
     fn delayed(&self) -> bool {
         self.required
             .front()
@@ -90,6 +104,7 @@ impl Backlog {
             return Ok(false);
         }
         match self.tx.try_send(Job {
+            boundary: self.boundary,
             audio: audio.to_vec(),
             final_text: false,
             paragraph,
@@ -193,11 +208,14 @@ pub fn clean_passage(
 
 pub fn run(
     target: AudioSource,
+    boundary: Arc<AtomicU64>,
+    shortcut_only: bool,
     stop: Arc<AtomicBool>,
     source: Source,
     spoken: std::sync::Arc<std::sync::Mutex<crate::preferences::Spoken>>,
-    emit: impl Fn(Update) + Sync,
+    publish: impl Fn(Option<u64>, Update) + Sync,
 ) -> Result<()> {
+    let emit = |update| publish(None, update);
     let root = std::env::current_exe()?
         .parent()
         .context("Missing application directory")?
@@ -207,13 +225,19 @@ pub fn run(
         root.join("engine").is_dir() && model.is_file(),
         "Keep the engine folder and ggml-base.bin beside StolasCaptions.exe."
     );
-    let mut engine = Engine::load(&root)?;
-    let default_ms = if engine.backend.starts_with("CUDA:") {
+    let mut engine = if shortcut_only {
+        None
+    } else {
+        Some(Engine::load(&root)?)
+    };
+    let default_ms = if engine
+        .as_ref()
+        .is_some_and(|e| e.backend.starts_with("CUDA:"))
+    {
         "600"
     } else {
         "1200"
     };
-    emit(Update::Backend(engine.backend.clone()));
     let ms = std::env::args()
         .find_map(|s| s.strip_prefix("--draft-ms=").map(str::to_owned))
         .unwrap_or_else(|| default_ms.into())
@@ -226,9 +250,26 @@ pub fn run(
     let (tx, rx) = mpsc::sync_channel::<Job>(0);
     let draft_busy = AtomicBool::new(false);
     thread::scope(|s| {
-        let capture_worker =
-            s.spawn(|| capture(&target, &stop, tx, &draft_busy, step, &source, &emit));
+        let capture_worker = s.spawn(|| {
+            capture(
+                &target,
+                &boundary,
+                &stop,
+                tx,
+                &draft_busy,
+                step,
+                &source,
+                shortcut_only,
+                &emit,
+            )
+        });
         let decoded = (|| -> Result<()> {
+            // Dedicated holds buffer timestamped clips while the decoder initializes.
+            let mut engine = match engine.take() {
+                Some(e) => e,
+                None => Engine::load(&root)?,
+            };
+            emit(Update::Backend(engine.backend.clone()));
             let mut context = String::new();
             let mut context_language = None;
             let mut draft_language = None;
@@ -237,15 +278,31 @@ pub fn run(
             let mut preview = Preview::default();
             let mut last_mode = None;
             let mut shortcut_language = None;
+            let mut last_hold_decode: Option<(crate::hold_to_type::ClipKey, Language, String)> =
+                None;
             let mut last_empty_draft = None;
+            let mut previous_boundary = 0;
             for job in &rx {
+                let current = boundary.load(Ordering::Acquire);
+                if job.delivery.is_none() && job.boundary != current {
+                    if !job.final_text {
+                        draft_busy.store(false, Ordering::Release);
+                    }
+                    continue;
+                }
                 let mode = *spoken
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Spoken-language setting unavailable"))?;
-                if last_mode.replace(mode) != Some(mode) {
+                let mode_changed = last_mode.replace(mode) != Some(mode);
+                if mode_changed || previous_boundary != current {
+                    last_empty_draft = None;
                     context.clear();
                     context_language = None;
-                    shortcut_language = None;
+                    if mode_changed {
+                        shortcut_language = None;
+                        last_hold_decode = None;
+                    }
+                    previous_boundary = current;
                     draft_language = None;
                     last_estimate = None;
                     trusted_language = None;
@@ -255,17 +312,38 @@ pub fn run(
                     if !clip.is_valid() {
                         continue;
                     }
-                    let (language, text) = engine.decode(
-                        &clip.pcm,
-                        mode.fixed(),
-                        shortcut_language.or(context_language),
-                        "",
-                    )?;
+                    // A release with no additional samples needs no second model pass.
+                    let cached = last_hold_decode
+                        .take()
+                        .filter(|(k, _, _)| !clip.provisional && clip.matches(k));
+                    let decoded = if let Some((_, lang, text)) = cached {
+                        Ok((lang, Passage::Clean(text)))
+                    } else {
+                        engine.decode(
+                            &clip.pcm,
+                            mode.fixed(),
+                            shortcut_language.or(context_language),
+                            "",
+                        )
+                    };
+                    if decoded.is_err() {
+                        clip.cancel();
+                    }
+                    let (language, text) = decoded?;
+                    if clip.provisional && matches!(text, Passage::DisplayOnly(_)) {
+                        continue;
+                    }
+                    if matches!(text, Passage::DisplayOnly(_)) {
+                        clip.cancel();
+                    }
                     let Some(text) = clean_passage(text, CaptionStage::Shortcut, &emit) else {
                         continue;
                     };
-                    if !text.is_empty() {
+                    if !clip.provisional && !text.is_empty() {
                         shortcut_language = Some(language);
+                    }
+                    if clip.provisional {
+                        last_hold_decode = Some((clip.key(), language, text.clone()));
                     }
                     if let Err(e) = source.deliver(clip, text) {
                         emit(Update::Delivery(format!("{e:#}")));
@@ -275,6 +353,7 @@ pub fn run(
                 if job.paragraph {
                     context.clear();
                 }
+                let emit = |update| publish(Some(job.boundary), update);
                 // A short fragment may not distinguish the languages. Wait for 1.2 s
                 // for the first estimate and always reconsider on the final passage.
                 let early = !job.final_text && job.audio.len() < SECOND * 6 / 5;
@@ -383,6 +462,7 @@ pub fn run(
             Ok(())
         })();
         if decoded.is_err() {
+            source.seal(true);
             stop.store(true, Ordering::Release);
         }
         drop(rx);
@@ -395,11 +475,13 @@ pub fn run(
 
 fn capture(
     target: &AudioSource,
+    boundary: &AtomicU64,
     stop: &AtomicBool,
     tx: mpsc::SyncSender<Job>,
     draft_busy: &AtomicBool,
     step: usize,
     source: &Source,
+    shortcut_only: bool,
     emit: impl Fn(Update),
 ) -> Result<()> {
     wasapi::initialize_mta()
@@ -438,7 +520,7 @@ fn capture(
         .context("Windows refused 16 kHz mono app capture")?;
     let event = client.set_get_eventhandle()?;
     let capture = client.get_audiocaptureclient()?;
-    if stop.load(Ordering::Acquire) {
+    if stop.load(Ordering::Acquire) || shortcut_only && !source.held() {
         return Ok(());
     }
     ensure!(
@@ -446,6 +528,7 @@ fn capture(
         "The selected app closed before capture started."
     );
     client.start_stream()?;
+    source.ready();
     emit(Update::Ready);
     let start = Instant::now();
     let mut monitor = PlaybackMonitor::default();
@@ -456,6 +539,7 @@ fn capture(
     let mut packet = Vec::new();
     let mut pre_roll = VecDeque::<u8>::new();
     let mut backlog = Backlog::new(tx);
+    let mut discard_unstamped = false;
     let mut delayed = false;
     let mut capacity_stop = false;
     let captured = (|| -> Result<bool> {
@@ -477,6 +561,32 @@ fn capture(
                         let bytes = &packet[..frames as usize * 2];
                         if !info.flags.timestamp_error && info.timestamp != 0 {
                             source.packet(info.timestamp, bytes);
+                        }
+                        if shortcut_only {
+                            if stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            continue;
+                        }
+                        let cut = boundary.load(Ordering::Acquire);
+                        if backlog.advance_boundary(cut) {
+                            pending.clear();
+                            pre_roll.clear();
+                            last_voice = None;
+                            monitor = PlaybackMonitor::default();
+                            next_preview = step;
+                            paragraph = false;
+                            discard_unstamped = true;
+                        }
+                        let bytes = after_boundary(
+                            bytes,
+                            cut,
+                            info.timestamp,
+                            !info.flags.timestamp_error,
+                            discard_unstamped,
+                        );
+                        if bytes.is_empty() {
+                            continue;
                         }
                         let signal = has_signal(bytes);
                         monitor.observe(Instant::now(), signal);
@@ -518,11 +628,15 @@ fn capture(
                             break;
                         }
                     }
+                    discard_unstamped = false;
                 }
                 Err(WasapiError::EventTimeout) => (),
                 Err(e) => return Err(e.into()),
             }
-            deliver_clips(source, false, &mut backlog, &emit);
+            deliver_clips(source, false, &mut backlog, &emit)?;
+            if shortcut_only && source.finish_if_empty() {
+                break true;
+            }
             if !pending.is_empty()
                 && monitor
                     .signal
@@ -558,7 +672,7 @@ fn capture(
             "Capture stopped at the buffer limit. Finishing already captured audio.",
         ));
     }
-    deliver_clips(source, true, &mut backlog, &emit);
+    deliver_clips(source, true, &mut backlog, &emit)?;
     flush(&mut pending, &mut backlog, paragraph);
     backlog.finish()?;
     let stopped_by_user = captured?;
@@ -574,9 +688,26 @@ fn capture(
     Ok(())
 }
 
+// WASAPI timestamps and the reset cursor use 100 ns units. Preserve the
+// suffix of a packet spanning Clear, without clipping hold-to-type deliveries.
+fn after_boundary(pcm: &[u8], cut: u64, stamp: u64, valid: bool, draining: bool) -> &[u8] {
+    if cut == 0 {
+        return pcm;
+    }
+    if !valid || stamp == 0 {
+        return if draining { &[] } else { pcm };
+    }
+    let skip = cut
+        .saturating_sub(stamp)
+        .div_ceil(10_000_000 / u64::from(RATE))
+        .min((pcm.len() / 2) as u64);
+    &pcm[skip as usize * 2..]
+}
+
 fn flush(pending: &mut Vec<u8>, queue: &mut Backlog, paragraph: bool) {
     if has_signal(pending) {
         queue.push(Job {
+            boundary: queue.boundary,
             delivery: None,
             audio: mem::take(pending),
             final_text: true,
@@ -587,24 +718,72 @@ fn flush(pending: &mut Vec<u8>, queue: &mut Backlog, paragraph: bool) {
     }
 }
 
-fn deliver_clips(source: &Source, finish: bool, queue: &mut Backlog, emit: &impl Fn(Update)) {
+fn deliver_clips(
+    source: &Source,
+    finish: bool,
+    queue: &mut Backlog,
+    emit: &impl Fn(Update),
+) -> Result<()> {
     let (clips, notes) = source.drain(source.timestamp(), finish);
     for note in notes {
         emit(Update::Delivery(note));
     }
     for clip in clips {
         queue.push(Job {
+            boundary: queue.boundary,
             audio: Vec::new(),
             paragraph: false,
             final_text: true,
             delivery: Some(clip),
         });
     }
+    if !finish
+        && queue.required.is_empty()
+        && let Some(clip) = source.preview_clip()
+    {
+        // No draft backlog: if the decoder is busy, try the next fresh snapshot.
+        if let Err(mpsc::TrySendError::Disconnected(_)) = queue.tx.try_send(Job {
+            boundary: queue.boundary,
+            delivery: Some(clip),
+            audio: Vec::new(),
+            final_text: false,
+            paragraph: false,
+        }) {
+            anyhow::bail!("The transcription worker closed.");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod overload_tests {
     use super::*;
+
+    #[test]
+    fn reset_splits_packets_at_the_first_new_frame() {
+        let pcm = [10, 0, 20, 0, 30, 0, 40, 0];
+        assert_eq!(after_boundary(&pcm, 1001, 375, true, false), &pcm[4..]);
+        assert!(after_boundary(&pcm, 3000, 375, true, false).is_empty());
+        assert!(after_boundary(&pcm, 1000, 0, false, true).is_empty());
+        assert_eq!(after_boundary(&pcm, 1000, 0, false, false), &pcm);
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut queue = Backlog::new(tx);
+        flush(&mut vec![9; 4000], &mut queue, false);
+        queue.push(Job {
+            boundary: 0,
+            delivery: Some(Clip::fixture(vec![1; 16])),
+            audio: Vec::new(),
+            final_text: true,
+            paragraph: false,
+        });
+        assert!(queue.advance_boundary(1000));
+        flush(&mut vec![8; 4000], &mut queue, false);
+        queue.finish().unwrap();
+        assert!(rx.recv().unwrap().delivery.is_some());
+        let next = rx.recv().unwrap();
+        assert_eq!((next.boundary, next.audio[0]), (1000, 8));
+        assert!(rx.recv().is_err());
+    }
 
     #[test]
     fn startup_silence_is_reported_without_prior_signal_and_recovers() {
@@ -640,6 +819,7 @@ mod overload_tests {
         for id in 1u8..=12 {
             if id % 2 == 0 {
                 backlog.push(Job {
+                    boundary: backlog.boundary,
                     delivery: Some(Clip::fixture(vec![id; 3200])),
                     audio: vec![],
                     final_text: true,

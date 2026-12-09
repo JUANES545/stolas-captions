@@ -309,8 +309,9 @@ impl Appearance {
             (&a.source_state.handle, 0),
             (&a.copy_button.handle, 0),
             (&a.all_button.handle, 0),
+            (&a.clear_button.handle, 0),
             (&a.shortcut.handle, 0),
-            (&a.arm_button.handle, 0),
+            (&a.sounds_button.handle, 0),
             (&a.save_button.handle, 0),
             (&a.delivery_status.handle, 0),
             (&a.smaller_button.handle, 0),
@@ -330,6 +331,7 @@ impl Appearance {
             (&a.settings_button.handle, 0),
             (&a.captions_button.handle, 0),
             (&a.settings_title.handle, 2),
+            (&a.settings_version.handle, 0),
             (&a.icon_button.handle, 0),
             (&a.icon_choose.handle, 0),
             (&a.icon_reset.handle, 0),
@@ -341,12 +343,18 @@ impl Appearance {
             (&a.opacity_reset.handle, 0),
             (&a.captions_label.handle, 1),
             (&a.captions_hint.handle, 0),
+            (&a.test_sound_button.handle, 0),
+            (&a.mode_button.handle, 0),
+            (&a.f8_button.handle, 0),
+            (&a.position_button.handle, 0),
+            (&a.wave_button.handle, 0),
             (&a.captions_show.handle, 0),
             (&a.captions_lock.handle, 0),
             (&a.caption_lines.handle, 0),
             (&a.translate.handle, 0),
             (&a.translate_target.handle, 0),
             (&a.spoken_button.handle, 0),
+            (&a.recover_button.handle, 0),
             (&a.translate_position.handle, 0),
             (&a.style_button.handle, 0),
             (&a.style_text.handle, 0),
@@ -385,11 +393,12 @@ impl Appearance {
             &a.draft.handle,
             &a.copy_button.handle,
             &a.all_button.handle,
+            &a.clear_button.handle,
             &a.smaller_button.handle,
             &a.larger_button.handle,
             &a.shortcut.handle,
             &a.save_button.handle,
-            &a.arm_button.handle,
+            &a.sounds_button.handle,
         ];
         let mut after = HWND_TOP;
         for control in controls {
@@ -411,10 +420,12 @@ impl Appearance {
         Ok(())
     }
     pub fn zoom(&self, a: &App, delta: i32) {
+        let viewport = crate::transcript_view::Viewport::capture(&a.text);
         self.zoom.set((self.zoom.get() + delta).clamp(-2, 5));
         if let Err(e) = self.set_fonts(a) {
             a.status.set_text(&format!("Cannot resize text: {e}"));
         }
+        viewport.restore(&a.text);
     }
     pub fn toggle(&self, a: &App) {
         self.reading.set(!self.reading.get());
@@ -474,7 +485,7 @@ impl Appearance {
                 &a.hold_label.handle,
                 &a.shortcut.handle,
                 &a.save_button.handle,
-                &a.arm_button.handle,
+                &a.sounds_button.handle,
                 &a.delivery_status.handle,
             ],
             controls,
@@ -488,6 +499,7 @@ impl Appearance {
                 &a.draft_hint.handle,
                 &a.copy_button.handle,
                 &a.all_button.handle,
+                &a.clear_button.handle,
                 &a.smaller_button.handle,
                 &a.larger_button.handle,
             ],
@@ -543,18 +555,25 @@ impl Appearance {
         vis(
             &[
                 &a.settings_title.handle,
+                &a.settings_version.handle,
                 &a.opacity_label.handle,
                 &a.opacity_value.handle,
                 &a.opacity_slider.handle,
                 &a.opacity_reset.handle,
                 &a.captions_label.handle,
                 &a.captions_hint.handle,
+                &a.test_sound_button.handle,
+                &a.mode_button.handle,
+                &a.f8_button.handle,
+                &a.position_button.handle,
+                &a.wave_button.handle,
                 &a.captions_show.handle,
                 &a.captions_lock.handle,
                 &a.caption_lines.handle,
                 &a.translate.handle,
                 &a.translate_target.handle,
                 &a.spoken_button.handle,
+                &a.recover_button.handle,
                 &a.translate_position.handle,
                 &a.style_button.handle,
                 &a.settings_status.handle,
@@ -643,17 +662,48 @@ impl Appearance {
             p(&a.opacity_value.handle, left + width - 78, 90, 58, 27);
             p(&a.opacity_slider.handle, left + 16, 127, width - 174, 36);
             p(&a.opacity_reset.handle, left + width - 147, 127, 129, 34);
+            let unit = ((width - 46) / 4).min(145);
+            for (i, b) in [
+                &a.position_button,
+                &a.wave_button,
+                &a.mode_button,
+                &a.f8_button,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                p(&b.handle, left + 14 + i as i32 * (unit + 6), 166, unit, 32);
+            }
+            a.position_button.set_enabled(!active);
             p(&a.captions_label.handle, left + 18, 212, width - 180, 28);
             p(&a.style_button.handle, left + width - 148, 203, 134, 36);
-            p(&a.captions_hint.handle, left + 18, 248, width - 36, 48);
+            p(&a.captions_hint.handle, left + 18, 248, width - 154, 54);
+            p(
+                &a.test_sound_button.handle,
+                left + width - 127,
+                250,
+                113,
+                36,
+            );
             p(&a.captions_show.handle, left + 14, 306, 133, 36);
             p(&a.captions_lock.handle, left + 153, 306, 165, 36);
             p(&a.caption_lines.handle, left + 324, 306, 81, 36);
             p(&a.translate.handle, left + 14, 364, 148, 36);
             p(&a.translate_target.handle, left + 168, 364, 117, 36);
             p(&a.translate_position.handle, left + 291, 364, 114, 36);
-            p(&a.spoken_button.handle, left + 14, 410, 260, 34);
-            p(&a.settings_status.handle, left, 449, width, 45);
+            let footer_y = h - 28;
+            let last_row = 410.min(footer_y - 40);
+            p(&a.spoken_button.handle, left + 14, last_row, 240, 34);
+            p(&a.recover_button.handle, left + 261, last_row, 142, 34);
+            let status_y = last_row + 39;
+            let version_x = w - 16 - 128;
+            let status_w = if footer_y < status_y + 45 {
+                width.min(version_x - left - 8)
+            } else {
+                width
+            };
+            p(&a.settings_status.handle, left, status_y, status_w, 45);
+            p(&a.settings_version.handle, version_x, footer_y, 128, 22);
             self.layout_busy.set(false);
             return;
         }
@@ -697,7 +747,7 @@ impl Appearance {
         p(&a.shortcut.handle, 20, 251 - lift, sw - 97, 43);
         p(&a.save_button.handle, rail - 109, 251 - lift, 89, 43);
         p(
-            &a.arm_button.handle,
+            &a.sounds_button.handle,
             20,
             306 - lift,
             if a.editing.get() { sw - 84 } else { sw },
@@ -722,13 +772,24 @@ impl Appearance {
             p(&a.status.handle, x, 82, rw - 165, 36);
             p(&a.start_button.handle, w - 181, 66, 76, 34);
             p(&a.stop_button.handle, w - 98, 66, 76, 34);
+            let viewport = crate::transcript_view::Viewport::capture(&a.text);
             p(&a.text.handle, x, 119, rw, (h - 300).max(62));
+            viewport.restore(&a.text);
             let y = h - 166;
             p(&a.draft_label.handle, x, y, 111, 24);
             p(&a.draft_hint.handle, x + 115, y + 2, rw - 115, 24);
-            p(&a.draft.handle, x, y + 30, rw, 62);
-            p(&a.copy_button.handle, x, h - 53, 133, 34);
-            p(&a.all_button.handle, x + 140, h - 53, 96, 34);
+            let compact_actions = rw < 524;
+            p(
+                &a.draft.handle,
+                x,
+                y + 30,
+                rw,
+                if compact_actions { 42 } else { 62 },
+            );
+            let action_y = if compact_actions { h - 88 } else { h - 53 };
+            p(&a.copy_button.handle, x, action_y, 133, 34);
+            p(&a.all_button.handle, x + 140, action_y, 96, 34);
+            p(&a.clear_button.handle, x + 243, action_y, 132, 34);
             p(&a.smaller_button.handle, w - 155, h - 53, 63, 34);
             p(&a.larger_button.handle, w - 86, h - 53, 64, 34);
         } else {
@@ -795,6 +856,7 @@ impl Appearance {
                 Some(0)
             }
             WM_DPICHANGED => {
+                let viewport = crate::transcript_view::Viewport::capture(&a.text);
                 let r = unsafe { *(lp as *const RECT) };
                 unsafe {
                     SetWindowPos(
@@ -811,6 +873,7 @@ impl Appearance {
                     a.status.set_text(&e.to_string());
                 }
                 self.layout(a);
+                viewport.restore(&a.text);
                 Some(0)
             }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
@@ -1072,6 +1135,7 @@ impl Appearance {
                     ACCENT
                 } else if [
                     &a.scope.handle,
+                    &a.settings_version.handle,
                     &a.backend.handle,
                     &a.draft_hint.handle,
                     &a.delivery_status.handle,
@@ -1127,7 +1191,7 @@ impl Appearance {
                 || handle == hwnd(&a.settings_button.handle);
             let current = (handle == hwnd(&a.captions_button.handle) && a.floating.is_visible())
                 || (handle == hwnd(&a.settings_button.handle) && a.settings_open.get())
-                || (handle == hwnd(&a.arm_button.handle) && a.armed.get())
+                || (handle == hwnd(&a.sounds_button.handle) && !a.muted.get())
                 || (handle == hwnd(&a.captions_lock.handle) && a.floating.is_click_through())
                 || (card
                     && a.picker
@@ -1217,7 +1281,7 @@ impl Appearance {
                     (&a.panel_button.handle, Glyph::Read),
                     (&a.copy_button.handle, Glyph::Selection),
                     (&a.all_button.handle, Glyph::Copy),
-                    (&a.arm_button.handle, Glyph::Keyboard),
+                    (&a.sounds_button.handle, Glyph::Keyboard),
                     (
                         &a.save_button.handle,
                         if a.editing.get() {
