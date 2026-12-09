@@ -39,6 +39,7 @@ fn preview_uses_only_confirmed_hold_pcm_and_never_queues_the_same_revision() {
     s.0.lock().unwrap().holds.push_back(h);
     s.packet(start, &frame);
     assert!(s.drain(start + SECOND, false).0.is_empty());
+    assert!(s.0.lock().unwrap().level.at(Instant::now()) > 0.);
     let a = s.preview_clip().unwrap();
     assert!(a.provisional && a.pcm == frame);
     assert!(s.preview_clip().is_none());

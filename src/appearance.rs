@@ -344,6 +344,8 @@ impl Appearance {
             (&a.captions_label.handle, 1),
             (&a.captions_hint.handle, 0),
             (&a.test_sound_button.handle, 0),
+            (&a.position_button.handle, 0),
+            (&a.wave_button.handle, 0),
             (&a.captions_show.handle, 0),
             (&a.captions_lock.handle, 0),
             (&a.caption_lines.handle, 0),
@@ -559,6 +561,8 @@ impl Appearance {
                 &a.captions_label.handle,
                 &a.captions_hint.handle,
                 &a.test_sound_button.handle,
+                &a.position_button.handle,
+                &a.wave_button.handle,
                 &a.captions_show.handle,
                 &a.captions_lock.handle,
                 &a.caption_lines.handle,
@@ -654,6 +658,9 @@ impl Appearance {
             p(&a.opacity_value.handle, left + width - 78, 90, 58, 27);
             p(&a.opacity_slider.handle, left + 16, 127, width - 174, 36);
             p(&a.opacity_reset.handle, left + width - 147, 127, 129, 34);
+            p(&a.position_button.handle, left + 18, 166, 154, 32);
+            p(&a.wave_button.handle, left + 180, 166, 137, 32);
+            a.position_button.set_enabled(!active);
             p(&a.captions_label.handle, left + 18, 212, width - 180, 28);
             p(&a.style_button.handle, left + width - 148, 203, 134, 36);
             p(&a.captions_hint.handle, left + 18, 248, width - 154, 54);

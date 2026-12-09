@@ -52,6 +52,7 @@ try {
         [IO.File]::Delete((Join-Path $settings 'hold-shortcut.txt'))
         [IO.File]::Delete((Join-Path $settings 'shortcut-sounds.txt'))
         [IO.File]::Delete((Join-Path $settings 'shortcut-source.txt'))
+        [IO.File]::Delete((Join-Path $settings 'indicator.txt'))
         [IO.Directory]::Delete($settings)
     }
     if ([IO.Directory]::Exists($fixtures)) { [IO.Directory]::Delete($fixtures) }

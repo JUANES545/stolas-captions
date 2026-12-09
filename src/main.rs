@@ -89,6 +89,14 @@ pub struct App {
     #[nwg_control(text:"Test sound")]
     #[nwg_events(OnButtonClick:[App::test_sound])]
     test_sound_button: nwg::Button,
+    #[nwg_control(text:"Move indicator")]
+    #[nwg_events(OnButtonClick:[App::move_indicator])]
+    position_button: nwg::Button,
+    #[nwg_control(text:"Wave: on")]
+    #[nwg_events(OnButtonClick:[App::wave_or_reset])]
+    wave_button: nwg::Button,
+    panel_options: Cell<hold_to_type::indicator::Options>,
+    placement_panel: RefCell<Option<hold_to_type::indicator::Indicator>>,
     #[nwg_control(text:"Show captions")]
     #[nwg_events(OnButtonClick:[App::toggle_captions])]
     captions_show: nwg::Button,
@@ -284,6 +292,7 @@ impl App {
         }
     }
     fn icon_settings(&self) {
+        self.end_placement();
         let open = !self.icon_page.get();
         self.icon_page.set(open);
         self.settings_title
@@ -393,6 +402,7 @@ impl App {
         self.caption_controls();
     }
     fn settings_toggle(&self) {
+        self.end_placement();
         if self.style_page.get() {
             self.subtitle_settings();
             return;
@@ -724,6 +734,77 @@ impl App {
                     .set_text(&format!("Windows refused the test sound: {e}")),
             }
         }
+    }
+    fn sync_panel(&self) {
+        let placing = self.placement_panel.borrow().is_some();
+        let options = self.panel_options.get();
+        if let Some(ctrl) = self.controller.borrow().as_ref() {
+            ctrl.source().panel(options, placing);
+        }
+        self.position_button.set_text(if placing {
+            "Save position"
+        } else {
+            "Move indicator"
+        });
+        self.wave_button.set_text(if placing {
+            "Reset to auto"
+        } else if options.wave {
+            "Wave: on"
+        } else {
+            "Wave: off"
+        });
+    }
+    fn end_placement(&self) {
+        if self.placement_panel.take().is_some() {
+            self.sync_panel();
+        }
+    }
+    fn move_indicator(&self) {
+        let result = (|| -> anyhow::Result<()> {
+            if let Some(panel) = self.placement_panel.borrow().as_ref() {
+                let mut options = self.panel_options.get();
+                options.position = Some(panel.position()?);
+                options.save()?;
+                self.panel_options.set(options);
+            } else {
+                anyhow::ensure!(
+                    self.active.borrow().is_none(),
+                    "Stop capture before moving the indicator."
+                );
+                let panel = hold_to_type::indicator::Indicator::reposition(
+                    appearance::hwnd(&self.window.handle),
+                    self.panel_options.get(),
+                )?;
+                self.placement_panel.replace(Some(panel));
+                return Ok(());
+            }
+            self.placement_panel.take();
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.settings_status.set_text(""),
+            Err(e) => self.settings_status.set_text(&format!("{e:#}")),
+        }
+        self.sync_panel();
+    }
+    fn wave_or_reset(&self) {
+        let mut options = self.panel_options.get();
+        if self.placement_panel.borrow().is_some() {
+            options.position = None;
+        } else {
+            options.wave = !options.wave;
+        }
+        match options.save() {
+            Ok(()) => {
+                self.panel_options.set(options);
+                self.placement_panel.take();
+                self.settings_status.set_text("");
+            }
+            Err(e) => self
+                .settings_status
+                .set_text(&format!("Cannot save indicator settings: {e:#}")),
+        }
+        self.sync_panel();
     }
     fn register_shortcut(&self) {
         self.register_shortcut_with(|c| c.arm(true));
@@ -1483,6 +1564,20 @@ mod backlog_ui_tests {
         assert!(app.armed.get() && app.active.borrow().is_none());
         app.toggle_sounds();
         assert!(!preferences::sound_enabled()?);
+        app.wave_or_reset();
+        assert!(!hold_to_type::indicator::Options::load()?.wave);
+        app.move_indicator();
+        app.placement_panel
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .nudge(-2, -3)?;
+        app.move_indicator();
+        assert!(hold_to_type::indicator::Options::load()?.position.is_some());
+        app.move_indicator();
+        app.wave_or_reset();
+        assert!(hold_to_type::indicator::Options::load()?.position.is_none());
+        assert!(app.active.borrow().is_none());
         app.disarm();
         app.controller.borrow().as_ref().unwrap().configure("")?;
         app.init_shortcut_with(|_| panic!("disabled shortcut attempted registration"));
@@ -1807,6 +1902,13 @@ fn launch() -> anyhow::Result<()> {
         );
     }
     app.init_shortcut();
+    match hold_to_type::indicator::Options::load() {
+        Ok(opts) => app.panel_options.set(opts),
+        Err(e) => app
+            .settings_status
+            .set_text(&format!("Indicator settings unavailable: {e:#}")),
+    }
+    app.sync_panel();
     match preferences::load_source() {
         Ok(Some(target)) => {
             app.picker.selected.replace(Some(target));
@@ -1918,6 +2020,8 @@ fn launch() -> anyhow::Result<()> {
         &app.translate_position.handle,
         &app.test_sound_button.handle,
         &app.style_button.handle,
+        &app.position_button.handle,
+        &app.wave_button.handle,
         &app.style_text.handle,
         &app.style_outline.handle,
         &app.style_width.handle,
@@ -1939,6 +2043,28 @@ fn launch() -> anyhow::Result<()> {
             0x10003,
             move |h, m, w, _| {
                 let a = weak.upgrade()?;
+                if h.cast() == appearance::hwnd(&a.position_button.handle)
+                    && let Some(panel) = a.placement_panel.borrow().as_ref()
+                {
+                    if m == WM_GETDLGCODE && (VK_LEFT as usize..=VK_DOWN as usize).contains(&w) {
+                        return Some(1);
+                    }
+                    if m == WM_KEYDOWN {
+                        let delta = match w as u16 {
+                            VK_LEFT => Some((-1, 0)),
+                            VK_RIGHT => Some((1, 0)),
+                            VK_UP => Some((0, -1)),
+                            VK_DOWN => Some((0, 1)),
+                            _ => None,
+                        };
+                        if let Some((dx, dy)) = delta {
+                            if let Err(e) = panel.nudge(dx, dy) {
+                                a.settings_status.set_text(&e.to_string());
+                            }
+                            return Some(0);
+                        }
+                    }
+                }
                 if a.picker.open.get() && m == WM_GETDLGCODE && w == VK_ESCAPE as usize {
                     return Some(4);
                 }

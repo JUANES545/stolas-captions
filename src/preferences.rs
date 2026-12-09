@@ -65,7 +65,7 @@ pub fn load() -> Result<u8> {
 pub fn save(n: u8) -> Result<()> {
     save_value(path()?, &n.to_string())
 }
-fn save_value(file: PathBuf, value: &str) -> Result<()> {
+pub(crate) fn save_value(file: PathBuf, value: &str) -> Result<()> {
     fs::create_dir_all(file.parent().unwrap())?;
     let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
     fs::write(&tmp, value)?;

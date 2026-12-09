@@ -4,9 +4,10 @@ pub(crate) fn preview_sound() -> anyhow::Result<()> {
     cues::play(true)
 }
 mod destination;
-mod indicator;
+pub(crate) mod indicator;
 #[cfg(test)]
 mod tests;
+mod wave;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use destination::Destination;
@@ -177,6 +178,9 @@ struct Hold {
 
 #[derive(Default)]
 struct State {
+    panel: indicator::Options,
+    level: wave::Level,
+    placing: bool,
     recovery: Option<String>,
     holds: VecDeque<Hold>,
     notes: Vec<String>,
@@ -237,6 +241,11 @@ struct Delivery {
 }
 
 impl Source {
+    pub fn panel(&self, options: indicator::Options, placing: bool) {
+        let mut s = self.0.lock().unwrap();
+        s.panel = options;
+        s.placing = placing;
+    }
     fn retain_unconfirmed(&self, words: String, error: &anyhow::Error) {
         let mut s = self.0.lock().unwrap();
         s.recovery = Some(words);
@@ -274,6 +283,8 @@ impl Source {
     }
     fn accept(&self, tag: Tag, now: u64) -> Result<()> {
         let mut s = self.0.lock().unwrap();
+        ensure!(!s.placing, "Save the indicator position before dictating.");
+        s.level = wave::Level::default();
         ensure!(
             s.selected.as_ref().is_some_and(|t| t.open_window().is_ok()),
             "Choose an audio source"
@@ -368,6 +379,9 @@ impl Source {
 
     pub fn drain(&self, now: u64, finish: bool) -> (Vec<Clip>, Vec<String>) {
         let mut s = self.0.lock().unwrap();
+        let mut level = s.level;
+        let meter = s.panel.wave && !s.placing;
+        let clock = std::time::Instant::now();
         let mut clips = Vec::new();
         s.holds.retain_mut(|h| {
             if !h.tag.valid.load(Ordering::Acquire) {
@@ -379,6 +393,9 @@ impl Source {
                 let to = ((h.confirmed.saturating_sub(*stamp) / FRAME) as usize).min(frames);
                 if to > from {
                     let part = &bytes[from * 2..to * 2];
+                    if meter && !h.closed {
+                        level.packet(part, clock);
+                    }
                     if super::audio::has_signal(part) {
                         h.last_voice = *stamp + to as u64 * FRAME;
                     }
@@ -418,6 +435,7 @@ impl Source {
             }
             !done
         });
+        s.level = level;
         (clips, std::mem::take(&mut s.notes))
     }
 
@@ -823,6 +841,11 @@ fn listen(
             }
         }
         if let Some(badge) = indicator.as_mut() {
+            let (options, level) = {
+                let s = src.0.lock().unwrap();
+                (s.panel, s.level)
+            };
+            badge.configure(options, level);
             // Entries own only weak tickets. The capture tail, a queued decode or a pending
             // browser insert keeps Finishing alive; the badge must never extend that lifetime.
             let next = entries
