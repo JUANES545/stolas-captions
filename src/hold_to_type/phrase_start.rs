@@ -11,6 +11,21 @@ pub(super) struct History {
     floor: u64,
 }
 impl History {
+    pub fn expire(&mut self, now: u64) {
+        let cut = now.saturating_sub(2 * SECOND);
+        self.floor = self.floor.max(cut);
+        let start = self.end.saturating_sub(self.pcm.len() as u64 / 2 * FRAME);
+        if cut <= start || self.pcm.is_empty() {
+            return;
+        }
+        let n = (cut.saturating_sub(start).div_ceil(FRAME) as usize)
+            .saturating_mul(2)
+            .min(self.pcm.len());
+        for sample in self.pcm.iter_mut().take(n) {
+            *sample = 0;
+        }
+        self.pcm.drain(..n);
+    }
     pub fn reset(&mut self, cut: u64) {
         let (left, right) = self.pcm.as_mut_slices();
         left.fill(0);
@@ -42,6 +57,7 @@ impl History {
         self.end = end;
     }
     pub fn take(&mut self, press: u64) -> Option<(u64, Vec<u8>)> {
+        self.expire(press);
         let end = self.end;
         let start = end.saturating_sub(self.pcm.len() as u64 / 2 * FRAME);
         let before = (press.saturating_sub(start) / FRAME) as usize * 2;

@@ -548,6 +548,9 @@ impl Source {
 
     pub fn drain(&self, now: u64, finish: bool) -> (Vec<Clip>, Vec<String>) {
         let mut s = self.0.lock().unwrap();
+        if s.continuous && s.include_start {
+            s.history.expire(now);
+        }
         let mut level = s.level;
         let meter = s.panel.wave && !s.placing;
         let clock = std::time::Instant::now();

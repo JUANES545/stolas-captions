@@ -1,6 +1,20 @@
 use super::*;
 use std::time::Instant;
 
+#[test]
+fn history_expires_by_clock_even_without_new_packets() {
+    let mut ring = phrase_start::History::default();
+    let start = 5 * SECOND;
+    ring.packet(start, &tone(35, 32_000));
+    let press = start + 2 * SECOND + 160 * FRAME;
+    let (begin, data) = ring.take(press).unwrap();
+    assert_eq!(begin, press - 2 * SECOND);
+    assert_eq!(data.len(), (32_000 - 160) * 2);
+    ring.packet(press, &tone(90, 160));
+    ring.expire(press + 3 * SECOND);
+    assert!(ring.take(press + 3 * SECOND).is_none());
+}
+
 fn setup(enabled: bool, continuous: bool) -> (Source, u64) {
     let s = Source::default();
     s.select(Some(crate::targets::AudioSource::EntirePc));

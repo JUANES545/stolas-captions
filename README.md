@@ -19,6 +19,8 @@ https://github.com/user-attachments/assets/7f428441-7580-40ff-8f07-39b90f81148f
 
 Choose a playback source and focus an editable, non-password field with no selection. In **Hold**, hold F8 to dictate and release it to finish. In **Toggle**, tap F8, release it and tap again to finish. Existing shortcuts are preserved; change yours in **Settings → Dictation**.
 
+Already transcribing when someone starts speaking? **Include phrase start** can recover up to two seconds from the same playback source when you press the shortcut late. It is off by default and does not listen while the app is idle.
+
 Compatible RichEdit fields can show a revisable draft. Supported Chromium editors receive confirmed phrases during Toggle, or after release in Hold. Keep the caret in place: losing focus cancels pending delivery. Dictation never presses Enter or uses the clipboard.
 
 ## Requirements and limits
