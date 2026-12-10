@@ -8,6 +8,7 @@ mod floating_captions;
 mod glyph;
 mod hold_to_type;
 mod palette;
+mod paragraph_copy;
 mod personal_icon;
 mod picker;
 mod preferences;
@@ -97,6 +98,10 @@ pub struct App {
     #[nwg_control(text:"Wave: on")]
     #[nwg_events(OnButtonClick:[App::wave_or_reset])]
     wave_button: nwg::Button,
+    #[nwg_control(text:"Include phrase start: off")]
+    #[nwg_events(OnButtonClick:[App::toggle_phrase_start])]
+    phrase_button: nwg::Button,
+    phrase_enabled: Cell<bool>,
     panel_options: Cell<hold_to_type::indicator::Options>,
     placement_panel: RefCell<Option<hold_to_type::indicator::Indicator>>,
     #[nwg_control(text:"Dictation")]
@@ -209,6 +214,11 @@ pub struct App {
     source_state: nwg::Label,
     #[nwg_control(position: (16, 270), size: (665, 145), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
     text: nwg::TextBox,
+    #[nwg_control(text: "Copy latest paragraph", flags: "TAB_STOP")]
+    latest_copy: nwg::Button,
+    #[nwg_control(text: "Copy paragraph", flags: "TAB_STOP")]
+    pointed_copy: nwg::Button,
+    paragraphs: paragraph_copy::ParagraphCopy,
     #[nwg_control(text: "Live draft")]
     draft_label: nwg::Label,
     #[nwg_control(position: (16, 446), size: (665, 40), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
@@ -663,6 +673,12 @@ impl App {
                     .set_text(&format!("Mode: {}", controller.mode().label()));
                 let notice = self.notice.sender();
                 controller.source().setup(move || notice.notice());
+                match preferences::phrase_start() {
+                    Ok(on) => self.set_phrase_start(&controller.source(), on),
+                    Err(e) => self
+                        .settings_status
+                        .set_text(&format!("Phrase start disabled: {e:#}")),
+                }
                 let sounds = preferences::sound_enabled();
                 self.muted.set(!sounds.as_ref().copied().unwrap_or(false));
                 controller.source().mute(self.muted.get());
@@ -687,6 +703,32 @@ impl App {
         }
     }
 
+    fn set_phrase_start(&self, source: &hold_to_type::Source, on: bool) {
+        self.phrase_enabled.set(on);
+        source.include_start(on);
+        self.phrase_button.set_text(if on {
+            "Include phrase start: on"
+        } else {
+            "Include phrase start: off"
+        });
+    }
+    fn toggle_phrase_start(&self) {
+        let borrowed = self.controller.borrow();
+        let Some(c) = borrowed.as_ref() else {
+            return;
+        };
+        let on = !self.phrase_enabled.get();
+        if !on {
+            self.set_phrase_start(&c.source(), false);
+        }
+        match preferences::save_phrase_start(on) {
+            Ok(()) if on => self.set_phrase_start(&c.source(), true),
+            Ok(()) => (),
+            Err(e) => self.settings_status.set_text(&format!(
+                "Phrase start is off for this session. Cannot save setting: {e:#}"
+            )),
+        }
+    }
     fn save_shortcut(&self) {
         let configured = self
             .controller
@@ -994,6 +1036,7 @@ impl App {
             .map(|c| c.source())
             .unwrap_or_default();
         let spoken = self.spoken.clone();
+        source.continuous(!shortcut_only);
         self.transcript_boundary.store(0, Ordering::Release);
         let boundary = self.transcript_boundary.clone();
         thread::spawn(move || {
@@ -1017,6 +1060,9 @@ impl App {
     }
 
     fn stop(&self) {
+        if let Some(c) = self.controller.borrow().as_ref() {
+            c.source().continuous(false);
+        }
         self.clear_pair();
         self.disarm();
         self.sounds_button.set_enabled(false);
@@ -1097,7 +1143,7 @@ impl App {
                     self.deferred_activity.take();
                     self.display_failed.set(false);
                     self.transcript_label.set_text("Transcript");
-                    self.text.clear();
+                    self.clear_confirmed();
                     self.draft.clear();
                     if self.stop_button.enabled() {
                         self.source_badge("Listening");
@@ -1248,7 +1294,7 @@ impl App {
         if self.display_failed.get() {
             return false;
         }
-        if transcript_view::append(&self.text, line, paragraph) {
+        if self.append_confirmed(line, paragraph) {
             return true;
         }
         self.display_failed.set(true);
@@ -1278,9 +1324,12 @@ impl App {
             return;
         }
         let restore_focus = self.clear_button.focus();
-        self.transcript_boundary
-            .store(hold_to_type::clock(), Ordering::Release);
-        self.text.clear();
+        let cut = hold_to_type::clock();
+        if let Some(c) = self.controller.borrow().as_ref() {
+            c.source().clear_history(cut);
+        }
+        self.transcript_boundary.store(cut, Ordering::Release);
+        self.clear_confirmed();
         self.draft.clear();
         self.clear_caption_text();
         self.deferred_activity.take();
@@ -1311,7 +1360,7 @@ impl App {
     fn recover_text(&self) {
         let mut saved = self.recovered.borrow_mut();
         if let Some(words) = saved.as_deref() {
-            if !transcript_view::append(&self.text, words, true) {
+            if !self.append_confirmed(words, true) {
                 self.settings_status
                     .set_text("Transcript is full. Fragment kept for recovery.");
                 return;
@@ -1639,7 +1688,7 @@ mod backlog_ui_tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 4);
     }
 
-    fn private_desktop() {
+    pub(crate) fn private_desktop() {
         use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
         // Never switch the input desktop. Attach this new test thread only;
         // if isolation is unavailable, fail before creating any UI.
@@ -1684,6 +1733,7 @@ mod backlog_ui_tests {
         std::fs::write(dir.join("shortcut-source.txt"), "window 0 0 0")?;
         assert!(preferences::load_source()?.is_none());
         let file = dir.join("hold-shortcut.txt");
+        assert!(!preferences::phrase_start()?);
         let c = hold_to_type::Controller::open()?;
         assert_eq!(c.binding(), "F8");
         assert_eq!(c.mode(), hold_to_type::Mode::Hold);
@@ -1699,6 +1749,29 @@ mod backlog_ui_tests {
             anyhow::bail!("Occupied fixture")
         });
         assert!(!app.armed.get() && app.delivery_status.text().contains("Occupied fixture"));
+        app.toggle_phrase_start();
+        assert!(preferences::phrase_start()? && app.active.borrow().is_none());
+        let source = app.controller.borrow().as_ref().unwrap().source();
+        source.select(Some(AudioSource::EntirePc));
+        source.continuous(true);
+        source.ready();
+        let start = hold_to_type::clock();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        let previous = 50i16.to_le_bytes().repeat(160);
+        source.packet(start, &previous);
+        assert_eq!(source.retained_phrase_bytes(), previous.len());
+        app.text.set_text("Before reset");
+        app.sync_transcript_actions();
+        unsafe {
+            SendMessageW(appearance::hwnd(&app.clear_button.handle), BM_CLICK, 0, 0);
+        }
+        source.packet(start, &previous);
+        assert!(!app.has_transcript() && source.retained_phrase_bytes() == 0);
+        source.continuous(false);
+        source.seal(false);
+        source.finished();
+        app.toggle_phrase_start();
+        assert!(!preferences::phrase_start()? && app.active.borrow().is_none());
         app.register_shortcut_with(|c| {
             assert_eq!(c.binding(), "F8");
             Ok(())
@@ -1966,7 +2039,7 @@ mod backlog_ui_tests {
                 0,
             );
         }
-        assert!(!transcript_view::append(&app.text, "second", false));
+        assert!(transcript_view::append(&app.text, "second", false).is_none());
         assert_eq!(app.text.text(), "First");
     }
 
@@ -2102,6 +2175,7 @@ fn launch() -> anyhow::Result<()> {
             a.appearance.message(&a, m, w, l)
         })?;
     let mut buttons = Vec::new();
+    paragraph_copy::bind(&app, &mut buttons, paragraph_copy::write_clipboard)?;
     for label in [
         &app.title.handle,
         &app.scope.handle,
@@ -2185,6 +2259,7 @@ fn launch() -> anyhow::Result<()> {
         &app.style_button.handle,
         &app.position_button.handle,
         &app.wave_button.handle,
+        &app.phrase_button.handle,
         &app.style_text.handle,
         &app.style_outline.handle,
         &app.style_width.handle,

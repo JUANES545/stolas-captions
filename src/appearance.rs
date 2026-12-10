@@ -38,7 +38,7 @@ fn wide(s: &str) -> Vec<u16> {
 fn dpi(h: HWND) -> i32 {
     unsafe { GetDpiForWindow(h).max(96) as i32 }
 }
-fn px(v: i32, d: i32) -> i32 {
+pub(crate) fn px(v: i32, d: i32) -> i32 {
     (v * d + 48) / 96
 }
 fn place(h: &nwg::ControlHandle, d: i32, x: i32, y: i32, w: i32, height: i32) {
@@ -186,7 +186,14 @@ impl Appearance {
                     &windows::core::HSTRING::from(name),
                 )?;
             }
-            SendMessageW(hwnd(&a.text.handle), EM_SETLIMITTEXT, 0x7fff_fffe, 0);
+            let edit = hwnd(&a.text.handle);
+            // The two copy buttons sit above the edit's empty right margin.
+            SetWindowLongW(
+                edit,
+                GWL_STYLE,
+                GetWindowLongW(edit, GWL_STYLE) | WS_CLIPSIBLINGS as i32,
+            );
+            SendMessageW(edit, EM_SETLIMITTEXT, 0x7fff_fffe, 0);
             let draft = hwnd(&a.draft.handle);
             SetWindowLongW(
                 draft,
@@ -195,7 +202,7 @@ impl Appearance {
             );
         }
         self.apply_theme(a);
-        self.set_fonts(a)?;
+        self.set_fonts(a, dpi(hwnd(&a.window.handle)))?;
         self.layout(a);
         Ok(())
     }
@@ -253,8 +260,7 @@ impl Appearance {
             );
         }
     }
-    fn set_fonts(&self, a: &App) -> Result<()> {
-        let d = dpi(hwnd(&a.window.handle));
+    fn set_fonts(&self, a: &App, d: i32) -> Result<()> {
         let mut fonts = Vec::new();
         for (size, weight) in [
             (15, 400),
@@ -346,6 +352,7 @@ impl Appearance {
             (&a.f8_button.handle, 0),
             (&a.position_button.handle, 0),
             (&a.wave_button.handle, 0),
+            (&a.phrase_button.handle, 0),
             (&a.dictation_button.handle, 0),
             (&a.captions_lock.handle, 0),
             (&a.caption_lines.handle, 0),
@@ -375,7 +382,8 @@ impl Appearance {
         for h in [&a.text.handle, &a.draft.handle] {
             let pad = px(12, d);
             unsafe {
-                SendMessageW(hwnd(h), EM_SETMARGINS, 3, (pad | (pad << 16)) as isize);
+                let right = if h == &a.text.handle { px(40, d) } else { pad };
+                SendMessageW(hwnd(h), EM_SETMARGINS, 3, (pad | (right << 16)) as isize);
             }
         }
         // Native z-order is the tab order. Keep the primary capture flow first
@@ -387,6 +395,8 @@ impl Appearance {
             &a.start_button.handle,
             &a.stop_button.handle,
             &a.panel_button.handle,
+            &a.latest_copy.handle,
+            &a.pointed_copy.handle,
             &a.text.handle,
             &a.draft.handle,
             &a.copy_button.handle,
@@ -414,6 +424,7 @@ impl Appearance {
             &a.test_sound_button.handle,
             &a.position_button.handle,
             &a.wave_button.handle,
+            &a.phrase_button.handle,
         ];
         let mut after = HWND_TOP;
         for control in controls {
@@ -437,7 +448,7 @@ impl Appearance {
     pub fn zoom(&self, a: &App, delta: i32) {
         let viewport = crate::transcript_view::Viewport::capture(&a.text);
         self.zoom.set((self.zoom.get() + delta).clamp(-2, 5));
-        if let Err(e) = self.set_fonts(a) {
+        if let Err(e) = self.set_fonts(a, dpi(hwnd(&a.window.handle))) {
             a.status.set_text(&format!("Cannot resize text: {e}"));
         }
         viewport.restore(&a.text);
@@ -521,6 +532,9 @@ impl Appearance {
             ],
             !picking && !settings,
         );
+        if !transcript {
+            vis(&[&a.latest_copy.handle, &a.pointed_copy.handle], false);
+        }
         vis(
             &[
                 &a.entire_pc.handle,
@@ -546,6 +560,7 @@ impl Appearance {
                 &a.test_sound_button.handle,
                 &a.position_button.handle,
                 &a.wave_button.handle,
+                &a.phrase_button.handle,
             ],
             dictation,
         );
@@ -678,7 +693,9 @@ impl Appearance {
                 p(&a.position_button.handle, left + 14, 315, col, 36);
                 p(&a.wave_button.handle, left + 22 + col, 315, col, 36);
                 a.position_button.set_enabled(!active);
-                p(&a.settings_status.handle, left + 14, 365, width - 28, 58);
+                p(&a.phrase_button.handle, left + 14, 360, col + 48, 34);
+                a.phrase_button.set_enabled(a.controller.borrow().is_some());
+                p(&a.settings_status.handle, left + 14, 400, width - 28, 38);
                 self.layout_busy.set(false);
                 return;
             }
@@ -796,7 +813,7 @@ impl Appearance {
         p(&a.scope.handle, 20, 122, sw, 25);
         p(&a.backend.handle, 20, 152, sw, if small { 27 } else { 38 });
         if transcript {
-            p(&a.transcript_label.handle, x, 17, rw - 155, 40);
+            p(&a.transcript_label.handle, x, 17, rw - 193, 40);
             p(&a.panel_button.handle, w - 170, 19, 148, 32);
             p(&a.source_state.handle, x, 58, rw - 165, 22);
             p(&a.status.handle, x, 82, rw - 165, 36);
@@ -812,6 +829,7 @@ impl Appearance {
             };
             p(&a.text.handle, x, 119, rw, (bottom - 119).max(62));
             viewport.restore(&a.text);
+            a.layout_paragraphs(d);
             let y = h - 166;
             p(&a.draft_label.handle, x, y, 111, 24);
             let compact_actions = rw < 560;
@@ -916,10 +934,11 @@ impl Appearance {
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
-                if let Err(e) = self.set_fonts(a) {
+                let d = ((wp & 0xffff) as i32).max(96);
+                if let Err(e) = self.set_fonts(a, d) {
                     a.status.set_text(&e.to_string());
                 }
-                self.layout(a);
+                self.layout_at_dpi(a, d);
                 viewport.restore(&a.text);
                 Some(0)
             }
@@ -1068,7 +1087,7 @@ impl Appearance {
                         let cards: &[(i32, i32)] = if a.style_page.get() {
                             &[]
                         } else if a.dictation_page.get() {
-                            &[(119, 305), (306, 417)]
+                            &[(119, 305), (306, 452)]
                         } else if a.icon_page.get() {
                             &[(135, 272)]
                         } else {

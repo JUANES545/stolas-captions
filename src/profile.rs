@@ -16,6 +16,7 @@ fn select(root: &Path) -> Result<PathBuf> {
             "caption-style.txt",
             "hold-shortcut.txt",
             "dictation-mode.txt",
+            "phrase-start.txt",
             "personal-icon.bin",
             "shortcut-sounds.txt",
             "shortcut-source.txt",
