@@ -8,6 +8,7 @@ mod floating_captions;
 mod glyph;
 mod hold_to_type;
 mod palette;
+mod paragraph_copy;
 mod personal_icon;
 mod picker;
 mod preferences;
@@ -213,6 +214,11 @@ pub struct App {
     source_state: nwg::Label,
     #[nwg_control(position: (16, 270), size: (665, 145), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
     text: nwg::TextBox,
+    #[nwg_control(text: "Copy latest paragraph", flags: "TAB_STOP")]
+    latest_copy: nwg::Button,
+    #[nwg_control(text: "Copy paragraph", flags: "TAB_STOP")]
+    pointed_copy: nwg::Button,
+    paragraphs: paragraph_copy::ParagraphCopy,
     #[nwg_control(text: "Live draft")]
     draft_label: nwg::Label,
     #[nwg_control(position: (16, 446), size: (665, 40), readonly: true, flags: "VISIBLE|VSCROLL|TAB_STOP")]
@@ -1137,7 +1143,7 @@ impl App {
                     self.deferred_activity.take();
                     self.display_failed.set(false);
                     self.transcript_label.set_text("Transcript");
-                    self.text.clear();
+                    self.clear_confirmed();
                     self.draft.clear();
                     if self.stop_button.enabled() {
                         self.source_badge("Listening");
@@ -1288,7 +1294,7 @@ impl App {
         if self.display_failed.get() {
             return false;
         }
-        if transcript_view::append(&self.text, line, paragraph) {
+        if self.append_confirmed(line, paragraph) {
             return true;
         }
         self.display_failed.set(true);
@@ -1323,7 +1329,7 @@ impl App {
             c.source().clear_history(cut);
         }
         self.transcript_boundary.store(cut, Ordering::Release);
-        self.text.clear();
+        self.clear_confirmed();
         self.draft.clear();
         self.clear_caption_text();
         self.deferred_activity.take();
@@ -1354,7 +1360,7 @@ impl App {
     fn recover_text(&self) {
         let mut saved = self.recovered.borrow_mut();
         if let Some(words) = saved.as_deref() {
-            if !transcript_view::append(&self.text, words, true) {
+            if !self.append_confirmed(words, true) {
                 self.settings_status
                     .set_text("Transcript is full. Fragment kept for recovery.");
                 return;
@@ -1682,7 +1688,7 @@ mod backlog_ui_tests {
         assert_eq!(wakes.load(Ordering::Relaxed), 4);
     }
 
-    fn private_desktop() {
+    pub(crate) fn private_desktop() {
         use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
         // Never switch the input desktop. Attach this new test thread only;
         // if isolation is unavailable, fail before creating any UI.
@@ -2033,7 +2039,7 @@ mod backlog_ui_tests {
                 0,
             );
         }
-        assert!(!transcript_view::append(&app.text, "second", false));
+        assert!(transcript_view::append(&app.text, "second", false).is_none());
         assert_eq!(app.text.text(), "First");
     }
 
@@ -2169,6 +2175,7 @@ fn launch() -> anyhow::Result<()> {
             a.appearance.message(&a, m, w, l)
         })?;
     let mut buttons = Vec::new();
+    paragraph_copy::bind(&app, &mut buttons, paragraph_copy::write_clipboard)?;
     for label in [
         &app.title.handle,
         &app.scope.handle,

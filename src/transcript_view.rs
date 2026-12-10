@@ -57,7 +57,8 @@ unsafe fn scroll_to(hwnd: HWND, top: isize) {
     }
 }
 
-pub fn append(control: &TextBox, line: &str, paragraph: bool) -> bool {
+/// Returns the new text's UTF-16 range, excluding its separator.
+pub fn append(control: &TextBox, line: &str, paragraph: bool) -> Option<std::ops::Range<usize>> {
     let hwnd = control.handle.hwnd().unwrap().cast();
     unsafe {
         let end = GetWindowTextLengthW(hwnd);
@@ -84,7 +85,7 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) -> bool {
                 0,
             ) as usize
         {
-            return false;
+            return None;
         }
         let visible = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE != 0;
         if visible {
@@ -98,7 +99,8 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) -> bool {
         }
         viewport.restore(control);
         windows_sys::Win32::Graphics::Gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
-        GetWindowTextLengthW(hwnd) as usize == expected
+        (GetWindowTextLengthW(hwnd) as usize == expected)
+            .then_some(end as usize + sep.len()..expected)
     }
 }
 
