@@ -1073,7 +1073,7 @@ impl Appearance {
                         let cards: &[(i32, i32)] = if a.style_page.get() {
                             &[]
                         } else if a.dictation_page.get() {
-                            &[(119, 305), (306, 417)]
+                            &[(119, 305), (306, 452)]
                         } else if a.icon_page.get() {
                             &[(135, 272)]
                         } else {
