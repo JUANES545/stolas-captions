@@ -79,6 +79,19 @@ pub fn sound_enabled() -> Result<bool> {
         Err(e) => Err(e.into()),
     }
 }
+pub fn phrase_start() -> Result<bool> {
+    match fs::read_to_string(crate::profile::directory()?.join("phrase-start.txt")) {
+        Ok(v) => Ok(v.trim().parse()?),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+pub fn save_phrase_start(value: bool) -> Result<()> {
+    save_value(
+        crate::profile::directory()?.join("phrase-start.txt"),
+        if value { "true" } else { "false" },
+    )
+}
 pub fn save_sound(enabled: bool) -> Result<()> {
     save_value(
         crate::profile::directory()?.join("shortcut-sounds.txt"),
