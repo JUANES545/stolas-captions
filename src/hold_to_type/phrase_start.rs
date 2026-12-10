@@ -11,8 +11,12 @@ pub(super) struct History {
     floor: u64,
 }
 impl History {
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.pcm.len()
+    }
     pub fn expire(&mut self, now: u64) {
-        let cut = now.saturating_sub(2 * SECOND);
+        let cut = self.floor.max(now.saturating_sub(2 * SECOND));
         self.floor = self.floor.max(cut);
         let start = self.end.saturating_sub(self.pcm.len() as u64 / 2 * FRAME);
         if cut <= start || self.pcm.is_empty() {

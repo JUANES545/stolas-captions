@@ -307,6 +307,10 @@ struct Delivery {
 }
 
 impl Source {
+    #[cfg(test)]
+    pub(crate) fn retained_phrase_bytes(&self) -> usize {
+        self.0.lock().unwrap().history.len()
+    }
     pub fn include_start(&self, on: bool) {
         let mut s = self.0.lock().unwrap();
         s.include_start = on;
@@ -432,7 +436,7 @@ impl Source {
             None
         };
         let mut start = now;
-        let mut packet_floor = now;
+        let mut packet_floor = 0;
         if let Some((stamp, bytes)) = seed {
             start = start.min(stamp);
             packet_floor = now.max(stamp + (bytes.len() / 2) as u64 * FRAME);
@@ -533,7 +537,7 @@ impl Source {
             }
         }
         for h in &mut s.holds {
-            if end > h.packet_floor
+            if end > h.start.max(h.packet_floor)
                 && (!h.closed || stamp < h.confirmed)
                 && h.tag.valid.load(Ordering::Acquire)
             {
@@ -541,7 +545,6 @@ impl Source {
                     .min(bytes.len() / 2);
                 h.packets
                     .push_back((stamp + offset as u64 * FRAME, bytes[offset * 2..].to_vec()));
-                h.packet_floor = end;
             }
         }
     }

@@ -1745,6 +1745,25 @@ mod backlog_ui_tests {
         assert!(!app.armed.get() && app.delivery_status.text().contains("Occupied fixture"));
         app.toggle_phrase_start();
         assert!(preferences::phrase_start()? && app.active.borrow().is_none());
+        let source = app.controller.borrow().as_ref().unwrap().source();
+        source.select(Some(AudioSource::EntirePc));
+        source.continuous(true);
+        source.ready();
+        let start = hold_to_type::clock();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        let previous = 50i16.to_le_bytes().repeat(160);
+        source.packet(start, &previous);
+        assert_eq!(source.retained_phrase_bytes(), previous.len());
+        app.text.set_text("Before reset");
+        app.sync_transcript_actions();
+        unsafe {
+            SendMessageW(appearance::hwnd(&app.clear_button.handle), BM_CLICK, 0, 0);
+        }
+        source.packet(start, &previous);
+        assert!(!app.has_transcript() && source.retained_phrase_bytes() == 0);
+        source.continuous(false);
+        source.seal(false);
+        source.finished();
         app.toggle_phrase_start();
         assert!(!preferences::phrase_start()? && app.active.borrow().is_none());
         app.register_shortcut_with(|c| {
