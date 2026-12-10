@@ -51,6 +51,7 @@ try {
         [IO.File]::Delete((Join-Path $settings 'spoken-language.txt'))
         [IO.File]::Delete((Join-Path $settings 'hold-shortcut.txt'))
         [IO.File]::Delete((Join-Path $settings 'dictation-mode.txt'))
+        [IO.File]::Delete((Join-Path $settings 'phrase-start.txt'))
         [IO.File]::Delete((Join-Path $settings 'shortcut-sounds.txt'))
         [IO.File]::Delete((Join-Path $settings 'shortcut-source.txt'))
         [IO.File]::Delete((Join-Path $settings 'indicator.txt'))

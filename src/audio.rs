@@ -571,7 +571,16 @@ fn capture(
                         if frames == 0 {
                             break;
                         }
-                        let bytes = &packet[..frames as usize * 2];
+                        let bytes = &mut packet[..frames as usize * 2];
+                        if info.flags.silent {
+                            bytes.fill(0);
+                        }
+                        if info.flags.data_discontinuity
+                            || info.flags.timestamp_error
+                            || info.timestamp == 0
+                        {
+                            source.bad_stamp();
+                        }
                         if !info.flags.timestamp_error && info.timestamp != 0 {
                             source.packet(info.timestamp, bytes);
                         }
@@ -674,6 +683,9 @@ fn capture(
         })
     })();
     let stopped = client.stop_stream();
+    if !shortcut_only {
+        source.continuous(false);
+    }
     drop(capture);
     drop(client);
     if capacity_stop {

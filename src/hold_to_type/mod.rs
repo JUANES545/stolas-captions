@@ -2,6 +2,9 @@ mod composition;
 mod cues;
 mod destination;
 pub(crate) mod indicator;
+mod phrase_start;
+#[cfg(test)]
+mod phrase_tests;
 #[cfg(test)]
 mod tests;
 mod wave;
@@ -194,6 +197,7 @@ struct Ticket {
 }
 type Tag = Arc<Ticket>;
 struct Hold {
+    packet_floor: u64,
     tag: Tag,
     start: u64,
     confirmed: u64,
@@ -208,6 +212,10 @@ struct Hold {
 
 #[derive(Default)]
 struct State {
+    include_start: bool,
+    continuous: bool,
+    history: phrase_start::History,
+    prefixed: Vec<Weak<AtomicBool>>,
     panel: indicator::Options,
     level: wave::Level,
     placing: bool,
@@ -283,6 +291,28 @@ struct Delivery {
 }
 
 impl Source {
+    pub fn include_start(&self, on: bool) {
+        let mut s = self.0.lock().unwrap();
+        s.include_start = on;
+        Self::invalidate_history(&mut s, clock());
+    }
+    fn invalidate_history(s: &mut State, cut: u64) {
+        s.history.reset(cut);
+        for flag in s.prefixed.drain(..).filter_map(|f| f.upgrade()) {
+            flag.store(false, Ordering::Release);
+        }
+    }
+    pub fn clear_history(&self, cut: u64) {
+        Self::invalidate_history(&mut self.0.lock().unwrap(), cut);
+    }
+    pub fn continuous(&self, on: bool) {
+        let mut s = self.0.lock().unwrap();
+        s.continuous = on;
+        Self::invalidate_history(&mut s, clock());
+    }
+    pub fn bad_stamp(&self) {
+        self.0.lock().unwrap().history.reset(clock());
+    }
     #[cfg(test)]
     pub(crate) fn replay_interval(
         &self,
@@ -359,6 +389,8 @@ impl Source {
     pub fn select(&self, target: Option<crate::targets::AudioSource>) {
         let mut s = self.0.lock().unwrap();
         if s.selected.as_ref().map(|t| t.identity()) != target.as_ref().map(|t| t.identity()) {
+            s.continuous = false;
+            Self::invalidate_history(&mut s, clock());
             for h in &s.holds {
                 h.tag.valid.store(false, Ordering::Release);
             }
@@ -377,12 +409,30 @@ impl Source {
         ensure!(!s.draining, "Finishing the previous hold.");
         s.tickets.retain(|w| w.strong_count() != 0);
         s.tickets.push(Arc::downgrade(&tag.valid));
+        let mut packets = VecDeque::new();
+        let seed = if s.include_start && s.continuous && s.ready {
+            s.history.take(now)
+        } else {
+            None
+        };
+        let mut start = now;
+        let mut packet_floor = now;
+        if let Some((stamp, bytes)) = seed {
+            start = start.min(stamp);
+            packet_floor = now.max(stamp + (bytes.len() / 2) as u64 * FRAME);
+            packets.push_back((stamp, bytes));
+            if start < now {
+                s.prefixed.retain(|f| f.strong_count() > 0);
+                s.prefixed.push(Arc::downgrade(&tag.valid));
+            }
+        }
         s.holds.push_back(Hold {
+            packet_floor,
             tag,
-            start: now,
+            start,
             confirmed: now,
             closed: false,
-            packets: VecDeque::new(),
+            packets,
             pcm: Vec::new(),
             last_voice: 0,
             segment: 0,
@@ -438,6 +488,8 @@ impl Source {
     }
     pub fn seal(&self, failed: bool) {
         let mut s = self.0.lock().unwrap();
+        s.continuous = false;
+        Self::invalidate_history(&mut s, clock());
         for h in s.holds.iter().filter(|h| !h.closed) {
             h.tag.valid.store(false, Ordering::Release);
         }
@@ -456,12 +508,24 @@ impl Source {
     }
     pub fn packet(&self, stamp: u64, bytes: &[u8]) {
         let end = stamp + (bytes.len() / 2) as u64 * FRAME;
-        for h in &mut self.0.lock().unwrap().holds {
-            if end > h.start
+        let mut s = self.0.lock().unwrap();
+        if s.include_start && s.ready && s.continuous {
+            if s.holds.iter().any(|h| !h.closed) {
+                s.history.reset(end);
+            } else {
+                s.history.packet(stamp, bytes);
+            }
+        }
+        for h in &mut s.holds {
+            if end > h.packet_floor
                 && (!h.closed || stamp < h.confirmed)
                 && h.tag.valid.load(Ordering::Acquire)
             {
-                h.packets.push_back((stamp, bytes.to_vec()));
+                let offset = (h.packet_floor.saturating_sub(stamp).div_ceil(FRAME) as usize)
+                    .min(bytes.len() / 2);
+                h.packets
+                    .push_back((stamp + offset as u64 * FRAME, bytes[offset * 2..].to_vec()));
+                h.packet_floor = end;
             }
         }
     }
@@ -808,6 +872,7 @@ fn listen(
     let mut active: Option<Tag> = None;
     let mut started = std::time::Instant::now();
     let mut inspected = started;
+    let mut history_epoch = FOCUS_EPOCH.get();
     let mut previous_tap = None;
     while !stop.load(Ordering::Acquire) {
         let mut msg = MSG::default();
@@ -824,6 +889,10 @@ fn listen(
                     DispatchMessageW(&msg);
                 }
             }
+        }
+        if history_epoch != FOCUS_EPOCH.get() {
+            history_epoch = FOCUS_EPOCH.get();
+            src.clear_history(clock());
         }
         entries.retain(|entry| {
             let Some(tag) = entry.tag.upgrade() else {
@@ -881,6 +950,9 @@ fn listen(
                 } else {
                     h.closed = true;
                 }
+            }
+            if !keep {
+                s.history.reset(now);
             }
             if !keep {
                 let entry = entries.iter().find(|e| e.tag.ptr_eq(&Arc::downgrade(tag)));
@@ -1159,6 +1231,7 @@ fn listen(
         thread::sleep(Duration::from_millis(4));
     }
     let mut s = src.0.lock().unwrap();
+    Source::invalidate_history(&mut s, clock());
     for entry in entries {
         if let Some(tag) = entry.tag.upgrade() {
             tag.valid.store(false, Ordering::Release);

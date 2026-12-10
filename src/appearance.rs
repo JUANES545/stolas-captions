@@ -346,6 +346,7 @@ impl Appearance {
             (&a.f8_button.handle, 0),
             (&a.position_button.handle, 0),
             (&a.wave_button.handle, 0),
+            (&a.phrase_button.handle, 0),
             (&a.dictation_button.handle, 0),
             (&a.captions_lock.handle, 0),
             (&a.caption_lines.handle, 0),
@@ -414,6 +415,7 @@ impl Appearance {
             &a.test_sound_button.handle,
             &a.position_button.handle,
             &a.wave_button.handle,
+            &a.phrase_button.handle,
         ];
         let mut after = HWND_TOP;
         for control in controls {
@@ -546,6 +548,7 @@ impl Appearance {
                 &a.test_sound_button.handle,
                 &a.position_button.handle,
                 &a.wave_button.handle,
+                &a.phrase_button.handle,
             ],
             dictation,
         );
@@ -678,7 +681,9 @@ impl Appearance {
                 p(&a.position_button.handle, left + 14, 315, col, 36);
                 p(&a.wave_button.handle, left + 22 + col, 315, col, 36);
                 a.position_button.set_enabled(!active);
-                p(&a.settings_status.handle, left + 14, 365, width - 28, 58);
+                p(&a.phrase_button.handle, left + 14, 360, col + 48, 34);
+                a.phrase_button.set_enabled(a.controller.borrow().is_some());
+                p(&a.settings_status.handle, left + 14, 400, width - 28, 38);
                 self.layout_busy.set(false);
                 return;
             }

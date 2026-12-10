@@ -238,6 +238,7 @@ fn held_span_decodes_before_synthetic_release() -> Result<()> {
 }
 fn hold(start: u64, confirmed: u64) -> Hold {
     Hold {
+        packet_floor: start,
         tag: Arc::new(Ticket {
             valid: Arc::new(AtomicBool::new(true)),
         }),

@@ -97,6 +97,10 @@ pub struct App {
     #[nwg_control(text:"Wave: on")]
     #[nwg_events(OnButtonClick:[App::wave_or_reset])]
     wave_button: nwg::Button,
+    #[nwg_control(text:"Include phrase start: off")]
+    #[nwg_events(OnButtonClick:[App::toggle_phrase_start])]
+    phrase_button: nwg::Button,
+    phrase_enabled: Cell<bool>,
     panel_options: Cell<hold_to_type::indicator::Options>,
     placement_panel: RefCell<Option<hold_to_type::indicator::Indicator>>,
     #[nwg_control(text:"Dictation")]
@@ -663,6 +667,12 @@ impl App {
                     .set_text(&format!("Mode: {}", controller.mode().label()));
                 let notice = self.notice.sender();
                 controller.source().setup(move || notice.notice());
+                match preferences::phrase_start() {
+                    Ok(on) => self.set_phrase_start(&controller.source(), on),
+                    Err(e) => self
+                        .settings_status
+                        .set_text(&format!("Phrase start disabled: {e:#}")),
+                }
                 let sounds = preferences::sound_enabled();
                 self.muted.set(!sounds.as_ref().copied().unwrap_or(false));
                 controller.source().mute(self.muted.get());
@@ -687,6 +697,32 @@ impl App {
         }
     }
 
+    fn set_phrase_start(&self, source: &hold_to_type::Source, on: bool) {
+        self.phrase_enabled.set(on);
+        source.include_start(on);
+        self.phrase_button.set_text(if on {
+            "Include phrase start: on"
+        } else {
+            "Include phrase start: off"
+        });
+    }
+    fn toggle_phrase_start(&self) {
+        let borrowed = self.controller.borrow();
+        let Some(c) = borrowed.as_ref() else {
+            return;
+        };
+        let on = !self.phrase_enabled.get();
+        if !on {
+            self.set_phrase_start(&c.source(), false);
+        }
+        match preferences::save_phrase_start(on) {
+            Ok(()) if on => self.set_phrase_start(&c.source(), true),
+            Ok(()) => (),
+            Err(e) => self.settings_status.set_text(&format!(
+                "Phrase start is off for this session. Cannot save setting: {e:#}"
+            )),
+        }
+    }
     fn save_shortcut(&self) {
         let configured = self
             .controller
@@ -994,6 +1030,7 @@ impl App {
             .map(|c| c.source())
             .unwrap_or_default();
         let spoken = self.spoken.clone();
+        source.continuous(!shortcut_only);
         self.transcript_boundary.store(0, Ordering::Release);
         let boundary = self.transcript_boundary.clone();
         thread::spawn(move || {
@@ -1017,6 +1054,9 @@ impl App {
     }
 
     fn stop(&self) {
+        if let Some(c) = self.controller.borrow().as_ref() {
+            c.source().continuous(false);
+        }
         self.clear_pair();
         self.disarm();
         self.sounds_button.set_enabled(false);
@@ -1278,8 +1318,11 @@ impl App {
             return;
         }
         let restore_focus = self.clear_button.focus();
-        self.transcript_boundary
-            .store(hold_to_type::clock(), Ordering::Release);
+        let cut = hold_to_type::clock();
+        if let Some(c) = self.controller.borrow().as_ref() {
+            c.source().clear_history(cut);
+        }
+        self.transcript_boundary.store(cut, Ordering::Release);
         self.text.clear();
         self.draft.clear();
         self.clear_caption_text();
@@ -1684,6 +1727,7 @@ mod backlog_ui_tests {
         std::fs::write(dir.join("shortcut-source.txt"), "window 0 0 0")?;
         assert!(preferences::load_source()?.is_none());
         let file = dir.join("hold-shortcut.txt");
+        assert!(!preferences::phrase_start()?);
         let c = hold_to_type::Controller::open()?;
         assert_eq!(c.binding(), "F8");
         assert_eq!(c.mode(), hold_to_type::Mode::Hold);
@@ -1699,6 +1743,10 @@ mod backlog_ui_tests {
             anyhow::bail!("Occupied fixture")
         });
         assert!(!app.armed.get() && app.delivery_status.text().contains("Occupied fixture"));
+        app.toggle_phrase_start();
+        assert!(preferences::phrase_start()? && app.active.borrow().is_none());
+        app.toggle_phrase_start();
+        assert!(!preferences::phrase_start()? && app.active.borrow().is_none());
         app.register_shortcut_with(|c| {
             assert_eq!(c.binding(), "F8");
             Ok(())
@@ -2185,6 +2233,7 @@ fn launch() -> anyhow::Result<()> {
         &app.style_button.handle,
         &app.position_button.handle,
         &app.wave_button.handle,
+        &app.phrase_button.handle,
         &app.style_text.handle,
         &app.style_outline.handle,
         &app.style_width.handle,
