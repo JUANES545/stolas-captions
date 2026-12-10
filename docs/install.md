@@ -1,6 +1,6 @@
 # Install and use Stolas Captions
 
-Download `StolasCaptions-0.16.2-Setup.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.16.2). Before running it, compare `Get-FileHash .\StolasCaptions-0.16.2-Setup.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
+Download `StolasCaptions-0.17.0-Setup.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.17.0). Before running it, compare `Get-FileHash .\StolasCaptions-0.17.0-Setup.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
 
 Close the app before upgrading. Setup installs per user, creates a Start menu entry and keeps existing preferences, including explicitly disabled shortcuts. It does not install a driver or start listening at login. Remove it through Windows Settings. If upgrading from *Window Transcriber*, a previous taskbar pin may keep its old label; unpin it and pin Stolas Captions from Start. Setup does not edit personal pins.
 

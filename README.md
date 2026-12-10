@@ -4,8 +4,8 @@
 
 Keep the original words above your windows, add a translation underneath, or press F8 to dictate into a text field. Everything runs on your PC, without an account or microphone.
 
-<a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.16.2/StolasCaptions-0.16.2-Setup.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
-<a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.16.2"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
+<a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.17.0/StolasCaptions-0.17.0-Setup.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
+<a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.17.0"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
 
 https://github.com/user-attachments/assets/7f428441-7580-40ff-8f07-39b90f81148f
 
