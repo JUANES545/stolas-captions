@@ -63,6 +63,36 @@ fn clear_during_accumulation_rejects_late_packets_and_previous_prefixed_delivery
     assert!(!clip.is_valid());
     Ok(())
 }
+
+#[test]
+fn delayed_packet_crossing_release_is_partitioned_between_two_holds() -> Result<()> {
+    let (s, t) = setup(true, true);
+    let tag = Clip::fixture(vec![]).tag;
+    s.accept(tag.clone(), t, false)?;
+    let release = t + 160 * FRAME;
+    {
+        let mut st = s.0.lock().unwrap();
+        st.advance_hold(&tag, true, release);
+        st.advance_hold(&tag, false, release);
+    }
+    let samples = (100i16..580).flat_map(i16::to_le_bytes).collect::<Vec<_>>();
+    // Both sides of the physical keyup arrive together, before the first hold is drained.
+    s.packet(t, &samples[..640]);
+    let next = release + 160 * FRAME;
+    let second = Clip::fixture(vec![]).tag;
+    s.accept(second.clone(), next, false)?;
+    s.packet(next, &samples[640..]);
+    {
+        let mut st = s.0.lock().unwrap();
+        st.advance_hold(&second, true, next + 160 * FRAME);
+        st.advance_hold(&second, false, next + 160 * FRAME);
+    }
+    let clips = s.drain(next + SECOND, true).0;
+    assert_eq!(clips.len(), 2);
+    assert_eq!(clips[0].pcm, samples[..320]);
+    assert_eq!(clips[1].pcm, samples[320..]);
+    Ok(())
+}
 #[test]
 fn pause_lost_stamp_closed_source_disable_and_repeated_hold_never_replay() -> Result<()> {
     let old = tone(75, 3200);

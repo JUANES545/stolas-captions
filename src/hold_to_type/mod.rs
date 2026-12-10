@@ -235,6 +235,22 @@ struct State {
 #[derive(Clone, Default)]
 pub struct Source(Arc<Mutex<State>>);
 
+impl State {
+    fn advance_hold(&mut self, tag: &Tag, keep: bool, now: u64) {
+        if let Some(h) = self.holds.iter_mut().find(|h| Arc::ptr_eq(&h.tag, tag)) {
+            if keep {
+                h.confirmed = now;
+            } else {
+                h.closed = true;
+            }
+        }
+        // Even a successful release fences late packets before the next admission.
+        if !keep {
+            self.history.reset(now);
+        }
+    }
+}
+
 pub struct Clip {
     tag: Tag,
     pub pcm: Vec<u8>,
@@ -872,7 +888,6 @@ fn listen(
     let mut active: Option<Tag> = None;
     let mut started = std::time::Instant::now();
     let mut inspected = started;
-    let mut history_epoch = FOCUS_EPOCH.get();
     let mut previous_tap = None;
     while !stop.load(Ordering::Acquire) {
         let mut msg = MSG::default();
@@ -890,10 +905,6 @@ fn listen(
                 }
             }
         }
-        if history_epoch != FOCUS_EPOCH.get() {
-            history_epoch = FOCUS_EPOCH.get();
-            src.clear_history(clock());
-        }
         entries.retain(|entry| {
             let Some(tag) = entry.tag.upgrade() else {
                 return false;
@@ -902,6 +913,7 @@ fn listen(
                 return true;
             }
             if tag.valid.swap(false, Ordering::AcqRel) {
+                src.clear_history(clock());
                 src.note("Focus changed; pending delivery cancelled.".into());
             }
             false
@@ -944,16 +956,7 @@ fn listen(
             }
             let keep = continuing && tag.valid.load(Ordering::Acquire);
             let mut s = src.0.lock().unwrap();
-            if let Some(h) = s.holds.iter_mut().find(|h| Arc::ptr_eq(&h.tag, tag)) {
-                if keep {
-                    h.confirmed = now;
-                } else {
-                    h.closed = true;
-                }
-            }
-            if !keep {
-                s.history.reset(now);
-            }
+            s.advance_hold(tag, keep, now);
             if !keep {
                 let entry = entries.iter().find(|e| e.tag.ptr_eq(&Arc::downgrade(tag)));
                 let captured = s.ready || entry.is_some_and(|e| e.sounded);
@@ -1016,6 +1019,7 @@ fn listen(
                         continue;
                     }
                     if let Err(e) = target.verify_draft(&uia) {
+                        src.bad_stamp();
                         src.note(format!("Cannot start dictation: {e:#}"));
                         continue;
                     }
@@ -1041,10 +1045,12 @@ fn listen(
                 }
                 Err(e) => {
                     tag.valid.store(false, Ordering::Release);
+                    src.bad_stamp();
                     src.note(format!("{e:#}"));
                 }
                 _ => {
                     tag.valid.store(false, Ordering::Release);
+                    src.bad_stamp();
                     src.note("Editor changed or shortcut released before capture.".into());
                 }
             }
