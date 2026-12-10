@@ -69,7 +69,8 @@ fn clear_during_accumulation_rejects_late_packets_and_previous_prefixed_delivery
     let cut = t + 1600 * FRAME;
     s.clear_history(cut);
     s.packet(t, &old);
-    s.packet(cut, &fresh);
+    // The device can deliver a single old/new packet after the reset.
+    s.packet(t, &[old, fresh.clone()].concat());
     let press = cut + 1600 * FRAME;
     let clip = finish(&s, press, press, &tail)?;
     assert_eq!(clip.pcm, [fresh, tail].concat());
