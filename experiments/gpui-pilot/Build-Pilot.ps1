@@ -1,4 +1,4 @@
-param([ValidateSet('debug','release')][string]$Profile = 'debug')
+param([ValidateSet('debug','release')][string]$Profile = 'debug', [switch]$Transcript, [switch]$Fixtures)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $refs = (Resolve-Path "$PSScriptRoot\..\..\.ai-refs").Path
@@ -19,7 +19,8 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = @('-C','dlltool=llvm-dlltool.exe','-C','linker=rust-lld.exe','-C','linker-flavor=ld.lld') -join [char]31
     $env:CARGO_TARGET_DIR = "$refs\probe\target"
     $env:GPUI_SHADERS_DIR = $out
-    $metadata = cargo metadata --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-gnu | ConvertFrom-Json
+    $manifest = if ($Transcript) { "$PSScriptRoot\..\..\gpui\Cargo.toml" } else { "$PSScriptRoot\Cargo.toml" }
+    $metadata = cargo metadata --manifest-path $manifest --format-version 1 --locked --offline --filter-platform x86_64-pc-windows-gnu | ConvertFrom-Json
     $renderer = @($metadata.packages | Where-Object { $_.name -eq 'gpui_renderer_d3d11' -and $_.version -eq '0.3.0' })
     if ($renderer.Count -ne 1) { throw 'Expected the locked D3D11 renderer.' }
     $src = Join-Path (Split-Path $renderer[0].manifest_path) 'src\shaders.hlsl'
@@ -31,7 +32,12 @@ try {
         $cargoProfile = 'release'
         $env:CARGO_ENCODED_RUSTFLAGS += [char]31 + (@('-C','strip=symbols',"--remap-path-prefix=$env:USERPROFILE=/build/home","--remap-path-prefix=$(rustc --print sysroot)=/build/rust","--remap-path-prefix=$(Resolve-Path "$PSScriptRoot\..\..")=/build/stolas") -join [char]31)
     }
-    cargo build --offline --locked -j 4 --profile $cargoProfile
+    [string[]]$extra = @()
+    if ($Fixtures) {
+        if (!$Transcript -or $Profile -eq 'release') { throw 'Fixtures require a debug transcript build.' }
+        $extra = @('--features','fixtures')
+    }
+    cargo build --manifest-path $manifest --offline --locked -j 4 --profile $cargoProfile @extra
 } finally {
     Pop-Location
     foreach ($key in $names) { [Environment]::SetEnvironmentVariable($key, $old[$key]) }

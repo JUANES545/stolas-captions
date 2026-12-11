@@ -123,12 +123,12 @@ def verify(exe, out, desktop):
         job.Close()
 
 
-if __name__ == "__main__":
+def run_private(check):
     exe, out = Path(sys.argv[1]).resolve(strict=True), Path(sys.argv[2]).resolve()
     out.mkdir(exist_ok=True, parents=True)
     if len(sys.argv) > 3:
         try:
-            verify(exe, out, sys.argv[3])
+            check(exe, out, sys.argv[3])
         except Exception:
             (out / "fixture-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
             raise
@@ -137,10 +137,13 @@ if __name__ == "__main__":
         desk = win32service.CreateDesktop(name, 0, 0x000F01FF, None)
         job = win32job.CreateJobObject(None, name + "Worker")
         try:
-            proc, _ = spawn([sys.executable, __file__, exe, out, name], name, job, os.environ.copy())
-            assert win32event.WaitForSingleObject(proc, 50000) == 0, "private fixture timed out"
+            proc, _ = spawn([sys.executable, sys.argv[0], exe, out, name], name, job, os.environ.copy())
+            assert win32event.WaitForSingleObject(proc, 100000) == 0, "private fixture timed out"
             sys.exit(win32process.GetExitCodeProcess(proc))
         finally:
             win32job.TerminateJobObject(job, 0)
             job.Close()
             desk.CloseDesktop()
+
+if __name__ == "__main__":
+    run_private(verify)

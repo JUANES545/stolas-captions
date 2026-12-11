@@ -3,6 +3,7 @@
 mod appearance;
 mod audio;
 mod caption_settings;
+mod clipboard;
 mod dictation_recovery;
 mod engine;
 mod feedback;
