@@ -105,3 +105,13 @@ The SC identifiers below are aliases for the corresponding acceptance gates, not
 | SC-10 / Copy and Clear | `6c51be2`: copy selection and all encode the original UTF-16 transcript without touching its caret. Exact emoji/combining-mark selection above offset 65,535 and injected clipboard refusal preserved selection and viewport. On an 84,459-unit transcript, explicit selection copy plus the in-memory rejecting sink took 11/14 μs median/p95 (31 samples); this is not continuous update cost or OS clipboard latency. Separate paragraph tests cover append during press and Clear before release. |
 | Performance and privacy | Wave fixture at `bf4a2f7`: 29 actual paints over 1.58 s including silence, 186 μs mean paint, zero scheduled paints while hidden/static. `d86c43c`: 32 rapid bilingual revisions updated the real private strip while visible; repeating them after hiding it made zero renderer calls and did not move focus. Long wrapped-transcript tests exercised follow, pause, selection and zoom. These runs do not establish a performance gain over the release. |
 | DPI-01 / human checks | Native wide/narrow fixture and simulated 96/144/192 DPI geometry exercised. Physical monitor transition, system-wide 200% text scaling, live Narrator and live OS high contrast **not run** on the shared desktop. No claim of physical verification or blanket accessibility conformance. |
+
+### Packaging and review — 0.18.0
+
+The independent recovery re-review closed the lost-fragment blocker. Final review reported no blocking integration findings on `4a3ef93` with ledger `68911ed`. The default suites passed 74 tests; separately executed opt-in fixtures covered synthetic speech, translation, private editor receipts, Settings navigation and recovery. Public release and in-place installation were not part of this verification.
+
+| Artifact | Verified result |
+|---|---|
+| Local installer | `StolasCaptions-0.18.0-Setup.exe`, 851,760,935 bytes. SHA-256: `57CD580FF1F77072430097C36B66C212F7A61D531089CC88D5EFEE5A51696198`. |
+| Version and payload | Cargo manifest, staged x64 executable and Setup agree on 0.18.0. Setup file version: 0.18.0.0. All 60 staged files matched their decompressed payloads by SHA-256 without executing Setup. |
+| Previous installer | The separately stored 0.17.0 installer retained SHA-256 `3AAA8B044E2C8E3CAECC570DE0E9334D4516E2BA0FA618AADBFA5FA76A435752`. |
