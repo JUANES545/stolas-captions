@@ -1,5 +1,9 @@
 use crate::{App, appearance::hwnd};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+pub const PHRASE_HELP: &str =
+    "Includes up to 2 s from the same source, only while already transcribing.";
+pub const LANGUAGE_HELP: &str =
+    "Recognition language for captions and dictation. Translation has its own target.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tone {
@@ -110,9 +114,9 @@ impl App {
     }
     pub(crate) fn contextual_help(&self, h: windows_sys::Win32::Foundation::HWND) {
         let text = if h == hwnd(&self.phrase_button.handle) {
-            "Includes up to 2 s from the same source, only while already transcribing."
+            PHRASE_HELP
         } else if h == hwnd(&self.spoken_button.handle) {
-            "Recognition language for captions and dictation. Translation has its own target."
+            LANGUAGE_HELP
         } else {
             return;
         };

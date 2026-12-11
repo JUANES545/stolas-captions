@@ -1808,6 +1808,13 @@ mod backlog_ui_tests {
             assert_eq!(app.settings_status.text(), "Error: Disk unavailable.");
             app.feedback_clear("opacity");
             assert_eq!(app.settings_status.text(), "Done: Saved.");
+            app.settings_open.set(true);
+            let long = "Synthetic storage error: fixture could not write the setting. ".repeat(5);
+            app.feedback_error("fixture", &long);
+            app.feedback_clear("opacity");
+            assert!(app.review_feedback.visible() && app.settings_status.text().contains(&long));
+            app.feedback_clear("fixture");
+            assert!(!app.review_feedback.visible());
             app.opacity.set(77);
             app.appearance.apply_effective_theme(&app, true); // Simulated policy, only this private HWND.
             assert!(!app.opacity_slider.enabled() && !app.opacity_reset.enabled());

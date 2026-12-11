@@ -17,3 +17,5 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 | Editor refused text | Use a writable field without a selection. If insertion could not be confirmed, inspect the destination before using **Settings → Recover text**, when offered. Recovery adds the fragment to the transcript, not the editor. |
 
 Use the app only with audio you are entitled to capture. **Entire PC audio** is broader than a single window.
+
+**0.18.0 candidate:** Move the dictation indicator under **Settings → Dictation → Move indicator**. Drag it or use the arrow keys on **Save position**. **Cancel move** discards the change; **Automatic position** restores the default. Neither changes **Wave: on/off**. High contrast uses system caption colors and an opaque window without overwriting saved appearance preferences. **Review error** shows the full message and lets you dismiss it; saving an unrelated preference does not clear it.

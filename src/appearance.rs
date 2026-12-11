@@ -6,7 +6,9 @@ use std::{
 };
 use windows::Win32::{
     System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
-    UI::Accessibility::{CAccPropServices, IAccPropServices, PROPID_ACC_NAME},
+    UI::Accessibility::{
+        CAccPropServices, IAccPropServices, PROPID_ACC_DESCRIPTION, PROPID_ACC_NAME,
+    },
 };
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
@@ -187,6 +189,26 @@ impl Appearance {
                 )?;
             }
             let edit = hwnd(&a.text.handle);
+            for (control, description) in [
+                (&a.phrase_button.handle, crate::feedback::PHRASE_HELP),
+                (&a.spoken_button.handle, crate::feedback::LANGUAGE_HELP),
+                (
+                    &a.all_button.handle,
+                    "Copies the original confirmed transcript, not the live draft or translation.",
+                ),
+                (
+                    &a.copy_button.handle,
+                    "Copies only the selected original transcript text.",
+                ),
+            ] {
+                props.SetHwndPropStr(
+                    windows::Win32::Foundation::HWND(hwnd(control)),
+                    OBJID_CLIENT as u32,
+                    0,
+                    PROPID_ACC_DESCRIPTION,
+                    &windows::core::HSTRING::from(description),
+                )?;
+            }
             // The two copy buttons sit above the edit's empty right margin.
             SetWindowLongW(
                 edit,
@@ -710,17 +732,17 @@ impl Appearance {
                     .set_enabled(!active && a.panel_options.get().position.is_some());
                 p(&a.wave_button.handle, left + 14, 330, col, 33);
                 a.position_button.set_enabled(!active && !a.editing.get());
-                p(&a.phrase_button.handle, left + 14, 370, width - 28, 33);
+                p(&a.phrase_button.handle, left + 22 + col, 330, col, 33);
                 a.phrase_button.set_enabled(a.controller.borrow().is_some());
                 let review = if a.review_feedback.visible() { 105 } else { 0 };
                 p(
                     &a.settings_status.handle,
                     left + 14,
-                    407,
+                    375,
                     width - 28 - review,
-                    (h - 434).clamp(35, 72),
+                    (h - 409).clamp(38, 72),
                 );
-                p(&a.review_feedback.handle, left + width - 111, 407, 100, 32);
+                p(&a.review_feedback.handle, left + width - 111, 375, 100, 32);
                 self.layout_busy.set(false);
                 return;
             }
