@@ -3,6 +3,7 @@
 mod appearance;
 mod audio;
 mod caption_settings;
+mod dictation_recovery;
 mod engine;
 mod feedback;
 mod floating_captions;
@@ -119,10 +120,10 @@ pub struct App {
     #[nwg_control(text:"Spoken language: Auto")]
     #[nwg_events(OnButtonClick:[App::next_spoken_language])]
     spoken_button: nwg::Button,
-    #[nwg_control(text:"Recover text",enabled:false)]
+    #[nwg_control(text:"Review dictation",enabled:false)]
     #[nwg_events(OnButtonClick:[App::recover_text])]
     recover_button: nwg::Button,
-    recovered: RefCell<Option<String>>,
+    recovered: RefCell<Option<(hold_to_type::Source, hold_to_type::RecoveryHead)>>,
     spoken: Arc<std::sync::Mutex<preferences::Spoken>>,
     #[nwg_control(text:"Subtitle style")]
     #[nwg_events(OnButtonClick:[App::subtitle_settings])]
@@ -261,7 +262,7 @@ pub struct App {
     controller: RefCell<Option<hold_to_type::Controller>>,
     armed: Cell<bool>,
     muted: Cell<bool>,
-    closing: Cell<bool>,
+    exit_state: Cell<dictation_recovery::ExitState>,
     showing_backlog: Cell<bool>,
     deferred_activity: Cell<Option<&'static str>>,
     display_failed: Cell<bool>,
@@ -898,7 +899,10 @@ impl App {
         &self,
         register: impl FnOnce(&hold_to_type::Controller) -> anyhow::Result<()>,
     ) {
-        if self.armed.get() || self.editing.get() || self.closing.get() {
+        if self.armed.get()
+            || self.editing.get()
+            || self.exit_state.get() != dictation_recovery::ExitState::Open
+        {
             return;
         }
         {
@@ -1055,13 +1059,7 @@ impl App {
     }
 
     fn receive_shortcut(&self, source: &hold_to_type::Source, start: impl FnOnce()) {
-        if let Some(words) = source.take_recovery() {
-            self.recovered.replace(Some(words));
-            self.recover_button.set_enabled(true);
-            if self.settings_open.get() {
-                self.appearance.layout(self);
-            }
-        }
+        self.sync_recovery(source);
         let (request, notes) = source.events();
         if request && self.armed.get() && self.active.borrow().is_none() {
             start();
@@ -1071,6 +1069,20 @@ impl App {
         }
     }
     fn shortcut_status(&self, message: &str) {
+        if matches!(
+            message,
+            hold_to_type::UNCERTAIN | hold_to_type::RECOVERY_FULL
+        ) {
+            if let Some(head) = self
+                .recovered
+                .borrow()
+                .as_ref()
+                .and_then(|(src, _)| src.recovery_head())
+            {
+                self.recovery_warning(head.warning());
+            }
+            return;
+        }
         self.delivery_status.set_text(message);
         self.feedback_error("delivery", message);
         if !self.settings_open.get() {
@@ -1238,7 +1250,7 @@ impl App {
                         Err(e) => {
                             self.status.set_text("Capture stopped.");
                             if automatic {self.shortcut_status(&format!("Shortcut capture stopped: {e:#}"));}
-                            else if !self.closing.get() {
+                            else if self.exit_state.get() == dictation_recovery::ExitState::Open {
                                 nwg::modal_error_message(
                                     &self.window,
                                     "Cannot continue",
@@ -1247,7 +1259,7 @@ impl App {
                             }
                         }
                     }
-                    if self.closing.get() {
+                    if self.exit_state.get() == dictation_recovery::ExitState::Approved {
                         nwg::stop_thread_dispatch();
                     }
                 }
@@ -1347,36 +1359,20 @@ impl App {
         }
     }
 
-    fn recover_text(&self) {
-        let mut saved = self.recovered.borrow_mut();
-        if let Some(words) = saved.as_deref() {
-            if !self.append_confirmed(words, true) {
-                self.settings_status
-                    .set_text("Transcript is full. Fragment kept for recovery.");
-                return;
-            }
-            saved.take();
-            self.recover_button.set_enabled(false);
-            drop(saved);
-            self.appearance.layout(self);
-            self.spoken_button.set_focus();
-            self.settings_status
-                .set_text("Added to transcript. Select and copy the text you need.");
-        }
-    }
-
     fn close(&self, event: &nwg::EventData) {
         self.store_opacity();
+        if let nwg::EventData::OnWindowClose(data) = event {
+            data.close(false);
+        }
+        if self.exit_state.get() != dictation_recovery::ExitState::Open
+            || !self.confirm_recovery_exit()
+        {
+            return;
+        }
         self.floating.hide();
         if self.active.borrow().is_some() {
-            if let nwg::EventData::OnWindowClose(data) = event {
-                data.close(false);
-            }
-            self.closing.set(true);
             self.stop();
         } else {
-            self.closing.set(true);
-            self.disarm();
             nwg::stop_thread_dispatch();
         }
     }
@@ -1670,16 +1666,6 @@ mod backlog_ui_tests {
         private_desktop();
         nwg::init().unwrap();
         let app = App::build_ui(Default::default()).unwrap();
-        app.text.set_text("Existing transcript.");
-        app.recovered.replace(Some("Unconfirmed fragment.".into()));
-        assert_eq!(app.text.text(), "Existing transcript.");
-        app.recover_text();
-        let saved = app.text.text();
-        assert!(
-            saved.starts_with("Existing transcript.") && saved.ends_with("Unconfirmed fragment.")
-        );
-        app.recover_text();
-        assert_eq!(app.text.text(), saved);
         let hwnd = appearance::hwnd(&app.window.handle);
         let source = hold_to_type::Source::default();
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1926,11 +1912,16 @@ mod backlog_ui_tests {
                         && app.translate_position.enabled()
                 );
                 app.toggle_translation();
-                app.recovered.replace(Some("Recovered fixture".into()));
-                app.recover_button.set_enabled(true);
+                let source = hold_to_type::Source::default();
+                source.fixture_uncertain("Recovered fixture");
+                app.sync_recovery(&source);
                 app.appearance.layout_at_dpi(&app, dpi);
                 assert!(visible(&app.recover_button.handle));
-                app.recover_text();
+                app.review_fragment(
+                    &source,
+                    source.recovery_head().unwrap(),
+                    dictation_recovery::Action::Append,
+                );
                 assert!(!visible(&app.recover_button.handle));
                 app.appearance.layout_at_dpi(&app, dpi);
                 assert_eq!(
@@ -2159,6 +2150,10 @@ mod backlog_ui_tests {
 }
 
 fn launch() -> anyhow::Result<()> {
+    launch_with(|_| ())
+}
+
+fn launch_with(ready: impl FnOnce(&App)) -> anyhow::Result<()> {
     unsafe {
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
             windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -2477,6 +2472,7 @@ fn launch() -> anyhow::Result<()> {
         },
     )?);
     app.window.set_visible(true);
+    ready(&app);
     nwg::dispatch_thread_events();
     for handler in buttons {
         nwg::unbind_raw_event_handler(&handler)?;

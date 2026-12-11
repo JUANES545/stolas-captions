@@ -815,7 +815,7 @@ fn synthetic_fields() -> Result<()> {
             let field = info.hwndFocus;
             let before = read()?;
             SendMessageW(field, EM_SETLIMITTEXT, before.encode_utf16().count() + 1, 0);
-            let receipt = dest.insert(&uia, "abc", || true);
+            let receipt = dest.insert(&s, &uia, "abc", || true);
             let after = read()?;
             eprintln!(
                 "capacity probe: acknowledged={}, inserted_utf16_units={}",
@@ -848,4 +848,86 @@ fn synthetic_fields() -> Result<()> {
     eprintln!("synthetic field pid={pid}, before release={first:?}, tail=\" final\"");
     drop(fixture);
     Ok(())
+}
+#[test]
+fn recovery_orders_two_failures_before_ui_drain() {
+    let src = Source::default();
+    for words in ["A", "B"] {
+        src.fixture_uncertain(words);
+    }
+    let a = src.recovery_head().unwrap();
+    assert_eq!(a.count, 2);
+    src.seal(true);
+    src.finished();
+    let mut transcript = String::new();
+    assert_eq!(src.resolve_recovery(a.id, |_| false), Some(false));
+    assert_eq!(
+        src.resolve_recovery(a.id, |words| {
+            assert_eq!(
+                src.resolve_recovery(a.id, |_| panic!("reentrant append")),
+                None
+            );
+            transcript.push_str(words);
+            true
+        }),
+        Some(true)
+    );
+    assert_eq!(src.resolve_recovery(a.id, |_| panic!("stale ID")), None);
+    let b = src.recovery_head().unwrap();
+    assert!(b.id > a.id && b.count == 1);
+    assert_eq!(
+        src.resolve_recovery(b.id, |words| {
+            transcript.push_str(words);
+            true
+        }),
+        Some(true)
+    );
+    assert_eq!(transcript, "AB");
+    assert!(src.recovery_head().is_none());
+}
+
+#[test]
+fn recovery_reserves_room_before_write_and_blocks_admission_when_full() {
+    let src = Source::default();
+    src.select(Some(crate::targets::AudioSource::EntirePc));
+    let too_large = "é".repeat(recovery::FRAGMENT_BYTES / 2 + 1);
+    assert!(
+        src.checked_write(&too_large, |_| panic!("oversized write"))
+            .is_err()
+    );
+    assert!(
+        src.checked_write("refused", |_| bail!("protected"))
+            .is_err()
+    );
+    assert!(src.recovery_head().is_none());
+    for _ in 1..8 {
+        src.fixture_uncertain("fragment");
+    }
+    let last = "x".repeat(recovery::FRAGMENT_BYTES);
+    let result = src.checked_write(&last, |attempt| {
+        assert!(
+            src.checked_write("busy", |_| panic!("all slots reserved"))
+                .is_err()
+        );
+        attempt.set(true);
+        bail!("Synthetic receipt failure")
+    });
+    assert_eq!(result.unwrap_err().to_string(), recovery::FULL);
+    let oldest = src.recovery_head().unwrap();
+    assert_eq!(oldest.count, 8);
+    assert_eq!(src.fixture_press().unwrap_err().to_string(), recovery::FULL);
+    assert!(
+        src.checked_write("overflow", |_| panic!("unrecoverable write"))
+            .is_err()
+    );
+    assert_eq!(src.recovery_head().unwrap().id, oldest.id);
+    src.resolve_recovery(oldest.id, |_| true).unwrap();
+    src.fixture_press().unwrap();
+    src.checked_write("confirmed", |attempt| {
+        attempt.set(true);
+        attempt.set(false);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(src.recovery_head().unwrap().count, 7);
 }

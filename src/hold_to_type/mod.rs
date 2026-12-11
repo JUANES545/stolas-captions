@@ -3,6 +3,8 @@ mod cues;
 mod destination;
 pub(crate) mod indicator;
 mod phrase_start;
+mod recovery;
+pub(crate) use recovery::{FULL as RECOVERY_FULL, RecoveryHead, UNCERTAIN};
 #[cfg(test)]
 mod phrase_tests;
 #[cfg(test)]
@@ -219,7 +221,7 @@ struct State {
     panel: indicator::Options,
     level: wave::Level,
     placing: bool,
-    recovery: Option<String>,
+    recovery: recovery::Recovery,
     holds: VecDeque<Hold>,
     notes: Vec<String>,
     output: Option<mpsc::Sender<Delivery>>,
@@ -380,19 +382,6 @@ impl Source {
         s.panel = options;
         s.placing = placing;
     }
-    fn retain_unconfirmed(&self, words: String, error: &anyhow::Error) {
-        let mut s = self.0.lock().unwrap();
-        s.recovery = Some(words);
-        s.notes.push(format!(
-            "{error:#} Check the draft. Settings → Recover text."
-        ));
-        if let Some(notify) = &s.notify {
-            notify();
-        }
-    }
-    pub fn take_recovery(&self) -> Option<String> {
-        self.0.lock().unwrap().recovery.take()
-    }
     #[cfg(test)]
     pub(crate) fn fixture_press(&self) -> Result<()> {
         self.accept(
@@ -421,6 +410,7 @@ impl Source {
     fn accept(&self, tag: Tag, now: u64, compose: bool) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         ensure!(!s.placing, "Save the indicator position before dictating.");
+        s.recovery.check_space()?;
         s.level = wave::Level::default();
         ensure!(
             s.selected.as_ref().is_some_and(|t| t.open_window().is_ok()),
@@ -636,24 +626,21 @@ impl Source {
         })
     }
     pub fn deliver(&self, clip: Clip, text: String) -> Result<()> {
-        if !clip.tag.valid.load(Ordering::Acquire) {
-            return Ok(());
-        }
+        ensure!(clip.is_valid(), "Dictation cancelled before delivery.");
         let tx = self.0.lock().unwrap().output.clone();
-        if let Some(tx) = tx {
-            let (reply, result) = mpsc::sync_channel(1);
-            tx.send(Delivery {
-                tag: clip.tag,
-                text,
-                provisional: clip.provisional,
-                generation: clip.generation,
-                reply,
-            })
-            .map_err(|_| anyhow!("Shortcut disarmed before delivery."))?;
-            result
-                .recv()
-                .context("Shortcut disarmed before delivery.")??;
-        }
+        let tx = tx.context("Shortcut disarmed before delivery.")?;
+        let (reply, result) = mpsc::sync_channel(1);
+        tx.send(Delivery {
+            tag: clip.tag,
+            text,
+            provisional: clip.provisional,
+            generation: clip.generation,
+            reply,
+        })
+        .map_err(|_| anyhow!("Shortcut disarmed before delivery."))?;
+        result
+            .recv()
+            .context("Shortcut disarmed before delivery.")??;
         Ok(())
     }
 
@@ -808,12 +795,47 @@ struct Entry {
     target: Destination,
     epoch: u64,
     wrote: bool,
-    pending: String,
-    pending_tag: Option<Tag>,
+    pending: BrowserBuffer,
     sounded: bool,
     composition: Option<composition::Composition>,
     next_segment: u64,
     leading_space: Option<bool>,
+}
+#[derive(Default)]
+struct BrowserBuffer(Option<(Tag, String)>);
+impl BrowserBuffer {
+    fn push(&mut self, tag: &Tag, words: &str) -> Result<()> {
+        let (_, text) = self.0.get_or_insert_with(|| (tag.clone(), String::new()));
+        if text.len() + words.len() + usize::from(!text.is_empty()) > recovery::FRAGMENT_BYTES {
+            self.0 = None;
+            bail!(
+                "Buffered browser text exceeded the delivery limit. The buffered text was not sent."
+            );
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(words);
+        Ok(())
+    }
+
+    fn take_ready(
+        &mut self,
+        mode: Mode,
+        active: Option<&Tag>,
+        keys_clear: impl FnOnce() -> bool,
+    ) -> Option<(Tag, String)> {
+        let (tag, _) = self.0.as_ref()?;
+        if mode.browser_ready(
+            active.is_some(),
+            active.is_some_and(|t| Arc::ptr_eq(t, tag)),
+            keys_clear(),
+        ) {
+            self.0.take()
+        } else {
+            None
+        }
+    }
 }
 // Consume the held interval once. Decoder, browser delivery and key repeat
 // can outlive it; none of them is a second release.
@@ -1042,8 +1064,7 @@ fn listen(
                         target,
                         epoch,
                         wrote: false,
-                        pending: String::new(),
-                        pending_tag: None,
+                        pending: BrowserBuffer::default(),
                     });
                     active = Some(tag);
                     started = std::time::Instant::now();
@@ -1117,14 +1138,16 @@ fn listen(
                     } else {
                         words.clone()
                     };
-                    let result = c.revise(&chunk, !d.provisional, || {
-                        ensure!(
-                            !stop.load(Ordering::Acquire)
-                                && entry.epoch == FOCUS_EPOCH.get()
-                                && d.tag.valid.load(Ordering::Acquire),
-                            "Focus changed; draft cancelled."
-                        );
-                        entry.target.verify(&uia)
+                    let result = src.checked_write(&chunk, |awaiting| {
+                        c.revise(&chunk, !d.provisional, awaiting, || {
+                            ensure!(
+                                !stop.load(Ordering::Acquire)
+                                    && entry.epoch == FOCUS_EPOCH.get()
+                                    && d.tag.valid.load(Ordering::Acquire),
+                                "Focus changed; draft cancelled."
+                            );
+                            entry.target.verify(&uia)
+                        })
                     });
                     if result.is_err() {
                         d.tag.valid.store(false, Ordering::Release);
@@ -1151,21 +1174,11 @@ fn listen(
                 // Chromium can discard WM_CHAR while Ctrl/Alt is physically down.
                 // Queue confirmed text until physical keys and the logical mode permit insertion.
                 if entry.target.is_web() {
-                    if entry.pending.len() + words.len() + 1 > 32_768 {
+                    let result = entry.pending.push(&d.tag, &words);
+                    if result.is_err() {
                         d.tag.valid.store(false, Ordering::Release);
-                        entry.pending.clear();
-                        entry.pending_tag = None;
-                        let _ = d.reply.send(Err(anyhow!(
-                            "Held browser text exceeded the delivery limit. Use a shorter hold."
-                        )));
-                    } else {
-                        if !entry.pending.is_empty() {
-                            entry.pending.push(' ');
-                        }
-                        entry.pending.push_str(&words);
-                        entry.pending_tag = Some(d.tag.clone());
-                        let _ = d.reply.send(Ok(()));
                     }
+                    let _ = d.reply.send(result);
                     continue;
                 }
                 let adjacent = last_insert.as_ref().is_some_and(|(epoch, caret)| {
@@ -1176,7 +1189,7 @@ fn listen(
                 } else {
                     words
                 };
-                let result = entry.target.insert(&uia, &text, || {
+                let result = entry.target.insert(src, &uia, &text, || {
                     !stop.load(Ordering::Acquire)
                         && entry.epoch == FOCUS_EPOCH.get()
                         && d.tag.valid.load(Ordering::Acquire)
@@ -1189,14 +1202,11 @@ fn listen(
                 }
                 result
             } else {
-                Ok(())
+                Err(anyhow!("Editor unavailable. Fragment not sent."))
             };
             let _ = d.reply.send(result);
         }
         for entry in &mut entries {
-            let Some(tag) = entry.pending_tag.as_ref() else {
-                continue;
-            };
             let keys_clear = || {
                 ![
                     binding.key as i32,
@@ -1209,16 +1219,11 @@ fn listen(
                 .iter()
                 .any(|&k| unsafe { GetAsyncKeyState(k) < 0 })
             };
-            if !mode.browser_ready(
-                active.is_some(),
-                active.as_ref().is_some_and(|t| Arc::ptr_eq(t, tag)),
-                keys_clear(),
-            ) {
+            let Some((tag, mut words)) =
+                entry.pending.take_ready(mode, active.as_ref(), keys_clear)
+            else {
                 continue;
-            }
-            let tag = tag.clone();
-            entry.pending_tag = None;
-            let mut words = std::mem::take(&mut entry.pending);
+            };
             if entry.wrote
                 || last_insert.as_ref().is_some_and(|(epoch, caret)| {
                     *epoch == entry.epoch && entry.target.continues(&uia, caret)
@@ -1226,7 +1231,7 @@ fn listen(
             {
                 words.insert(0, ' ');
             }
-            let result = entry.target.insert(&uia, &words, || {
+            let result = entry.target.insert(src, &uia, &words, || {
                 !stop.load(Ordering::Acquire)
                     && keys_clear()
                     && entry.epoch == FOCUS_EPOCH.get()
@@ -1234,13 +1239,16 @@ fn listen(
             });
             if let Err(e) = result {
                 tag.valid.store(false, Ordering::Release);
-                src.retain_unconfirmed(words, &e);
+                src.note(e.to_string());
             } else {
                 entry.wrote = true;
                 last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
             }
         }
         thread::sleep(Duration::from_millis(4));
+    }
+    if entries.iter().any(|e| e.pending.0.is_some()) {
+        src.note("Shortcut disarmed. Buffered browser text was not sent.".into());
     }
     let mut s = src.0.lock().unwrap();
     Source::invalidate_history(&mut s, clock());

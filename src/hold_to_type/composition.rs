@@ -75,6 +75,7 @@ impl Composition {
         &mut self,
         words: &str,
         final_text: bool,
+        awaiting: &std::cell::Cell<bool>,
         verify: impl Fn() -> Result<()>,
     ) -> Result<()> {
         ensure!(
@@ -112,6 +113,7 @@ impl Composition {
                         && self.owned.GetFont()?.GetProtected()? == 0,
                     "Draft range changed immediately before delivery."
                 );
+                awaiting.set(true);
                 self.owned.SetText(&BSTR::from(words))?;
                 let next = self.start + words.encode_utf16().count() as i32;
                 self.owned.SetRange(self.start, next)?;
@@ -120,6 +122,7 @@ impl Composition {
                         && Self::snapshot(&self.doc)? == expected,
                     "Editor did not confirm the live draft. Check the field; no retry."
                 );
+                awaiting.set(false);
                 let caret = sel.GetStart()?;
                 ensure!(
                     caret == sel.GetEnd()? && (caret == self.caret || caret == next),
@@ -201,7 +204,7 @@ mod tests {
                 }
                 let report = super::super::tests::live_toggle_audio(
                     |chunk, whole, _| {
-                        c.revise(chunk, true, || Ok(()))?;
+                        c.revise(chunk, true, &Default::default(), || Ok(()))?;
                         ensure!(
                             read() == format!("Before {whole} after"),
                             "Missing native editor receipt"
@@ -224,7 +227,7 @@ mod tests {
                             && k == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_OEM_MINUS
                                 as i32
                 });
-                c.revise(words, final_text, || {
+                c.revise(words, final_text, &Default::default(), || {
                     ensure!(simulated_hold != final_text);
                     Ok(())
                 })?;
@@ -240,12 +243,13 @@ mod tests {
             );
             SendMessageW(hwnd, windows_sys::Win32::UI::Controls::EM_SETSEL, 1, 1);
             ensure!(
-                c.revise("incorrecto", false, || Ok(())).is_err()
+                c.revise("incorrecto", false, &Default::default(), || Ok(()))
+                    .is_err()
                     && read() == "Before café aquí after",
                 "Moved caret was not preserved"
             );
             let mut c = Composition::open(hwnd)?.context("Lost TOM interface")?;
-            c.revise("uno", false, || Ok(()))?;
+            c.revise("uno", false, &Default::default(), || Ok(()))?;
             let keep = c.caret;
             SendMessageW(hwnd, windows_sys::Win32::UI::Controls::EM_SETSEL, 0, 1);
             let replacement: Vec<_> = "X\0".encode_utf16().collect();
@@ -263,12 +267,16 @@ mod tests {
             );
             let edited = read();
             ensure!(
-                c.revise("dos", false, || Ok(())).is_err() && read() == edited,
+                c.revise("dos", false, &Default::default(), || Ok(()))
+                    .is_err()
+                    && read() == edited,
                 "Concurrent equal-length edit overwritten"
             );
             ensure!(
-                c.revise("final", true, || anyhow::bail!("simulated focus change"))
-                    .is_err()
+                c.revise("final", true, &Default::default(), || anyhow::bail!(
+                    "simulated focus change"
+                ))
+                .is_err()
                     && read() == edited,
                 "Focus change ignored"
             );
