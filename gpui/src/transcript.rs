@@ -432,25 +432,35 @@ impl Transcript {
         match crate::appearance_settings::hwnd(window).and_then(crate::contrast::observe) {
             Ok(rx) => {
                 let view = cx.weak_entity();
+                let mut previous_contrast = crate::appearance_settings::high_contrast();
                 window
                     .spawn(cx, async move |acx| {
                         while rx.recv().await.is_ok() {
                             let _ = acx.update(|w, cx| {
                                 crate::apply_colors(cx);
                                 let _ = view.update(cx, |v, cx| {
-                                    let effective = if crate::appearance_settings::high_contrast() {
-                                        100
-                                    } else {
-                                        match crate::preferences::load() {
-                                            Ok(n) => n,
-                                            Err(e) => {
-                                                v.status = format!("Cannot restore opacity: {e}");
-                                                100
+                                    let contrast = crate::appearance_settings::high_contrast();
+                                    if contrast != previous_contrast {
+                                        previous_contrast = contrast;
+                                        let effective = if contrast {
+                                            100
+                                        } else {
+                                            match crate::preferences::load() {
+                                                Ok(n) => n,
+                                                Err(e) => {
+                                                    v.status =
+                                                        format!("Cannot restore opacity: {e}");
+                                                    100
+                                                }
                                             }
+                                        };
+                                        if let Err(e) = v.appearance.set_opacity(effective, w) {
+                                            v.status = e.to_string();
+                                        } else {
+                                            v.appearance.slider.update(cx, |state, cx| {
+                                                state.set_value(f32::from(effective), w, cx)
+                                            });
                                         }
-                                    };
-                                    if let Err(e) = v.appearance.set_opacity(effective, w) {
-                                        v.status = e.to_string();
                                     }
                                     if let Some(d) = &v.dictation {
                                         d.wave.update(cx, |_, cx| cx.notify());
@@ -554,7 +564,12 @@ impl Transcript {
                 let epoch = boundary.load(Ordering::Acquire);
                 emit(None, Update::Ready);
                 if std::env::var_os("STOLAS_FIXTURE_BURST").is_some() {
-                    for i in 0..400 {
+                    let count = if std::env::var_os("STOLAS_FIXTURE_HIGH_WATER").is_some() {
+                        1200
+                    } else {
+                        400
+                    };
+                    for i in 0..count {
                         emit(None, Update::Backlog("Catching up"));
                         emit(None, Update::Activity("Listening"));
                         emit(
@@ -659,6 +674,10 @@ impl Transcript {
         let weak = cx.weak_entity();
         let retry_clock = cx.background_executor().clone();
         self.receiver = Some(window.spawn(cx, async move |cx| {
+            #[cfg(feature = "fixtures")]
+            if fixture && std::env::var_os("STOLAS_FIXTURE_HIGH_WATER").is_some() {
+                retry_clock.timer(std::time::Duration::from_secs(1)).await;
+            }
             while rx.recv().await.is_ok() {
                 loop {
                     let result = cx.update(|window, cx| {

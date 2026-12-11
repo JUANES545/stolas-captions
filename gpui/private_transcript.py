@@ -54,7 +54,8 @@ def verify(exe, out, desktop):
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
             if arm_mode in ("arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
             if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
-            if arm_mode=="burst":env["STOLAS_FIXTURE_BURST"]="1"
+            if arm_mode in ("burst","high-water"):env["STOLAS_FIXTURE_BURST"]="1"
+            if arm_mode=="high-water":env["STOLAS_FIXTURE_HIGH_WATER"]="1"
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
@@ -79,21 +80,26 @@ def verify(exe, out, desktop):
             def invoke(name):
                 wait(lambda: find(name)).GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
             scenario=os.environ.get("STOLAS_FIXTURE_VIEW")
-            if scenario=="burst":
-                wait(lambda:find("Stopped"))
+            if scenario in ("burst","high-water"):
+                high=scenario=="high-water"
+                wait(lambda:find("UI saturation stopped capture" if high else "Stopped"))
                 editor=wait(lambda:find("Confirmed transcript"))
                 text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
-                assert text.split()==[item for i in range(400) for item in ("final",f"{i:03}")]
-                data["ordered_finals"]=400
+                count=1200 if high else 400
+                assert text.split()==[item for i in range(count) for item in ("final",f"{i:03}")]
+                data["ordered_finals"]=count
                 return
             if scenario=="contrast":
                 wait(lambda:find("Waiting for tail"),25)
                 before=image_of(hwnd).getpixel((4,4))
+                invoke("Settings")
+                def slider():return find("Window opacity").GetCurrentPattern(mod.UIA_RangeValuePatternId).QueryInterface(mod.IUIAutomationRangeValuePattern)
+                slider().SetValue(85);wait(lambda:slider().CurrentValue==85)
                 flag=Path(tmp)/"contrast";flag.touch();gui.SendMessage(hwnd,W.WM_SETTINGCHANGE,0,0)
                 wait(lambda:image_of(hwnd).getpixel((4,4))!=before)
-                invoke("Settings");assert not wait(lambda:find("Window opacity")).CurrentIsEnabled
+                assert not wait(lambda:find("Window opacity")).CurrentIsEnabled and slider().CurrentValue==100
                 flag.unlink();gui.PostMessage(hwnd,W.WM_SYSCOLORCHANGE,0,0)
-                wait(lambda:find("Window opacity").CurrentIsEnabled)
+                wait(lambda:find("Window opacity").CurrentIsEnabled and slider().CurrentValue==85)
                 data["contrast"]="settings broadcast changed painted background and disabled opacity; reverse restored controls"
                 return
             if scenario in ("arm-stop","arm-off","arm-cancel"):

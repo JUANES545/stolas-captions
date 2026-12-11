@@ -151,7 +151,9 @@ impl Transcript {
             return;
         }
         let Some(d) = &mut self.dictation else { return };
-        if self.source.as_ref().is_some_and(|s| s.window_present()) && !d.armed {
+        if !self.source.as_ref().is_some_and(|s| s.window_present()) {
+            self.status = "Shortcut not rearmed: choose an available audio source.".into();
+        } else if !d.armed {
             match d.arm_monitor(true) {
                 Ok(()) => d.armed = true,
                 Err(e) => self.status = format!("Cannot restore shortcut: {e:#}"),
