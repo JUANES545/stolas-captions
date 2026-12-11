@@ -124,10 +124,14 @@ pub(crate) fn copy_text(
         if range.is_empty() {
             return Ok(());
         }
-        let mut data = vec![0u16; n + 1];
+        let capacity =
+            i32::try_from(n + 1).map_err(|_| anyhow::anyhow!("Transcript is too long to copy."))?;
+        let mut data = Vec::<u16>::new();
+        data.try_reserve_exact(n + 1)
+            .map_err(|_| anyhow::anyhow!("Not enough memory to copy the transcript."))?;
+        data.resize(n + 1, 0);
         anyhow::ensure!(
-            GetWindowTextW(hwnd, data.as_mut_ptr(), data.len() as i32) as usize == n
-                && range.end <= n,
+            GetWindowTextW(hwnd, data.as_mut_ptr(), capacity) as usize == n && range.end <= n,
             "Transcript changed before copying."
         );
         data[range.end] = 0;
