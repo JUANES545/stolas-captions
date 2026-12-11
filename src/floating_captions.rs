@@ -32,6 +32,8 @@ fn px(value: i32, dpi: i32) -> i32 {
 
 #[derive(Default)]
 struct State {
+    #[cfg(test)]
+    paints: Cell<usize>,
     hwnd: Cell<HWND>,
     locked: Cell<bool>,
     style: Cell<CaptionStyle>,
@@ -50,6 +52,10 @@ struct State {
 pub struct FloatingCaptions(Box<State>);
 
 impl FloatingCaptions {
+    #[cfg(test)]
+    pub(crate) fn paint_count(&self) -> usize {
+        self.0.paints.get()
+    }
     pub fn show(&self, anchor: HWND) -> Result<()> {
         let s = &*self.0;
         if s.hwnd.get().is_null() {
@@ -315,6 +321,8 @@ impl State {
         }
     }
     fn paint(&self) -> Result<Surface> {
+        #[cfg(test)]
+        self.paints.set(self.paints.get() + 1);
         let hwnd = self.hwnd.get();
         let mut r = RECT::default();
         ensure!(

@@ -1644,6 +1644,32 @@ mod backlog_ui_tests {
         tx.send((None, Update::Done(Ok(()))))?;
         app.receive();
         assert_eq!(title(), "Captions: Capture stopped");
+        let focus = unsafe { GetFocus() };
+        for visible in [true, false] {
+            if !visible {
+                app.floating.hide();
+            }
+            let before = app.floating.paint_count();
+            app.floating
+                .set_translation_position(Some(floating_captions::TranslationPosition::Below));
+            for i in 0..32 {
+                let revision = app.floating.draft(&format!("Synthetic draft {i}"));
+                assert!(
+                    app.floating
+                        .apply_translation(revision, &format!("Traducción {i}"))
+                );
+                unsafe {
+                    windows_sys::Win32::Graphics::Gdi::UpdateWindow(strip);
+                }
+            }
+            let paints = app.floating.paint_count() - before;
+            assert_eq!(
+                paints > 0,
+                visible,
+                "Unexpected caption render count: {paints}"
+            );
+            assert_eq!(unsafe { GetFocus() }, focus);
+        }
         Ok(())
     }
 
