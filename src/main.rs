@@ -1330,12 +1330,21 @@ impl App {
         self.copy_original(true);
     }
     fn copy_original(&self, all: bool) {
-        if let Err(e) = transcript_view::copy_text(&self.text, all, paragraph_copy::write_clipboard)
-        {
+        self.copy_original_with(all, paragraph_copy::write_clipboard);
+    }
+    fn copy_original_with(
+        &self,
+        all: bool,
+        write: impl FnOnce(windows_sys::Win32::Foundation::HWND, &[u16]) -> anyhow::Result<()>,
+    ) {
+        if let Err(e) = transcript_view::copy_text(&self.text, all, write) {
             let msg = format!("Could not copy transcript: {e:#}");
             self.status.set_text(&msg);
             self.feedback_error("copy", &msg);
         } else {
+            if self.feedback.borrow().error_for("copy") == Some(self.status.text().as_str()) {
+                self.status.set_text("");
+            }
             self.feedback_clear("copy");
         }
     }
@@ -1458,6 +1467,27 @@ mod backlog_ui_tests {
             assert!(range.start > 65535);
             app.text.set_selection(range.clone());
             let line = top();
+            app.draft.set_text("Not confirmed");
+            app.copy_original_with(false, |_, data| {
+                assert_eq!(data, utf16);
+                anyhow::bail!("Synthetic clipboard busy")
+            });
+            assert!(
+                app.status.text().contains("Could not copy")
+                    && app
+                        .settings_status
+                        .text()
+                        .contains("Synthetic clipboard busy")
+            );
+            app.copy_original_with(false, |_, data| {
+                assert_eq!(data, utf16);
+                Ok(())
+            });
+            assert!(
+                !app.settings_status
+                    .text()
+                    .contains("Synthetic clipboard busy")
+            );
             let mut times = Vec::new();
             for _ in 0..31 {
                 let begin = std::time::Instant::now();

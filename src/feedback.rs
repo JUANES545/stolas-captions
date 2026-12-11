@@ -19,6 +19,12 @@ pub(crate) struct Feedback {
     help: Option<&'static str>,
 }
 impl Feedback {
+    pub fn error_for(&self, key: &str) -> Option<&str> {
+        self.errors
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, text)| text.as_str())
+    }
     fn set(&mut self, key: &'static str, tone: Tone, text: &str) {
         if tone == Tone::Error {
             if let Some((_, msg)) = self.errors.iter_mut().find(|(k, _)| *k == key) {
