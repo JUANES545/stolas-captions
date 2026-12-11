@@ -1,3 +1,4 @@
+use super::{Fragment, Receipt};
 use anyhow::{Context, Result, ensure};
 use std::{cell::Cell, mem::size_of};
 use windows::Win32::UI::Accessibility::*;
@@ -107,7 +108,7 @@ fn native_caret(hwnd: HWND) -> Result<usize> {
 fn insert_native(
     field: HWND,
     text: &str,
-    awaiting: &Cell<bool>,
+    awaiting: &Cell<Receipt>,
     revalidate: impl Fn() -> Result<()>,
 ) -> Result<()> {
     let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
@@ -127,14 +128,14 @@ fn insert_native(
         send(field, WM_GETTEXTLENGTH, 0, 0)? == length && native_caret(field)? == before,
         "The field or caret changed before delivery. Nothing was inserted."
     );
-    awaiting.set(true);
+    awaiting.set(Receipt::Attempted);
     send(field, EM_REPLACESEL, 1, wide.as_ptr() as isize)?;
     ensure!(
         native_caret(field)? == before + units
             && send(field, WM_GETTEXTLENGTH, 0, 0)? == length + units,
         "The field did not confirm the entire insertion. Check its contents; delivery stopped without retrying."
     );
-    awaiting.set(false);
+    awaiting.set(Receipt::Confirmed);
     Ok(())
 }
 
@@ -523,23 +524,23 @@ impl Destination {
 
     pub fn insert(
         &self,
-        src: &super::Source,
+        fragment: Fragment,
         uia: &IUIAutomation,
-        text: &str,
+        space: bool,
         valid: impl Fn() -> bool,
     ) -> Result<()> {
-        self.insert_verified(src, uia, text, valid, || self.verify(uia))
+        self.insert_verified(fragment, uia, space, valid, || self.verify(uia))
     }
 
     fn insert_verified(
         &self,
-        src: &super::Source,
+        fragment: Fragment,
         uia: &IUIAutomation,
-        text: &str,
+        space: bool,
         valid: impl Fn() -> bool,
         verify: impl Fn() -> Result<()>,
     ) -> Result<()> {
-        src.checked_write(text, |awaiting| {
+        fragment.write(space, |text, awaiting| {
             self.write_text(uia, text, awaiting, valid, verify)
         })
     }
@@ -548,7 +549,7 @@ impl Destination {
         &self,
         uia: &IUIAutomation,
         text: &str,
-        awaiting: &Cell<bool>,
+        awaiting: &Cell<Receipt>,
         valid: impl Fn() -> bool,
         verify: impl Fn() -> Result<()>,
     ) -> Result<()> {
@@ -574,7 +575,7 @@ impl Destination {
                 verify()?;
                 ensure!(valid(), "Shortcut cancelled before insertion.");
                 for &mut unit in ch.encode_utf16(&mut [0; 2]) {
-                    awaiting.set(true);
+                    awaiting.set(Receipt::Attempted);
                     send(self.focus.field, WM_CHAR, unit as usize, 1)?;
                 }
             }
@@ -590,7 +591,7 @@ impl Destination {
                     && (same(&expected.1, &observed.1) || blank_paragraph && observed.1.is_empty())
                 {
                     self.expected.set(stamp(&observed));
-                    awaiting.set(false);
+                    awaiting.set(Receipt::Confirmed);
                     break;
                 }
                 ensure!(
@@ -689,8 +690,15 @@ mod tests {
                 GWL_STYLE,
                 GetWindowLongW(field, GWL_STYLE) & !ES_PASSWORD,
             );
-            let checked =
-                |text| dest()?.insert_verified(&source, &uia, text, || true, || native_edit(field));
+            let checked = |text| {
+                dest()?.insert_verified(
+                    source.stage(text, false)?,
+                    &uia,
+                    false,
+                    || true,
+                    || native_edit(field),
+                )
+            };
             checked("0")?;
             ensure!(source.recovery_head().is_none());
             ensure!(SetWindowSubclass(field, Some(truncate), 1, 0) != 0);
@@ -957,11 +965,11 @@ mod tests {
                 parts
             );
             let source = super::super::Source::default();
-            let insert = |chunk: &str| {
+            let flush = |fragment| {
                 dest.insert_verified(
-                    &source,
+                    fragment,
                     &uia,
-                    chunk,
+                    false,
                     || true,
                     || {
                         let mut gui = GUITHREADINFO {
@@ -980,6 +988,7 @@ mod tests {
                     },
                 )
             };
+            let insert = |chunk: &str| flush(source.stage(chunk, false)?);
             if mode == "live-toggle" {
                 let edge = |down| {
                     send(
@@ -1030,17 +1039,49 @@ mod tests {
                 )?;
                 return Ok(report);
             }
+            if mode == "moved-caret" {
+                use super::super::{BrowserBuffer, Clip, Mode};
+                let mut buffered = BrowserBuffer::default();
+                buffered.push(
+                    &Clip::fixture(Vec::new()).tag,
+                    source.stage("synthetic final", false)?,
+                )?;
+                let (_, caret) = editor_ranges(&uia, &el)?;
+                ensure!(caret.Move(TextUnit_Character, -1)? == -1);
+                caret.Select()?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let changed = loop {
+                    let next = editor_parts(&uia, &el)?;
+                    if next != parts {
+                        break next;
+                    }
+                    ensure!(
+                        std::time::Instant::now() < until,
+                        "Fixture caret did not move"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                };
+                let (_, words) = buffered.take_ready(Mode::Hold, None, || true).unwrap();
+                ensure!(flush(words).unwrap_err().to_string() == super::super::UNSENT);
+                let head = source
+                    .recovery_head()
+                    .context("Admitted final lost when caret moved before flush")?;
+                ensure!(head.kind == super::super::RecoveryKind::NotSent);
+                ensure!(source.resolve_recovery(head.id, |s| s == "synthetic final") == Some(true));
+                ensure!(editor_parts(&uia, &el)? == changed);
+                return Ok("Admitted final recovered after caret move; no browser write.".into());
+            }
             if mode == "ignored" {
                 use super::super::{BrowserBuffer, Clip, Mode, UNCERTAIN};
                 for (mode, words) in [(Mode::Hold, "Alpha"), (Mode::Toggle, "Beta")] {
                     let tag = Clip::fixture(Vec::new()).tag;
                     let mut buffered = BrowserBuffer::default();
-                    buffered.push(&tag, words)?;
+                    buffered.push(&tag, source.stage(words, false)?)?;
                     ensure!(buffered.take_ready(mode, Some(&tag), || false).is_none());
                     let (_, text) = buffered
                         .take_ready(mode, None, || true)
                         .context("Buffer not released")?;
-                    ensure!(insert(&text).unwrap_err().to_string() == UNCERTAIN);
+                    ensure!(flush(text).unwrap_err().to_string() == UNCERTAIN);
                 }
                 ensure!(source.recovery_head().unwrap().count == 2);
                 for words in ["Alpha", "Beta"] {
@@ -1158,7 +1199,7 @@ mod tests {
                 length - 3
             );
             ensure!(
-                result.is_err() && length == 3 && !awaiting.get(),
+                result.is_err() && length == 3 && awaiting.get() == Receipt::NotSent,
                 "Partial insert acknowledged"
             );
             let inserted = insert_native(field, "ñ", &awaiting, || Ok(()));

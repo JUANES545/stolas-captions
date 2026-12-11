@@ -57,7 +57,7 @@ impl App {
         let boundary = self
             .transcript_boundary
             .load(std::sync::atomic::Ordering::Acquire);
-        match self.recovery_menu() {
+        match self.recovery_menu(head.kind) {
             Ok(Some(action))
                 if self.exit_state.get() == ExitState::Open
                     && self.recover_button.visible()
@@ -76,23 +76,29 @@ impl App {
         }
     }
 
-    fn recovery_menu(&self) -> Result<Option<Action>> {
+    fn recovery_menu(&self, kind: hold_to_type::RecoveryKind) -> Result<Option<Action>> {
         let mut rect = RECT::default();
         unsafe {
             ensure!(GetWindowRect(hwnd(&self.recover_button.handle), &mut rect) != 0);
             let menu = CreatePopupMenu();
             ensure!(!menu.is_null());
             let result = (|| {
-                ensure!(
-                    AppendMenuW(
-                        menu,
-                        MF_STRING | MF_GRAYED,
-                        0,
-                        windows::core::w!("Text may already be in the editor").as_ptr()
-                    ) != 0
-                );
+                let (hint, add) = match kind {
+                    hold_to_type::RecoveryKind::NotSent => {
+                        ("Final text was not sent", "&Add to Transcript")
+                    }
+                    hold_to_type::RecoveryKind::Unconfirmed => {
+                        ("Text may already be in the editor", "&Add to Transcript")
+                    }
+                    hold_to_type::RecoveryKind::PartialDraft => (
+                        "Only a partial draft; check the editor",
+                        "&Add partial draft to Transcript",
+                    ),
+                };
+                let hint: Vec<_> = hint.encode_utf16().chain([0]).collect();
+                ensure!(AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, hint.as_ptr()) != 0);
                 ensure!(AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null()) != 0);
-                for (id, label) in [(1, "&Add to Transcript"), (2, "&Discard fragment")] {
+                for (id, label) in [(1, add), (2, "&Discard fragment")] {
                     let label: Vec<_> = label.encode_utf16().chain([0]).collect();
                     ensure!(AppendMenuW(menu, MF_STRING, id, label.as_ptr()) != 0);
                 }
@@ -119,6 +125,9 @@ impl App {
 
     pub(crate) fn review_fragment(&self, source: &Source, head: RecoveryHead, action: Action) {
         match source.resolve_recovery(head.id, |words| match action {
+            Action::Append if head.kind == hold_to_type::RecoveryKind::PartialDraft => {
+                self.append_confirmed(&format!("Partial draft: {words}"), true)
+            }
             Action::Append => self.append_confirmed(words, true),
             Action::Discard => true,
         }) {
@@ -135,20 +144,22 @@ impl App {
                 }
                 self.sync_transcript_actions();
                 let message = match action {
+                    Action::Append if head.kind == hold_to_type::RecoveryKind::PartialDraft => {
+                        "Partial draft added to Transcript. The editor was not changed."
+                    }
                     Action::Append => "Added to Transcript. The editor was not changed.",
                     Action::Discard => "Fragment discarded. The editor was not changed.",
                 };
                 self.feedback_success("recovery", message);
                 if matches!(
                     self.delivery_status.text().as_str(),
-                    hold_to_type::UNCERTAIN | hold_to_type::RECOVERY_FULL
+                    hold_to_type::UNCERTAIN
+                        | hold_to_type::RECOVERY_FULL
+                        | hold_to_type::PARTIAL
+                        | hold_to_type::UNSENT
                 ) {
                     self.delivery_status
-                        .set_text(if source.recovery_head().is_some() {
-                            hold_to_type::UNCERTAIN
-                        } else {
-                            message
-                        });
+                        .set_text(source.recovery_head().map_or(message, |h| h.warning()));
                 }
             }
         }
@@ -173,7 +184,7 @@ impl App {
                     MessageBoxW(
                         hwnd(&self.window.handle),
                         prompt.as_ptr(),
-                        windows::core::w!("Unconfirmed dictation").as_ptr(),
+                        windows::core::w!("Pending dictation").as_ptr(),
                         MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
                     )
                 } != IDYES
@@ -182,7 +193,7 @@ impl App {
                     if armed || (stopping && self.active.borrow().is_none()) {
                         self.register_shortcut();
                     }
-                    self.feedback_error("recovery", hold_to_type::UNCERTAIN);
+                    self.feedback_error("recovery", head.warning());
                     return false;
                 }
             }
@@ -234,9 +245,18 @@ mod tests {
         }
         crate::launch_with(|app| {
             assert!(!app.armed.get() && app.active.borrow().is_none());
-            let source = app.controller.borrow().as_ref().unwrap().source();
-            source.fixture_uncertain("Synthetic fragment A");
+            let controller = app.controller.borrow();
+            let controller = controller.as_ref().unwrap();
+            let source = controller.source();
+            controller
+                .fixture_deferred_until_disarm("Synthetic fragment A")
+                .unwrap();
+            app.armed.set(true); // Synthetic worker only; no hotkey registered.
             source.fixture_uncertain("Synthetic fragment B");
+            assert!(
+                source.recovery_head().is_none(),
+                "Later failure overtook buffered final"
+            );
             app.settings_toggle();
             app.receive();
         })
@@ -277,5 +297,16 @@ mod tests {
         app.review_fragment(&source, source.recovery_head().unwrap(), Action::Discard);
         assert_eq!(app.text.text(), "A\r\n\r\nB");
         assert!(source.recovery_head().is_none());
+        source.fixture_partial_draft();
+        app.receive_shortcut(&source, || panic!("partial draft started capture"));
+        app.shortcut_status("Dictation cancelled before delivery.");
+        assert_eq!(app.delivery_status.text(), hold_to_type::PARTIAL);
+        assert!(app.settings_status.text().contains("partial draft"));
+        app.clear_transcript();
+        app.review_fragment(&source, source.recovery_head().unwrap(), Action::Append);
+        assert_eq!(app.text.text(), "Partial draft: draft");
+        app.shortcut_status(hold_to_type::DRAFT_STOPPED);
+        app.shortcut_status("Shortcut disarmed before delivery.");
+        assert_eq!(app.delivery_status.text(), hold_to_type::DRAFT_STOPPED);
     }
 }

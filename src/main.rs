@@ -1103,10 +1103,22 @@ impl App {
         }
     }
     fn shortcut_status(&self, message: &str) {
-        if matches!(
+        let recovery_notice = matches!(
             message,
-            hold_to_type::UNCERTAIN | hold_to_type::RECOVERY_FULL
-        ) {
+            hold_to_type::UNCERTAIN
+                | hold_to_type::RECOVERY_FULL
+                | hold_to_type::PARTIAL
+                | hold_to_type::UNSENT
+        );
+        if recovery_notice
+            || matches!(
+                message,
+                "Shortcut disarmed before delivery."
+                    | "Dictation cancelled before delivery."
+                    | "Focus changed; pending delivery cancelled."
+            )
+            || message.starts_with("Dictation cancelled:")
+        {
             if let Some(head) = self
                 .recovered
                 .borrow()
@@ -1114,8 +1126,16 @@ impl App {
                 .and_then(|(src, _)| src.recovery_head())
             {
                 self.recovery_warning(head.warning());
+                return;
             }
-            return;
+            if recovery_notice
+                || matches!(
+                    self.delivery_status.text().as_str(),
+                    hold_to_type::DRAFT_STOPPED | hold_to_type::DRAFT_WRITTEN
+                )
+            {
+                return;
+            }
         }
         self.delivery_status.set_text(message);
         self.feedback_error("delivery", message);

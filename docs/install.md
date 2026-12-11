@@ -16,9 +16,11 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 | Shortcut silent | Use **Settings → Dictation → Test sound**. Check the app in the Windows volume mixer. A rejected field does not produce a success cue. |
 | Editor refused text | Use a writable field without a selection. If insertion could not be confirmed, check the editor before using the recovery action in Settings. |
 
-**Next version (not 0.17.0):** Under **Settings → Review dictation**, choose **Add to Transcript** or **Discard fragment** for the oldest unconfirmed write. Some of it may already be in the editor. Recovery does not resend text or use the clipboard. Clear empties Transcript but keeps pending fragments, including one that did not fit.
+**Next version (not 0.17.0):** Under **Settings → Review dictation**, review the oldest pending fragment. **Final text was not sent** means Stolas had already recognized the final before the editor changed or the shortcut stopped. An **unconfirmed** write may already be in the editor. If a live RichEdit revision failed before a final was available, the menu identifies the **partial draft**. A protected field rejected before capture produces no fragment.
 
-Stolas keeps up to eight fragments of 32 KiB each in memory. When all slots are occupied, add or discard a fragment before dictating again. On exit, Stolas asks before discarding pending fragments. A crash or forced exit cannot restore them.
+Choose **Add to Transcript** or **Discard fragment**. An appended partial is labeled `Partial draft:` in Transcript. A provisional revision stopped before writing is not saved; an earlier draft may remain in the editor. Recovery does not resend text or use the clipboard. Clear empties Transcript but keeps pending fragments, including one that did not fit.
+
+Stolas has eight in-memory slots for fragments of up to 32 KiB each. Queued and in-progress deliveries reserve slots. If delivery is busy, release the shortcut and wait. If recovery is full, add or discard a fragment before dictating again. Oversized or invalid fragments are refused, not truncated. On exit, Stolas finishes the delivery monitor and asks before discarding pending fragments. Audio that has not produced text by shutdown cannot be recovered. A crash or forced exit loses the queue.
 
 Use the app only with audio you are entitled to capture. **Entire PC audio** is broader than a single window.
 

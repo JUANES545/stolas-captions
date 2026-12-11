@@ -815,7 +815,7 @@ fn synthetic_fields() -> Result<()> {
             let field = info.hwndFocus;
             let before = read()?;
             SendMessageW(field, EM_SETLIMITTEXT, before.encode_utf16().count() + 1, 0);
-            let receipt = dest.insert(&s, &uia, "abc", || true);
+            let receipt = dest.insert(s.stage("abc", false)?, &uia, false, || true);
             let after = read()?;
             eprintln!(
                 "capacity probe: acknowledged={}, inserted_utf16_units={}",
@@ -891,12 +891,11 @@ fn recovery_reserves_room_before_write_and_blocks_admission_when_full() {
     let src = Source::default();
     src.select(Some(crate::targets::AudioSource::EntirePc));
     let too_large = "é".repeat(recovery::FRAGMENT_BYTES / 2 + 1);
+    assert!(src.stage(&too_large, false).is_err());
     assert!(
-        src.checked_write(&too_large, |_| panic!("oversized write"))
-            .is_err()
-    );
-    assert!(
-        src.checked_write("refused", |_| bail!("protected"))
+        src.stage("preview", true)
+            .unwrap()
+            .write(false, |_, _| bail!("before writing"))
             .is_err()
     );
     assert!(src.recovery_head().is_none());
@@ -904,30 +903,102 @@ fn recovery_reserves_room_before_write_and_blocks_admission_when_full() {
         src.fixture_uncertain("fragment");
     }
     let last = "x".repeat(recovery::FRAGMENT_BYTES);
-    let result = src.checked_write(&last, |attempt| {
-        assert!(
-            src.checked_write("busy", |_| panic!("all slots reserved"))
-                .is_err()
+    let result = src.stage(&last, false).unwrap().write(false, |_, receipt| {
+        assert_eq!(
+            src.stage("busy", false).err().unwrap().to_string(),
+            recovery::BUSY
         );
-        attempt.set(true);
+        receipt.set(Receipt::Attempted);
         bail!("Synthetic receipt failure")
     });
-    assert_eq!(result.unwrap_err().to_string(), recovery::FULL);
+    assert_eq!(result.unwrap_err().to_string(), UNCERTAIN);
     let oldest = src.recovery_head().unwrap();
+    assert_eq!(oldest.warning(), RECOVERY_FULL);
     assert_eq!(oldest.count, 8);
     assert_eq!(src.fixture_press().unwrap_err().to_string(), recovery::FULL);
-    assert!(
-        src.checked_write("overflow", |_| panic!("unrecoverable write"))
-            .is_err()
+    assert_eq!(
+        src.stage("overflow", false).err().unwrap().to_string(),
+        RECOVERY_FULL
     );
     assert_eq!(src.recovery_head().unwrap().id, oldest.id);
     src.resolve_recovery(oldest.id, |_| true).unwrap();
     src.fixture_press().unwrap();
-    src.checked_write("confirmed", |attempt| {
-        attempt.set(true);
-        attempt.set(false);
-        Ok(())
-    })
-    .unwrap();
+    src.stage("confirmed", false)
+        .unwrap()
+        .write(false, |_, receipt| {
+            receipt.set(Receipt::Confirmed);
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(src.recovery_head().unwrap().count, 7);
+}
+
+#[test]
+fn recovery_keeps_buffer_and_queued_final_in_order_on_receiver_shutdown() -> Result<()> {
+    let src = Source::default();
+    let (tx, rx) = mpsc::channel();
+    src.0.lock().unwrap().output = Some(tx);
+    let mut buffer = BrowserBuffer::default();
+    let tag = Clip::fixture(Vec::new()).tag;
+    buffer.push(&tag, src.stage("A", false)?)?;
+    buffer.push(&tag, src.stage("tail", false)?)?;
+    let sender = src.clone();
+    let thread = thread::spawn(move || sender.deliver(Clip::fixture(Vec::new()), "B".into()));
+    let handoff = rx.recv_timeout(Duration::from_secs(2))?;
+    drop(handoff); // Accepted by the monitor, not yet attempted.
+    assert!(thread.join().unwrap().is_err());
+    assert!(src.recovery_head().is_none());
+    drop(buffer); // Outstanding browser final, not yet attempted.
+    for words in ["A tail", "B"] {
+        let head = src.recovery_head().unwrap();
+        assert_eq!(head.kind, RecoveryKind::NotSent);
+        assert_eq!(src.resolve_recovery(head.id, |s| s == words), Some(true));
+        assert_eq!(src.resolve_recovery(head.id, |_| panic!("duplicate")), None);
+    }
+    assert!(src.recovery_head().is_none());
+    Ok(())
+}
+
+#[test]
+fn recovery_preserves_both_sides_of_buffer_overflow_without_writing() -> Result<()> {
+    let source = Source::default();
+    let tag = Clip::fixture(Vec::new()).tag;
+    let mut buffer = BrowserBuffer::default();
+    let max = "x".repeat(recovery::FRAGMENT_BYTES);
+    buffer.push(&tag, source.stage(&max, false)?)?;
+    assert!(buffer.push(&tag, source.stage("tail", false)?).is_err());
+    for expected in [max.as_str(), "tail"] {
+        let head = source.recovery_head().unwrap();
+        assert_eq!(head.kind, RecoveryKind::NotSent);
+        assert_eq!(
+            source.resolve_recovery(head.id, |s| s == expected),
+            Some(true)
+        );
+    }
+    // A verified text receipt followed by a caret/metadata error is not an unsent fragment.
+    for (state, message) in [
+        (Receipt::NotSent, DRAFT_STOPPED),
+        (Receipt::Confirmed, DRAFT_WRITTEN),
+    ] {
+        let err = source
+            .stage("draft", true)?
+            .write(false, |_, receipt| {
+                receipt.set(state);
+                bail!("Synthetic draft interruption")
+            })
+            .unwrap_err();
+        assert_eq!(err.to_string(), message);
+        assert!(source.recovery_head().is_none());
+    }
+    assert!(
+        source
+            .stage("verified", false)?
+            .write(false, |_, receipt| {
+                receipt.set(Receipt::Confirmed);
+                bail!("Caret verification failed after text receipt")
+            })
+            .is_err()
+    );
+    assert!(source.recovery_head().is_none());
+    Ok(())
 }

@@ -59,7 +59,16 @@ def drive(pid, desktop, image):
         return next((h for h in children() if G.IsWindowVisible(h) and G.IsWindowEnabled(h)
                      and G.GetClassName(h) == "Button" and text(h) == f"Review dictation ({count})"), None)
 
-    review = wait(lambda: button(2))
+    wait(lambda: any(G.IsWindowVisible(h) and text(h) == "Dictation" for h in children()))
+    assert not button(1) and not button(2)
+    G.PostMessage(root, W.WM_CLOSE, 0, 0)
+    dialog = wait(lambda: window("#32770"))
+    assert G.GetWindowText(dialog) == "Pending dictation"
+    labels = []
+    G.EnumChildWindows(dialog, lambda h, _: labels.append(text(h)), None)
+    assert any("Discard 2 pending dictation fragments" in label for label in labels)
+    G.SendMessage(dialog, W.WM_COMMAND, W.IDNO, 0)
+    review = wait(lambda: button(2) if G.IsWindowEnabled(root) else None)
     import comtypes.client
     uia_module = comtypes.client.GetModule("UIAutomationCore.dll")
     uia = comtypes.client.CreateObject(uia_module.CUIAutomation, interface=uia_module.IUIAutomation)
@@ -78,12 +87,6 @@ def drive(pid, desktop, image):
         mem.DeleteDC()
         G.DeleteObject(bmp.GetHandle())
         G.ReleaseDC(root, ref)
-
-    G.PostMessage(root, W.WM_CLOSE, 0, 0)
-    dialog = wait(lambda: window("#32770"))
-    assert G.GetWindowText(dialog) == "Unconfirmed dictation"
-    G.SendMessage(dialog, W.WM_COMMAND, W.IDNO, 0)
-    wait(lambda: button(2) and G.IsWindowEnabled(root))
 
     def choose(append):
         G.PostMessage(review, W.BM_CLICK, 0, 0)
@@ -110,7 +113,7 @@ def drive(pid, desktop, image):
     assert any(text(h) == "Synthetic fragment A" for h in children() if G.GetClassName(h) == "Edit")
     G.PostMessage(root, W.WM_CLOSE, 0, 0)
     dialog = wait(lambda: window("#32770"))
-    assert G.GetWindowText(dialog) == "Unconfirmed dictation"
+    assert G.GetWindowText(dialog) == "Pending dictation"
     G.SendMessage(dialog, W.WM_COMMAND, W.IDYES, 0)
 
 
@@ -137,7 +140,7 @@ def main(runner, image):
                 if setting.is_file():
                     data = setting.read_bytes()
                     assert all("Synthetic fragment".encode(codec) not in data for codec in ("utf-8", "utf-16le")), "Fragment persisted in profile"
-            print("Private Settings: 2 pending; exit cancelled; menu Esc retained both; Add appended only A; exit discarded B.")
+            print("Private Settings: disarm promoted buffered A before counting; exit showed 2. No and Esc kept both; Add appended only A; exit discarded B.")
         finally:
             win32job.TerminateJobObject(job, 0)
             job.Close()

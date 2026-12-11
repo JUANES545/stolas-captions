@@ -4,7 +4,11 @@ mod destination;
 pub(crate) mod indicator;
 mod phrase_start;
 mod recovery;
-pub(crate) use recovery::{FULL as RECOVERY_FULL, RecoveryHead, UNCERTAIN};
+pub(crate) use recovery::{
+    DRAFT_STOPPED, DRAFT_WRITTEN, FULL as RECOVERY_FULL, Kind as RecoveryKind, PARTIAL,
+    RecoveryHead, UNCERTAIN, UNSENT,
+};
+use recovery::{Fragment, Receipt};
 #[cfg(test)]
 mod phrase_tests;
 #[cfg(test)]
@@ -302,7 +306,7 @@ impl Clip {
 }
 struct Delivery {
     tag: Tag,
-    text: String,
+    fragment: Fragment,
     provisional: bool,
     generation: u64,
     reply: mpsc::SyncSender<Result<()>>,
@@ -626,18 +630,35 @@ impl Source {
         })
     }
     pub fn deliver(&self, clip: Clip, text: String) -> Result<()> {
-        ensure!(clip.is_valid(), "Dictation cancelled before delivery.");
-        let tx = self.0.lock().unwrap().output.clone();
-        let tx = tx.context("Shortcut disarmed before delivery.")?;
+        if clip.provisional && !clip.is_valid() {
+            return Ok(());
+        }
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let (reply, result) = mpsc::sync_channel(1);
-        tx.send(Delivery {
-            tag: clip.tag,
-            text,
-            provisional: clip.provisional,
-            generation: clip.generation,
-            reply,
-        })
-        .map_err(|_| anyhow!("Shortcut disarmed before delivery."))?;
+        // Enqueue under the same lock as shutdown's output cutoff. After join there
+        // can be no older handoff still waiting to materialize in the recovery count.
+        let sent = {
+            let mut s = self.0.lock().unwrap();
+            let tx = s
+                .output
+                .clone()
+                .context("Shortcut disarmed before delivery.")?;
+            let fragment = s
+                .recovery
+                .stage(self, words, clip.provisional)
+                .map_err(|e| {
+                    clip.cancel();
+                    anyhow!("{e} This fragment was not sent or saved.")
+                })?;
+            tx.send(Delivery {
+                tag: clip.tag,
+                fragment,
+                provisional: clip.provisional,
+                generation: clip.generation,
+                reply,
+            })
+        };
+        sent.map_err(|_| anyhow!("Shortcut disarmed before delivery."))?;
         result
             .recv()
             .context("Shortcut disarmed before delivery.")??;
@@ -658,6 +679,29 @@ pub struct Controller {
 }
 
 impl Controller {
+    #[cfg(test)]
+    pub(crate) fn fixture_deferred_until_disarm(&self, words: &str) -> Result<()> {
+        let mut buffer = BrowserBuffer::default();
+        buffer.push(
+            &Clip::fixture(Vec::new()).tag,
+            self.source.stage(words, false)?,
+        )?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let mut worker = self.worker.lock().unwrap();
+        ensure!(worker.is_none());
+        *worker = Some((
+            stop,
+            thread::spawn(move || {
+                while !flag.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(4));
+                }
+                drop(buffer);
+            }),
+        ));
+        Ok(())
+    }
+
     pub fn open() -> Result<Self> {
         let file = crate::profile::directory()?.join("hold-shortcut.txt");
         let binding = match fs::read_to_string(&file) {
@@ -802,20 +846,20 @@ struct Entry {
     leading_space: Option<bool>,
 }
 #[derive(Default)]
-struct BrowserBuffer(Option<(Tag, String)>);
+struct BrowserBuffer(Option<(Tag, Fragment)>);
 impl BrowserBuffer {
-    fn push(&mut self, tag: &Tag, words: &str) -> Result<()> {
-        let (_, text) = self.0.get_or_insert_with(|| (tag.clone(), String::new()));
-        if text.len() + words.len() + usize::from(!text.is_empty()) > recovery::FRAGMENT_BYTES {
+    fn push(&mut self, tag: &Tag, fragment: Fragment) -> Result<()> {
+        let Some((_, current)) = self.0.as_mut() else {
+            self.0 = Some((tag.clone(), fragment));
+            return Ok(());
+        };
+        if current.words.len() + fragment.words.len() + 1 > recovery::FRAGMENT_BYTES {
             self.0 = None;
-            bail!(
-                "Buffered browser text exceeded the delivery limit. The buffered text was not sent."
-            );
+            bail!(UNSENT);
         }
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        text.push_str(words);
+        current.words.push(' ');
+        current.words.push_str(&fragment.words);
+        fragment.discard();
         Ok(())
     }
 
@@ -824,7 +868,7 @@ impl BrowserBuffer {
         mode: Mode,
         active: Option<&Tag>,
         keys_clear: impl FnOnce() -> bool,
-    ) -> Option<(Tag, String)> {
+    ) -> Option<(Tag, Fragment)> {
         let (tag, _) = self.0.as_ref()?;
         if mode.browser_ready(
             active.is_some(),
@@ -1118,14 +1162,21 @@ fn listen(
                 .iter_mut()
                 .find(|e| e.tag.ptr_eq(&Arc::downgrade(&d.tag)))
             {
-                let words = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if d.generation < entry.next_segment
-                    || !d.tag.valid.load(Ordering::Acquire)
+                if d.generation < entry.next_segment {
+                    d.fragment.discard();
+                    let _ = d.reply.send(Ok(()));
+                    continue;
+                }
+                if !d.tag.valid.load(Ordering::Acquire)
                     || d.provisional
                         && (!active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &d.tag))
                             || mode == Mode::Hold && !binding.held())
                 {
-                    let _ = d.reply.send(Ok(()));
+                    let _ = d.reply.send(if d.provisional {
+                        Ok(())
+                    } else {
+                        Err(anyhow!(UNSENT))
+                    });
                     continue;
                 }
                 if let Some(c) = entry.composition.as_mut() {
@@ -1133,13 +1184,9 @@ fn listen(
                         *epoch == entry.epoch && entry.target.continues(&uia, caret)
                     });
                     let space = *entry.leading_space.get_or_insert(entry.wrote || adjacent);
-                    let chunk = if space && !words.is_empty() {
-                        format!(" {words}")
-                    } else {
-                        words.clone()
-                    };
-                    let result = src.checked_write(&chunk, |awaiting| {
-                        c.revise(&chunk, !d.provisional, awaiting, || {
+                    let nonempty = !d.fragment.words.is_empty();
+                    let result = d.fragment.write(space, |chunk, awaiting| {
+                        c.revise(chunk, !d.provisional, awaiting, || {
                             ensure!(
                                 !stop.load(Ordering::Acquire)
                                     && entry.epoch == FOCUS_EPOCH.get()
@@ -1152,7 +1199,7 @@ fn listen(
                     if result.is_err() {
                         d.tag.valid.store(false, Ordering::Release);
                     } else if !d.provisional {
-                        entry.wrote |= !words.is_empty();
+                        entry.wrote |= nonempty;
                         entry.leading_space = None;
                         entry.next_segment = d.generation + 1;
                         last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
@@ -1167,14 +1214,14 @@ fn listen(
                     continue;
                 }
                 entry.next_segment = d.generation + 1;
-                if words.is_empty() {
+                if d.fragment.words.is_empty() {
                     let _ = d.reply.send(Ok(()));
                     continue;
                 }
                 // Chromium can discard WM_CHAR while Ctrl/Alt is physically down.
                 // Queue confirmed text until physical keys and the logical mode permit insertion.
                 if entry.target.is_web() {
-                    let result = entry.pending.push(&d.tag, &words);
+                    let result = entry.pending.push(&d.tag, d.fragment);
                     if result.is_err() {
                         d.tag.valid.store(false, Ordering::Release);
                     }
@@ -1184,16 +1231,13 @@ fn listen(
                 let adjacent = last_insert.as_ref().is_some_and(|(epoch, caret)| {
                     *epoch == entry.epoch && entry.target.continues(&uia, caret)
                 });
-                let text = if entry.wrote || adjacent {
-                    format!(" {words}")
-                } else {
-                    words
-                };
-                let result = entry.target.insert(src, &uia, &text, || {
-                    !stop.load(Ordering::Acquire)
-                        && entry.epoch == FOCUS_EPOCH.get()
-                        && d.tag.valid.load(Ordering::Acquire)
-                });
+                let result = entry
+                    .target
+                    .insert(d.fragment, &uia, entry.wrote || adjacent, || {
+                        !stop.load(Ordering::Acquire)
+                            && entry.epoch == FOCUS_EPOCH.get()
+                            && d.tag.valid.load(Ordering::Acquire)
+                    });
                 if result.is_err() {
                     d.tag.valid.store(false, Ordering::Release);
                 } else {
@@ -1202,7 +1246,11 @@ fn listen(
                 }
                 result
             } else {
-                Err(anyhow!("Editor unavailable. Fragment not sent."))
+                if d.provisional {
+                    Ok(())
+                } else {
+                    Err(anyhow!(UNSENT))
+                }
             };
             let _ = d.reply.send(result);
         }
@@ -1219,19 +1267,15 @@ fn listen(
                 .iter()
                 .any(|&k| unsafe { GetAsyncKeyState(k) < 0 })
             };
-            let Some((tag, mut words)) =
-                entry.pending.take_ready(mode, active.as_ref(), keys_clear)
+            let Some((tag, fragment)) = entry.pending.take_ready(mode, active.as_ref(), keys_clear)
             else {
                 continue;
             };
-            if entry.wrote
+            let space = entry.wrote
                 || last_insert.as_ref().is_some_and(|(epoch, caret)| {
                     *epoch == entry.epoch && entry.target.continues(&uia, caret)
-                })
-            {
-                words.insert(0, ' ');
-            }
-            let result = entry.target.insert(src, &uia, &words, || {
+                });
+            let result = entry.target.insert(fragment, &uia, space, || {
                 !stop.load(Ordering::Acquire)
                     && keys_clear()
                     && entry.epoch == FOCUS_EPOCH.get()
@@ -1247,18 +1291,18 @@ fn listen(
         }
         thread::sleep(Duration::from_millis(4));
     }
-    if entries.iter().any(|e| e.pending.0.is_some()) {
-        src.note("Shortcut disarmed. Buffered browser text was not sent.".into());
-    }
     let mut s = src.0.lock().unwrap();
     Source::invalidate_history(&mut s, clock());
-    for entry in entries {
+    for entry in &entries {
         if let Some(tag) = entry.tag.upgrade() {
             tag.valid.store(false, Ordering::Release);
         }
     }
     s.holds.clear();
     s.output = None;
+    drop(s);
+    drop(entries);
+    drop(rx);
     unsafe {
         UnregisterHotKey(null_mut(), 1);
     }
