@@ -33,19 +33,35 @@ pub(super) struct Dictation {
 }
 impl Dictation {
     fn arm_monitor(&self, active: bool) -> Result<()> {
+        self.arm_binding(active, &self.controller.binding())
+    }
+    fn arm_binding(&self, active: bool, value: &str) -> Result<()> {
         #[cfg(feature = "fixtures")]
         if std::env::args().any(|a| a == "--fixture")
             && std::env::var_os("STOLAS_FIXTURE_ARM").is_some()
         {
             use std::io::Write;
+            let path = std::path::PathBuf::from(std::env::var_os("STOLAS_FIXTURE_ARM").unwrap());
             let mut f = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(std::env::var_os("STOLAS_FIXTURE_ARM").unwrap())?;
+                .open(&path)?;
+            if active
+                && path.with_file_name("fail-registration").exists()
+                && std::fs::read_to_string(path.with_file_name("fail-registration"))?
+                    .lines()
+                    .any(|v| v == value)
+            {
+                let persisted = std::fs::read_to_string(
+                    crate::profile::directory()?.join("hold-shortcut.txt"),
+                )?;
+                writeln!(f, "failed {value}; persisted={persisted}")?;
+                anyhow::bail!("Shortcut unavailable: {value}");
+            }
             writeln!(f, "{active}")?;
             return Ok(());
         }
-        self.controller.arm(active)
+        self.controller.arm_using(active, value)
     }
     pub fn new(window: &mut Window, cx: &mut Context<Transcript>) -> Result<Self> {
         let auto_arm = match std::fs::read_to_string(
@@ -228,6 +244,9 @@ impl Dictation {
             }
         }
     }
+    pub(super) fn has_draft(&self, cx: &App) -> bool {
+        self.recording || self.binding.read(cx).value().trim() != self.controller.binding()
+    }
     fn restore_registration(&mut self) -> Result<()> {
         if std::mem::take(&mut self.restore_after_record) {
             self.try_saved()?;
@@ -241,15 +260,32 @@ impl Dictation {
             self.disarm()?;
             self.restore_after_record = true;
         }
-        let configured = self.controller.configure(value);
-        let restored = self.restore_registration();
-        match (configured, restored) {
-            (Err(e), Err(r)) => Err(anyhow::anyhow!(
-                "{e}; previous shortcut could not be restored: {r}"
-            )),
-            (Err(e), _) | (_, Err(e)) => Err(e),
-            _ => Ok(()),
+        let wanted = std::mem::take(&mut self.restore_after_record);
+        let old = self.controller.binding();
+        let result = (|| -> Result<()> {
+            self.controller.check_binding(value)?;
+            if wanted && !value.is_empty() {
+                self.arm_binding(true, value)?;
+                self.armed = true;
+            }
+            self.controller.persist_binding(value)
+        })();
+        if let Err(e) = result {
+            if self.armed {
+                self.disarm()
+                    .context("Previous preference retained; could not stop replacement monitor")?;
+            }
+            if wanted && !old.is_empty() {
+                if let Err(r) = self.arm_binding(true, &old) {
+                    anyhow::bail!(
+                        "{e}; previous shortcut preference retained but could not be rearmed: {r}"
+                    );
+                }
+                self.armed = true;
+            }
+            anyhow::bail!("{e}; previous shortcut preference retained");
         }
+        Ok(())
     }
 }
 
@@ -452,7 +488,11 @@ impl Transcript {
                         },
                         self.resume_arm
                             || d.armed
-                            || (!self.fixture && self.source.is_some() && d.placing.is_none()),
+                            || ((!self.fixture
+                                || cfg!(feature = "fixtures")
+                                    && std::env::var_os("STOLAS_FIXTURE_ARM").is_some())
+                                && self.source.is_some()
+                                && d.placing.is_none()),
                         |s, _, _| {
                             let source = s.source.clone();
                             if s.resume_arm {

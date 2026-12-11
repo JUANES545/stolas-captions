@@ -819,6 +819,10 @@ impl Controller {
         self.binding.lock().unwrap().clone()
     }
     pub fn configure(&self, s: &str) -> Result<()> {
+        self.check_binding(s)?;
+        self.persist_binding(s)
+    }
+    pub(crate) fn check_binding(&self, s: &str) -> Result<()> {
         let binding = Binding::parse(s)?;
         if self.binding() == s.trim() {
             return Ok(());
@@ -846,16 +850,20 @@ impl Controller {
             .join()
             .map_err(|_| anyhow!("Shortcut probe failed."))??;
         }
-        fs::create_dir_all(self.file.parent().unwrap())?;
-        let tmp = self
-            .file
-            .with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, s.trim())?;
-        fs::rename(tmp, &self.file)?;
+        Ok(())
+    }
+    pub(crate) fn persist_binding(&self, s: &str) -> Result<()> {
+        if self.binding() == s.trim() {
+            return Ok(());
+        }
+        crate::preferences::save_value(self.file.clone(), s.trim())?;
         *self.binding.lock().unwrap() = s.trim().to_owned();
         Ok(())
     }
     pub fn arm(&self, enabled: bool) -> Result<()> {
+        self.arm_using(enabled, &self.binding())
+    }
+    pub(crate) fn arm_using(&self, enabled: bool, candidate: &str) -> Result<()> {
         let mut worker = self.worker.lock().unwrap();
         if !enabled {
             if let Some((stop, handle)) = worker.take() {
@@ -865,8 +873,7 @@ impl Controller {
                     .map_err(|_| anyhow!("Shortcut monitor failed."))?;
             }
         } else if worker.is_none() {
-            let binding =
-                Binding::parse(&self.binding())?.context("Choose a shortcut before arming.")?;
+            let binding = Binding::parse(candidate)?.context("Choose a shortcut before arming.")?;
             let (ready, result) = mpsc::sync_channel(1);
             let stop = Arc::new(AtomicBool::new(false));
             let (flag, source) = (stop.clone(), self.source());

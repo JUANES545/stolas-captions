@@ -54,14 +54,14 @@ def verify(exe, out, desktop):
                 (folder/"indicator.txt").write_text("false auto")
             recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
-            if arm_mode in ("recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
+            if arm_mode in ("record-save","recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
             if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
             if arm_mode in ("burst","high-water"):env["STOLAS_FIXTURE_BURST"]="1"
             if arm_mode=="high-water":env["STOLAS_FIXTURE_HIGH_WATER"]="1"
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
-            if not (review or picker or asr or wave or recovery or parity or arm_mode=="recorder"): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            if not (review or picker or asr or wave or recovery or parity or arm_mode in ("recorder","record-save")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker:
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
@@ -93,7 +93,7 @@ def verify(exe, out, desktop):
             def key(vk):
                 gui.PostMessage(hwnd,W.WM_KEYDOWN,vk,1)
                 gui.PostMessage(hwnd,W.WM_KEYUP,vk,0xc0000001)
-            if scenario=="recorder":
+            if scenario in ("recorder","record-save"):
                 wait(lambda:find("Stopped"));log=Path(tmp)/"registration.log"
                 def calls():return log.read_text().splitlines() if log.exists() else []
                 find("Settings").SetFocus();key(W.VK_RETURN)
@@ -120,6 +120,34 @@ def verify(exe, out, desktop):
                 begin();chord(0xbd);wait(lambda:find("Unsaved shortcut"));invoke("Save shortcut")
                 saved=Path(tmp)/"StolasCaptions-GPUI-preview"/"hold-shortcut.txt"
                 wait(lambda:saved.exists() and saved.read_text().strip()=="Ctrl+Shift+-")
+                if scenario=="record-save":
+                    old=saved.read_bytes()
+                    def draft():
+                        begin();chord(ord("J"));wait(lambda:find("Unsaved shortcut"))
+                    draft();key(W.VK_ESCAPE);wait(lambda:find("Shortcut unchanged"))
+                    assert find("Record shortcut") and not find("Window opacity")
+                    key(W.VK_ESCAPE);wait(lambda:find("Window opacity"));invoke("Dictation")
+                    fail=Path(tmp)/"fail-registration"
+                    for both in (False,True):
+                        draft()
+                        fail.write_text("Ctrl+Shift+J\n"+("Ctrl+Shift+-" if both else ""))
+                        invoke("Save shortcut")
+                        expected_error=("Shortcut unavailable: Ctrl+Shift+J; previous shortcut preference retained" if not both else
+                                        "Shortcut unavailable: Ctrl+Shift+J; previous shortcut preference retained but could not be rearmed: Shortcut unavailable: Ctrl+Shift+-")
+                        wait(lambda:find(expected_error))
+                        wait(lambda:find("Arm shortcut" if both else "Disarm shortcut") and "failed Ctrl+Shift+J" in log.read_text())
+                        wait(lambda:"failed Ctrl+Shift+-" in log.read_text() if both else log.read_text().splitlines()[-1]=="true")
+                        assert saved.read_bytes()==old and "persisted=Ctrl+Shift+-" in log.read_text()
+                        fail.unlink();key(W.VK_ESCAPE);wait(lambda:find("Shortcut unchanged"))
+                    # Explicit disarm after a successful re-arm must survive saving another binding.
+                    invoke("Arm shortcut");wait(lambda:find("Disarm shortcut"))
+                    invoke("Disarm shortcut");wait(lambda:find("Arm shortcut"))
+                    start=len(calls());draft();invoke("Save shortcut")
+                    wait(lambda:saved.read_text()=="Ctrl+Shift+J")
+                    assert "true" not in calls()[start:] and find("Arm shortcut")
+                    data["escape"]="first discarded draft and stayed in Dictation; second returned to Settings"
+                    data["save"]="candidate registration failed after availability check; old disk bytes unchanged on both restore success and restore failure; explicitly disarmed Save did not register"
+                    return
                 begin();chord(ord("J"));wait(lambda:find("Cancel shortcut").CurrentIsEnabled and find("Unsaved shortcut"))
                 invoke("Cancel shortcut");wait(lambda:find("Shortcut unchanged"))
                 assert saved.read_text().strip()=="Ctrl+Shift+-" and calls()[-1]=="true"

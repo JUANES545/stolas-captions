@@ -1512,7 +1512,16 @@ impl Render for Transcript {
             .text_color(cx.theme().foreground);
         root = root.on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
             if e.keystroke.key == "escape" && s.page != Page::Read {
-                s.back(w, cx);
+                if s.page == Page::Dictation
+                    && let Some(d) = &mut s.dictation
+                    && d.has_draft(cx)
+                {
+                    d.cancel_recording(w, cx);
+                    s.status = "Shortcut unchanged".into();
+                    cx.notify();
+                } else {
+                    s.back(w, cx);
+                }
                 cx.stop_propagation();
             }
         }));
