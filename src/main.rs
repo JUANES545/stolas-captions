@@ -1072,11 +1072,9 @@ impl App {
     }
     fn shortcut_status(&self, message: &str) {
         self.delivery_status.set_text(message);
-        if !self.dictation_page.get() {
-            self.feedback_info("delivery", message);
-            if !self.settings_open.get() {
-                self.status.set_text(message);
-            }
+        self.feedback_error("delivery", message);
+        if !self.settings_open.get() {
+            self.status.set_text(message);
         }
     }
     fn receive(&self) {
