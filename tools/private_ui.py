@@ -32,14 +32,27 @@ def photograph(exe, out, desktop):
     job = win32job.CreateJobObject(None, desktop+"App")
     with tempfile.TemporaryDirectory() as tmp:
         legacy_icon=os.environ.get('STOLAS_FIXTURE_LEGACY_ICON')
-        profile = Path(tmp) / ('WindowTranscriber' if legacy_icon else 'StolasCaptions')
+        precedence=os.environ.get('STOLAS_FIXTURE_PROFILE_CASE')
+        profile = Path(tmp) / ('WindowTranscriber' if legacy_icon and not precedence else 'StolasCaptions')
         profile.mkdir()
-        (profile / 'hold-shortcut.txt').write_text('')
+        if precedence:
+            assert precedence in ('disabled','custom','absent','legacy-only','current-off') and legacy_icon=='CORRUPT'
+            legacy=Path(tmp)/'WindowTranscriber'
+            legacy.mkdir()
+            if precedence!='legacy-only':
+                (legacy/'hold-shortcut.txt').write_text('Ctrl+Space' if precedence in ('custom','current-off') else '')
+                (legacy/'dictation-mode.txt').write_text('Toggle')
+                (legacy/'main-opacity.txt').write_text('85')
+            if precedence=='current-off': (profile/'hold-shortcut.txt').write_text('')
+        else:
+            (profile / 'hold-shortcut.txt').write_text('')
         if legacy_icon:
-            assert legacy_icon in ('PNG','ICO')
-            old=profile/'personal-icon.bin'
-            Image.new('RGBA',(64,64),'magenta').save(old,format=legacy_icon)
-            original=old.read_bytes()
+            assert legacy_icon in ('PNG','ICO','CORRUPT')
+            old=(legacy if precedence=='legacy-only' else profile)/'personal-icon.bin'
+            if precedence!='absent':
+                if legacy_icon=='CORRUPT': old.write_bytes(b'not a decodable icon')
+                else: Image.new('RGBA',(64,64),'magenta').save(old,format=legacy_icon)
+                original=old.read_bytes()
         demo=os.environ.get('STOLAS_DEMO_SOURCE')=='1'
         if demo:
             fixture=G.CreateWindowEx(0,'STATIC','Station radio',W.WS_OVERLAPPEDWINDOW,40,40,480,260,0,0,0,None)
@@ -121,6 +134,10 @@ def photograph(exe, out, desktop):
                 print(key,len(cs),sum(len(s.split()) for _,s in cs),flush=True)
             G.SetWindowPos(root,0,0,0,1020,660,W.SWP_NOACTIVATE|W.SWP_NOZORDER)
             shot('home');click('Choose source');shot('picker');click('Station radio' if demo else 'Entire PC audio')
+            if precedence:
+                chosen=legacy if precedence in ('absent','legacy-only') else profile
+                assert (chosen/'shortcut-source.txt').is_file()
+                assert not ((profile if chosen==legacy else legacy)/'shortcut-source.txt').exists()
             shot('selected')
             click('Reading view')
             text=next(h for h in children() if G.GetClassName(h).lower()=='edit' and G.GetWindowLong(h,W.GWL_STYLE)&W.ES_MULTILINE)
@@ -131,9 +148,18 @@ def photograph(exe, out, desktop):
             shot('selection')
             click('Settings');shot('settings')
             if any(label(h)=='Dictation' for h in children()):
-                click('Dictation');shot('dictation');click('Back')
+                click('Dictation');shot('dictation')
+                if precedence:
+                    texts={label(h) for h in children()}
+                    if precedence in ('absent','current-off'):
+                        assert {'Mode: Toggle' if precedence=='absent' else 'Mode: Hold','Shortcut off'} <= texts,texts
+                    else:
+                        assert {'F8','Mode: Hold'} <= texts and 'Shortcut off' not in texts,texts
+                        assert 'Hold in a text field' in texts or any(t.startswith('Shortcut unavailable:') for t in texts)
+                click('Back')
             click('Subtitle style');shot('style');click('Back')
-            assert not ({'App icon','Choose image','Use default'} & {label(h) for h in children()})
+            if os.environ.get('STOLAS_FIXTURE_BASELINE')!='1':
+                assert not ({'App icon','Choose image','Use default'} & {label(h) for h in children()})
             G.SetWindowPos(root,0,0,0,475,565,W.SWP_NOACTIVATE|W.SWP_NOZORDER);shot('settings-narrow')
             click('Translation: off');shot('translated-narrow')
             click('Captions');shot('captions-open');click('Hide strip')
@@ -145,7 +171,9 @@ def photograph(exe, out, desktop):
         finally:
             win32job.TerminateJobObject(job,0);win32event.WaitForSingleObject(proc,5000);job.Close()
             if demo:G.DestroyWindow(fixture)
-            if legacy_icon: assert old.read_bytes()==original
+            if legacy_icon:
+                if precedence=='absent':assert not old.exists()
+                else:assert old.read_bytes()==original
 
 
 if __name__=='__main__':

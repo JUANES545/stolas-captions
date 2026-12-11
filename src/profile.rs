@@ -17,6 +17,8 @@ fn select(root: &Path) -> Result<PathBuf> {
             "hold-shortcut.txt",
             "dictation-mode.txt",
             "phrase-start.txt",
+            // Historical profile marker only. Never open it or use its contents as artwork.
+            "personal-icon.bin",
             "shortcut-sounds.txt",
             "shortcut-source.txt",
             "indicator.txt",
@@ -41,18 +43,24 @@ mod tests {
         assert_eq!(select(&root)?, new);
         std::fs::create_dir(&old)?;
         std::fs::create_dir(&new)?;
-        std::fs::write(old.join("personal-icon.bin"), b"legacy")?;
-        assert_eq!(select(&root)?, new);
-        std::fs::write(old.join("dictation-mode.txt"), b"Toggle")?;
+        let marker = "personal-icon.bin";
+        std::fs::write(old.join(marker), b"not an image")?;
         assert_eq!(select(&root)?, old);
-        std::fs::write(new.join("hold-shortcut.txt"), b"F8")?;
-        assert_eq!(select(&root)?, new);
-        assert_eq!(std::fs::read(old.join("personal-icon.bin"))?, b"legacy");
-        std::fs::remove_file(old.join("dictation-mode.txt"))?;
-        for (dir, file) in [(old, "personal-icon.bin"), (new, "hold-shortcut.txt")] {
-            std::fs::remove_file(dir.join(file))?;
-            std::fs::remove_dir(dir)?;
+        std::fs::write(new.join(marker), b"also not an image")?;
+        for binding in ["", "Ctrl+Space"] {
+            std::fs::write(old.join("hold-shortcut.txt"), binding)?;
+            std::fs::write(old.join("dictation-mode.txt"), "Toggle")?;
+            assert_eq!(select(&root)?, new);
         }
+        std::fs::remove_file(new.join(marker))?;
+        assert_eq!(select(&root)?, old);
+        std::fs::remove_file(old.join(marker))?;
+        assert_eq!(select(&root)?, old);
+        std::fs::remove_file(old.join("dictation-mode.txt"))?;
+        std::fs::remove_file(old.join("hold-shortcut.txt"))?;
+        assert_eq!(select(&root)?, new);
+        std::fs::remove_dir(old)?;
+        std::fs::remove_dir(new)?;
         std::fs::remove_dir(root)?;
         Ok(())
     }

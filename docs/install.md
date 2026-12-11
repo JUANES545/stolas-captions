@@ -4,7 +4,9 @@ Download `StolasCaptions-0.17.0-Setup.exe` from the [release](https://github.com
 
 Close the app before upgrading. Setup installs per user, creates a Start menu entry and keeps existing preferences, including explicitly disabled shortcuts. It does not install a driver or start listening at login. Remove it through Windows Settings. If upgrading from *Window Transcriber*, a previous taskbar pin may keep its old label; unpin it and pin Stolas Captions from Start. Setup does not edit personal pins.
 
-**Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile. The app always uses its bundled icon. It ignores custom icons saved by older versions and leaves those files untouched.
+**Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
+
+**Next version (not 0.17.0):** The app will always use its bundled icon. An old icon file still counts when choosing between the Stolas Captions and Window Transcriber profiles, so upgrading does not change which shortcuts or settings apply. The app checks only whether the file exists; it does not open, display or delete it. The published 0.17.0 release still supports custom icons.
 
 | Symptom | What to check |
 |---|---|
