@@ -33,7 +33,7 @@ pub fn high_contrast() -> bool {
 pub struct Appearance {
     pub slider: Entity<SliderState>,
     pub opacity: u8,
-    pub strip: FloatingCaptions,
+    pub strip: std::rc::Rc<FloatingCaptions>,
     pub style: CaptionStyle,
     pub lines: u8,
     pub translating: bool,

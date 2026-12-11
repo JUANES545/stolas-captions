@@ -14,6 +14,8 @@ mod phrase_tests;
 #[cfg(test)]
 mod tests;
 mod wave;
+#[allow(unused_imports)]
+pub(crate) use wave::Level as AuthorizedLevel;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use destination::Destination;
@@ -224,6 +226,8 @@ struct State {
     prefixed: Vec<Weak<AtomicBool>>,
     panel: indicator::Options,
     level: wave::Level,
+    level_listener: Option<Arc<dyn Fn(wave::Level) + Send + Sync>>,
+    external_badge: Option<BadgeRoute>,
     placing: bool,
     recovery: recovery::Recovery,
     holds: VecDeque<Hold>,
@@ -549,6 +553,7 @@ impl Source {
             s.history.expire(now);
         }
         let mut level = s.level;
+        let mut fed = false;
         let meter = s.panel.wave && !s.placing;
         let clock = std::time::Instant::now();
         let mut clips = Vec::new();
@@ -564,6 +569,7 @@ impl Source {
                     let part = &bytes[from * 2..to * 2];
                     if meter && !h.closed {
                         level.packet(part, clock);
+                        fed = true;
                     }
                     if super::audio::has_signal(part) {
                         h.last_voice = *stamp + to as u64 * FRAME;
@@ -607,7 +613,17 @@ impl Source {
             !done
         });
         s.level = level;
-        (clips, std::mem::take(&mut s.notes))
+        let notify = if fed { s.level_listener.clone() } else { None };
+        let notes = std::mem::take(&mut s.notes);
+        drop(s);
+        if let Some(notify) = notify {
+            notify(level);
+        }
+        (clips, notes)
+    }
+    #[allow(dead_code)]
+    pub(crate) fn on_authorized_level(&self, f: impl Fn(wave::Level) + Send + Sync + 'static) {
+        self.0.lock().unwrap().level_listener = Some(Arc::new(f));
     }
 
     pub fn preview_clip(&self) -> Option<Clip> {
@@ -919,6 +935,33 @@ impl Drop for Com {
     }
 }
 
+#[derive(Clone)]
+struct BadgeRoute {
+    healthy: Arc<AtomicBool>,
+    send: Arc<dyn Fn(Option<isize>) + Send + Sync>,
+}
+#[allow(dead_code)]
+impl Source {
+    pub(crate) fn set_badge_renderer(
+        &self,
+        healthy: Arc<AtomicBool>,
+        send: impl Fn(Option<isize>) + Send + Sync + 'static,
+    ) {
+        self.0.lock().unwrap().external_badge = Some(BadgeRoute {
+            healthy,
+            send: Arc::new(send),
+        });
+    }
+}
+struct BadgeState(Option<BadgeRoute>, Option<isize>);
+impl Drop for BadgeState {
+    fn drop(&mut self) {
+        if let Some(route) = &self.0 {
+            (route.send)(None);
+        }
+    }
+}
+
 fn listen(
     binding: Binding,
     mode: Mode,
@@ -949,9 +992,21 @@ fn listen(
         hooks.0.push(hook);
     }
     binding.register()?;
-    let mut indicator = Indicator::new()
-        .map_err(|e| src.0.lock().unwrap().notes.push(e.to_string()))
-        .ok();
+    let mut routed = BadgeState(
+        src.0
+            .lock()
+            .unwrap()
+            .external_badge
+            .clone()
+            .filter(|r| r.healthy.load(Ordering::Acquire)),
+        None,
+    );
+    let native_badge = || Indicator::new().map_err(|e| src.note(e.to_string())).ok();
+    let mut indicator = if routed.0.is_none() {
+        native_badge()
+    } else {
+        None
+    };
     let (tx, rx) = mpsc::channel::<Delivery>();
     src.0.lock().unwrap().output = Some(tx);
     ready.send(Ok(()))?;
@@ -1142,16 +1197,33 @@ fn listen(
                 src.cue(true);
             }
         }
+        if routed
+            .0
+            .as_ref()
+            .is_some_and(|r| !r.healthy.load(Ordering::Acquire))
+        {
+            if let Some(route) = routed.0.take() {
+                (route.send)(None);
+            }
+            indicator = native_badge();
+        }
+        let next = entries.iter().rev().find_map(|e| {
+            phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
+                .map(|phase| (phase, e.target.field()))
+        });
+        if let Some(route) = &routed.0 {
+            let field = next.map(|(_, h)| h as isize);
+            if routed.1 != field {
+                routed.1 = field;
+                (route.send)(field);
+            }
+        }
         if let Some(badge) = indicator.as_mut() {
             let (options, level) = {
                 let s = src.0.lock().unwrap();
                 (s.panel, s.level)
             };
             badge.configure(options, level);
-            let next = entries.iter().rev().find_map(|e| {
-                phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
-                    .map(|phase| (phase, e.target.field()))
-            });
             if let Err(e) = badge.update(next) {
                 src.note(e.to_string());
                 indicator = None;

@@ -74,6 +74,8 @@ fn version_info() -> Vec<u8> {
 }
 
 fn main() {
+    // The alternate GPUI fixture crate also compiles the shared recovery module.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"fixtures\"))");
     println!("cargo:rerun-if-changed=assets/stolas/stolas.ico");
     let ico = include_bytes!("assets/stolas/stolas.ico");
     let mut res = Vec::new();

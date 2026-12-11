@@ -52,6 +52,45 @@ struct State {
 pub struct FloatingCaptions(Box<State>);
 
 impl FloatingCaptions {
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_name(&self) -> String {
+        self.0.accessible_text()
+    }
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_style(&self) -> (CaptionStyle, u8) {
+        (self.0.style.get(), self.0.lines.get())
+    }
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_height(&self) -> i32 {
+        let s = &self.0;
+        40 + s.font_points() * 2 * s.line_count() as i32
+            + if s.position.get().is_some() {
+                8 + renderer::secondary_points(s.style.get().size) as i32
+                    * 2
+                    * s.line_count() as i32
+            } else {
+                0
+            }
+    }
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_bgra(&self, w: i32, h: i32, dpi: i32) -> Result<Vec<u8>> {
+        let s = &self.0;
+        let (kind, text) = s.content();
+        let translated = s.translation.borrow();
+        let mut surface = Surface::render_pair(
+            w,
+            h,
+            dpi,
+            s.style.get(),
+            s.line_count(),
+            &text,
+            kind == "Live draft",
+            !s.locked.get(),
+            renderer::high_contrast(),
+            s.position.get().map(|pos| (pos, translated.as_str())),
+        )?;
+        Ok(surface.straight_bgra())
+    }
     #[cfg(test)]
     pub(crate) fn paint_count(&self) -> usize {
         self.0.paints.get()

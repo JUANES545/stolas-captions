@@ -23,15 +23,23 @@ use std::{
 use {crate::engine::Language, std::time::Duration};
 
 type Message = (Option<u64>, Update);
+mod dictation;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Read,
     Sources,
     Settings,
     Style,
+    Dictation,
+    Recovery,
 }
 
 pub struct Transcript {
+    overlay: Option<WindowHandle<crate::overlay::Overlay>>,
+    opening: bool,
+    native_strip: bool,
+    dictation: Option<dictation::Dictation>,
+    dedicated: bool,
     appearance: crate::appearance_settings::Appearance,
     _slider: Subscription,
     _translation: Task<()>,
@@ -84,7 +92,69 @@ impl Transcript {
             }))
     }
 
-    fn show_strip(&mut self, w: &Window) -> anyhow::Result<()> {
+    fn show_strip(&mut self, w: &Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        if let Some(handle) = self.overlay.take() {
+            handle.update(cx, |_, window, _| window.remove_window())?;
+            return Ok(());
+        }
+        if !self.native_strip {
+            if self.opening {
+                return Ok(());
+            }
+            let anchor = crate::appearance_settings::hwnd(w)?;
+            let owner = cx.entity();
+            let model = self.appearance.strip.clone();
+            let height = model.snapshot_height();
+            self.opening = true;
+            let bounds = WindowBounds::centered(None, size(px(744.), px(height as f32)), cx);
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(bounds),
+                    kind: WindowKind::PopUp,
+                    titlebar: None,
+                    show: false,
+                    focus: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                move |win, cx| cx.new(|cx| crate::overlay::Overlay::new(model, &owner, win, cx)),
+            );
+            cx.spawn(async move |weak, cx| {
+                let result = opening.await;
+                let _ = weak.update(cx, |s, cx| {
+                    s.opening = false;
+                    let result = result.and_then(|h| {
+                        let r = h.update(cx, |_, w, cx| {
+                            crate::overlay::reveal(
+                                w,
+                                anchor,
+                                height,
+                                s.appearance.strip.is_click_through(),
+                            )?;
+                            w.bounds_changed(cx);
+                            Ok::<_, anyhow::Error>(())
+                        })?;
+                        if let Err(e) = r {
+                            let _ = h.update(cx, |_, w, _| w.remove_window());
+                            return Err(e);
+                        }
+                        s.overlay = Some(h);
+                        Ok(())
+                    });
+                    if let Err(e) = result {
+                        s.native_strip = true;
+                        s.status = format!(
+                            "GPUI captions unavailable: {e}. Show captions uses the native strip."
+                        );
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return Ok(());
+        }
         if self.appearance.strip.is_visible() {
             self.appearance.strip.hide();
             Ok(())
@@ -104,13 +174,13 @@ impl Transcript {
             .child(Self::action(
                 cx,
                 "captions",
-                if a.strip.is_visible() {
+                if a.strip.is_visible() || self.overlay.is_some() {
                     "Hide captions"
                 } else {
                     "Show captions"
                 },
-                true,
-                |s, w, _| s.show_strip(w),
+                !self.opening,
+                |s, w, cx| s.show_strip(w, cx),
             ))
             .child(Self::action(
                 cx,
@@ -120,8 +190,13 @@ impl Transcript {
                 } else {
                     "Click-through"
                 },
-                a.strip.is_visible(),
-                |s, _, _| {
+                a.strip.is_visible() || self.overlay.is_some(),
+                |s, _, cx| {
+                    if let Some(h) = s.overlay {
+                        h.update(cx, |_, w, _| {
+                            crate::overlay::through(w, !s.appearance.strip.is_click_through())
+                        })??;
+                    }
                     s.appearance
                         .strip
                         .set_click_through(!s.appearance.strip.is_click_through())
@@ -265,6 +340,11 @@ impl Transcript {
             }
         });
         let mut this = Self {
+            overlay: None,
+            opening: false,
+            native_strip: std::env::args().any(|a| a == "--native-captions"),
+            dictation: None,
+            dedicated: false,
             appearance: crate::appearance_settings::Appearance::new(opacity, wake),
             _slider: slider,
             _translation: translation,
@@ -305,12 +385,42 @@ impl Transcript {
                 }
             }
         }
+        match dictation::Dictation::new(window, cx) {
+            Ok(d) => {
+                d.source.select(this.source.clone());
+                #[cfg(feature = "fixtures")]
+                if fixture && std::env::var_os("STOLAS_FIXTURE_RECOVERY").is_some() {
+                    d.source
+                        .fixture_unsent("First unsent fragment")
+                        .expect("fixture A");
+                    d.source
+                        .fixture_unsent("Second unsent fragment")
+                        .expect("fixture B");
+                }
+                this.dictation = Some(d);
+            }
+            Err(e) => this.status = format!("Dictation unavailable: {e:#}"),
+        }
         let weak = cx.weak_entity();
         if let Err(e) = this.appearance.load(window, cx) {
             this.status = format!("Cannot restore appearance: {e:#}");
         }
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |view, cx| {
+                if let Some(d) = &mut view.dictation {
+                    if let Err(e) = d.disarm() {
+                        view.status = e.to_string();
+                        cx.notify();
+                        return false;
+                    }
+                    if let Some(head) = d.source.recovery_head() {
+                        d.review = Some(head);
+                        view.page = Page::Recovery;
+                        view.status = head.warning().into();
+                        cx.notify();
+                        return false;
+                    }
+                }
                 if view.receiver.is_some() {
                     view.stop(cx);
                     false
@@ -327,6 +437,9 @@ impl Transcript {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_mode(false, window, cx);
+    }
+    fn start_mode(&mut self, dedicated: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.receiver.is_some() || (!self.fixture && self.source.is_none()) {
             return;
         }
@@ -337,6 +450,7 @@ impl Transcript {
             return;
         }
         self.stop = Default::default();
+        self.appearance.clear();
         self.boundary = Default::default();
         self.first = true;
         self.stopping = false;
@@ -349,6 +463,12 @@ impl Transcript {
             self.spoken.clone(),
         );
         let source = self.source.clone();
+        self.dedicated = dedicated;
+        let input = self
+            .dictation
+            .as_ref()
+            .map(|d| d.source.clone())
+            .unwrap_or_default();
         #[cfg(feature = "fixtures")]
         let fixture = self.fixture;
         std::thread::spawn(move || {
@@ -426,12 +546,11 @@ impl Transcript {
                 return;
             }
             let result = {
-                let input = Source::default();
-                input.continuous(true);
+                input.continuous(!dedicated);
                 let result = audio::run(
                     source.expect("source required at start"),
                     boundary,
-                    false,
+                    dedicated,
                     stop.clone(),
                     input.clone(),
                     spoken,
@@ -523,43 +642,7 @@ impl Transcript {
             Update::Text(text, paragraph, _)
             | Update::Incomplete(text, audio::CaptionStage::Final(paragraph)) => {
                 self.draft.clear();
-                if text.is_empty() {
-                    return;
-                }
-                self.edit.update(cx, |state, cx| {
-                    let end = state.text().len();
-                    let sep = if end == 0 {
-                        ""
-                    } else if self.first || paragraph {
-                        "\n\n"
-                    } else {
-                        " "
-                    };
-                    let selections = state.selections();
-                    let offset = state.scroll_offset();
-                    let height = f64::from(f32::from(state.input_bounds().size.height));
-                    let live = selections.iter().all(|(r, _)| r.is_empty())
-                        && state.content_height_f64() + state.scroll_y_f64() <= height + 1.;
-                    state.set_selected_range(end..end, cx);
-                    state.insert(format!("{sep}{text}"), window, cx);
-                    state.set_selections(selections, cx);
-                    if live {
-                        state.set_scroll_y_f64(-f64::from(i32::MAX), cx);
-                    } else {
-                        state.set_scroll_offset(offset, cx);
-                    }
-                    let new_end = end + sep.len() + text.len();
-                    if let Err(e) = self.reader.append(&format!("{sep}{text}")) {
-                        self.reader.close();
-                        self.status = e.to_string();
-                    }
-                    if self.first || paragraph || self.paragraphs.is_empty() {
-                        self.paragraphs.push(end + sep.len()..new_end);
-                    } else if let Some(last) = self.paragraphs.last_mut() {
-                        last.end = new_end;
-                    }
-                });
-                self.first = false;
+                self.append_confirmed(&text, paragraph, window, cx);
             }
             Update::Draft(text, _) | Update::Incomplete(text, audio::CaptionStage::Draft)
                 if !self.stopping =>
@@ -571,8 +654,20 @@ impl Transcript {
             {
                 self.status = text.into()
             }
-            Update::Finishing => self.stop(cx),
+            Update::Finishing => {
+                self.appearance.clear();
+                self.stopping = true;
+                self.draft.clear();
+                self.status = "Finishing buffered speech…".into();
+            }
             Update::Done(result) => {
+                if result.is_err() || !self.fixture {
+                    self.appearance.clear();
+                }
+                if let Some(d) = &self.dictation {
+                    d.source.finished();
+                }
+                self.dedicated = false;
                 self.receiver.take();
                 self.stopping = false;
                 self.draft.clear();
@@ -583,19 +678,76 @@ impl Transcript {
         }
     }
 
+    fn append_confirmed(
+        &mut self,
+        text: &str,
+        paragraph: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        self.edit.update(cx, |state, cx| {
+            let end = state.text().len();
+            let sep = if end == 0 {
+                ""
+            } else if self.first || paragraph {
+                "\n\n"
+            } else {
+                " "
+            };
+            let selections = state.selections();
+            let offset = state.scroll_offset();
+            let height = f64::from(f32::from(state.input_bounds().size.height));
+            let live = selections.iter().all(|(r, _)| r.is_empty())
+                && state.content_height_f64() + state.scroll_y_f64() <= height + 1.;
+            let suffix = format!("{sep}{text}");
+            state.set_selected_range(end..end, cx);
+            state.insert(suffix.clone(), window, cx);
+            state.set_selections(selections, cx);
+            if live {
+                state.set_scroll_y_f64(-f64::from(i32::MAX), cx);
+            } else {
+                state.set_scroll_offset(offset, cx);
+            }
+            if let Err(e) = self.reader.append(&suffix) {
+                self.reader.close();
+                self.status = e.to_string();
+            }
+            if self.first || paragraph || self.paragraphs.is_empty() {
+                self.paragraphs.push(end + sep.len()..end + suffix.len());
+            } else if let Some(last) = self.paragraphs.last_mut() {
+                last.end = end + suffix.len();
+            }
+        });
+        self.first = false;
+    }
+
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.appearance.clear();
         self.stop.store(true, Ordering::Release);
         self.stopping = true;
         self.draft.clear();
         self.status = "Finishing buffered speech…".into();
+        if let Some(d) = &mut self.dictation {
+            d.source.continuous(false);
+            if let Err(e) = d.disarm() {
+                self.status = e.to_string();
+            }
+        }
         cx.notify();
     }
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.appearance.clear();
         self.reader.close();
-        self.boundary
-            .store(crate::hold_to_type::clock(), Ordering::Release);
+        if !self.dedicated {
+            let cut = crate::hold_to_type::clock();
+            if let Some(d) = &self.dictation {
+                d.source.clear_history(cut);
+            }
+            self.boundary.store(cut, Ordering::Release);
+        }
         self.edit.update(cx, |s, cx| s.set_value("", window, cx));
         self.paragraphs.clear();
         self.hovered = None;
@@ -655,6 +807,9 @@ impl Transcript {
             self.status = format!("Could not save source: {e}");
         } else {
             self.source = Some(source);
+            if let Some(d) = &self.dictation {
+                d.source.select(self.source.clone());
+            }
             self.page = Page::Read;
             self.status = "Ready".into();
         }
@@ -798,6 +953,8 @@ impl Render for Transcript {
             Page::Sources => "Audio source",
             Page::Settings => "Settings",
             Page::Style => "Subtitle style",
+            Page::Dictation => "Dictation",
+            Page::Recovery => "Review dictation",
         };
         root = root.child(
             div()
@@ -818,11 +975,17 @@ impl Render for Transcript {
                         .label("Back")
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.check_source();
-                            s.page = if s.page == Page::Style {
-                                Page::Settings
-                            } else {
-                                Page::Read
-                            };
+                            if let Some(d) = &mut s.dictation {
+                                d.cancel_place();
+                                d.review = None;
+                            }
+                            s.page =
+                                if matches!(s.page, Page::Style | Page::Dictation | Page::Recovery)
+                                {
+                                    Page::Settings
+                                } else {
+                                    Page::Read
+                                };
                             cx.notify();
                         }))
                 } else {
@@ -1004,6 +1167,32 @@ impl Render for Transcript {
                     );
                 }
             }
+            Page::Dictation => {
+                root = root.child(self.dict_controls(cx));
+            }
+            Page::Recovery => {
+                if let Some(head) = self.dictation.as_ref().and_then(|d| d.review) {
+                    root = root.child(head.kind.warning()).child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(Self::action(
+                                cx,
+                                "add-recovered",
+                                "Add to Transcript",
+                                true,
+                                move |s, w, cx| s.resolve_fragment(head, true, w, cx),
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "discard-recovered",
+                                "Discard fragment",
+                                true,
+                                move |s, w, cx| s.resolve_fragment(head, false, w, cx),
+                            )),
+                    );
+                }
+            }
             Page::Style => {
                 use crate::floating_captions::{CaptionShadow, CaptionStyle};
                 let style = self.appearance.style;
@@ -1094,6 +1283,41 @@ impl Render for Transcript {
                     );
             }
             Page::Settings => {
+                let head = self
+                    .dictation
+                    .as_ref()
+                    .and_then(|d| d.source.recovery_head());
+                root = root.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(Self::action(
+                            cx,
+                            "dictation",
+                            "Dictation",
+                            self.dictation.is_some(),
+                            |s, _, _| {
+                                s.page = Page::Dictation;
+                                Ok(())
+                            },
+                        ))
+                        .child(Self::action(
+                            cx,
+                            "recovery",
+                            head.map_or_else(
+                                || "Review dictation".to_owned(),
+                                |h| format!("Review dictation ({})", h.count),
+                            ),
+                            head.is_some(),
+                            move |s, _, _| {
+                                if let Some(d) = &mut s.dictation {
+                                    d.review = head;
+                                    s.page = Page::Recovery;
+                                }
+                                Ok(())
+                            },
+                        )),
+                );
                 let hc = crate::appearance_settings::high_contrast();
                 root = root
                     .child(

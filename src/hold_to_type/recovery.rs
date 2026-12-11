@@ -178,6 +178,18 @@ impl Drop for Fragment {
 }
 
 impl Source {
+    // This shared module also builds inside the separate GPUI fixture crate.
+    #[cfg(feature = "fixtures")]
+    pub(crate) fn fixture_unsent(&self, words: &str) -> Result<()> {
+        let fragment = self
+            .0
+            .lock()
+            .unwrap()
+            .recovery
+            .stage(self, words.into(), false)?;
+        drop(fragment);
+        Ok(())
+    }
     #[cfg(test)]
     pub(super) fn stage(&self, words: &str, provisional: bool) -> Result<Fragment> {
         self.0

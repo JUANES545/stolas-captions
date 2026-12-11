@@ -17,6 +17,7 @@ mod floating_captions;
 #[path = "../../src/hold_to_type/mod.rs"]
 mod hold_to_type;
 mod native_reader;
+mod overlay;
 #[allow(dead_code)]
 #[path = "../../src/palette.rs"]
 mod palette;
@@ -30,8 +31,6 @@ mod preferences;
 #[path = "../../src/preview.rs"]
 mod preview;
 mod previews;
-#[allow(dead_code)]
-#[path = "../../src/profile.rs"]
 mod profile;
 #[allow(dead_code)]
 #[path = "../../src/targets.rs"]
@@ -39,6 +38,7 @@ mod targets;
 mod transcript;
 #[path = "../../src/translation.rs"]
 mod translation;
+mod waveform;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;

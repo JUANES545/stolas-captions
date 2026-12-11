@@ -45,7 +45,15 @@ def verify(exe, out, desktop):
             review=os.environ.get("STOLAS_FIXTURE_VIEW")=="review"
             picker=os.environ.get("STOLAS_FIXTURE_VIEW")=="picker"
             asr=os.environ.get("STOLAS_FIXTURE_VIEW")=="pcm"
-            if not (review or picker or asr): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            static=os.environ.get("STOLAS_FIXTURE_VIEW")=="static"
+            wave=static or os.environ.get("STOLAS_FIXTURE_VIEW")=="wave"
+            if static:
+                folder=Path(tmp)/"StolasCaptions-GPUI-preview";folder.mkdir()
+                (folder/"indicator.txt").write_text("false auto")
+            recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
+            if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
+            if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
+            if not (review or picker or asr or wave or recovery): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker:
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
@@ -65,6 +73,67 @@ def verify(exe, out, desktop):
                 return root.FindFirst(4, uia.CreatePropertyCondition(mod.UIA_NamePropertyId, name))
             def invoke(name):
                 wait(lambda: find(name)).GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+            if wave:
+                def badge_hwnd():
+                    hits=[]
+                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Dictation indicator" and gui.IsWindowVisible(h) else None,None)
+                    return hits[0] if hits else None
+                badge=wait(badge_hwnd)
+                assert gui.GetClassName(badge)=="Zed::Window"
+                first=image_of(badge); first.save(out/"badge-first.png")
+                data["badge_size"]=first.size
+                data["first_colors"]=sorted(first.getcolors(first.width*first.height),reverse=True)[:6]
+                def measure():
+                    im=image_of(badge); pts=[(x,y) for y in range(im.height) for x in range(im.width) if (lambda p:p[0]>175 and p[0]>p[1]+35)(im.getpixel((x,y)))]
+                    if not pts:return None
+                    height=max(y for _,y in pts)-min(y for _,y in pts)+1
+                    if height>5 and not (out/"badge-active.png").exists(): im.save(out/"badge-active.png")
+                    return (len(pts),height)
+                quiet=wait(measure)
+                data["quiet_ink_pixels"],data["quiet_height"]=quiet
+                assert quiet[0]>=40 and quiet[1]<=4
+                def luminance(rgb):
+                    s=[c/255 for c in rgb]
+                    return sum(v*k for v,k in zip([c/12.92 if c<=.04045 else ((c+.055)/1.055)**2.4 for c in s],[.2126,.7152,.0722]))
+                colors=image_of(badge).getcolors(100000)
+                fg=max((n,rgb) for n,rgb in colors if rgb[0]>175 and rgb[0]>rgb[1]+35)[1]
+                bg=max(colors)[1]
+                data["quiet_contrast"]=(luminance(fg)+.05)/(luminance(bg)+.05)
+                assert data["quiet_contrast"]>=3
+                if static:
+                    time.sleep(2.5)
+                    assert measure()==quiet
+                    data["static_unchanged_under_pcm"]=True
+                    return
+                motion=wait(lambda: (v if v and v[1]>5 else None) if (v:=measure()) else None)
+                data["animated_height"]=motion[1]
+                frames=out/"frames.txt"
+                wait(frames.is_file,12)
+                times=[int(t) for t in frames.read_text().splitlines()]
+                assert len(times)>2,times
+                stamp=frames.stat().st_mtime_ns
+                time.sleep(1)
+                assert frames.stat().st_mtime_ns==stamp
+                assert measure()==quiet
+                data.update(frames=len(times),span_ms=(times[-1]-times[0])/1000,mean_fps=(len(times)-1)*1e6/(times[-1]-times[0]),idle_seconds=1)
+                return
+            if recovery:
+                wait(lambda:find("Stopped"))
+                invoke("Settings");invoke("Dictation")
+                invoke("Mode: Hold");wait(lambda:find("Mode: Toggle"))
+                invoke("Include phrase start: off");wait(lambda:find("Include phrase start: on"))
+                invoke("Shortcut sounds: on");wait(lambda:find("Shortcut sounds: off"))
+                assert not find("Arm shortcut").CurrentIsEnabled
+                invoke("Back");invoke("Review dictation (2)");invoke("Add to Transcript")
+                wait(lambda:find("Review dictation (1)"))
+                gui.PostMessage(hwnd,W.WM_CLOSE,0,0)
+                wait(lambda:find("Discard fragment"))
+                invoke("Discard fragment");invoke("Back")
+                text=wait(lambda:find("Confirmed transcript")).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                assert text.count("First unsent fragment")==1 and "Second unsent fragment" not in text
+                data["recovery"]="A appended once; close kept B; user discarded B"
+                data["hotkey_test"]="No binding registered and no editor injection"
+                return
             if asr:
                 wait(lambda:find("Stopped"),65)
                 editor=wait(lambda:find("Confirmed transcript"))
@@ -83,7 +152,7 @@ def verify(exe, out, desktop):
                 invoke("Previous");wait(lambda:find(names[1]))
                 data["paging"]=True
                 invoke(names[1]); wait(lambda:find(names[1]))
-                path=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
+                path=Path(tmp)/"StolasCaptions-GPUI-preview"/"shortcut-source.txt"
                 wait(path.is_file)
                 saved=path.read_text().split()
                 assert saved[:2]==["window",str(os.getpid())] and int(saved[3])==twins[1]
@@ -138,26 +207,55 @@ def verify(exe, out, desktop):
                 gui.PostMessage(edit,W.WM_KEYDOWN,W.VK_ESCAPE,1)
                 wait(lambda:not gui.IsWindow(reader));data["native_reader_reversible"]=True
                 slider=wait(lambda:find("Window opacity")).GetCurrentPattern(mod.UIA_RangeValuePatternId).QueryInterface(mod.IUIAutomationRangeValuePattern)
-                slider.SetValue(85);wait(lambda:(Path(tmp)/"StolasCaptions"/"main-opacity.txt").is_file())
-                assert (Path(tmp)/"StolasCaptions"/"main-opacity.txt").read_text().strip()=="85"
+                slider.SetValue(85);wait(lambda:(Path(tmp)/"StolasCaptions-GPUI-preview"/"main-opacity.txt").is_file())
+                assert (Path(tmp)/"StolasCaptions-GPUI-preview"/"main-opacity.txt").read_text().strip()=="85"
                 invoke("Reset to 100%");wait(lambda:slider.CurrentValue==100)
                 data["opacity"]="85 -> 100"
-                invoke("Subtitle style");invoke("Larger");wait(lambda:(Path(tmp)/"StolasCaptions"/"caption-style.txt").is_file())
+                invoke("Subtitle style");invoke("Larger");wait(lambda:(Path(tmp)/"StolasCaptions-GPUI-preview"/"caption-style.txt").is_file())
                 invoke("Restore defaults");invoke("Back")
+                prior_foreground=gui.GetForegroundWindow()
                 invoke("Show captions")
                 def strip():
                     hits=[]
-                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetClassName(h)=="StolasCaptions.FloatingCaptions" and gui.IsWindowVisible(h) else None,None)
+                    gui.EnumWindows(lambda h,_:hits.append(h) if h!=hwnd and win32process.GetWindowThreadProcessId(h)[1]==pid and ("Confirmed:" in gui.GetWindowText(h) or gui.GetClassName(h)=="StolasCaptions.FloatingCaptions") and gui.IsWindowVisible(h) else None,None)
                     return hits[0] if hits else None
                 overlay=wait(strip)
+                data["overlay_class"]=gui.GetClassName(overlay)
+                assert gui.GetForegroundWindow()==prior_foreground and gui.GetForegroundWindow()!=overlay
+                assert gui.GetWindowLong(overlay,W.GWL_EXSTYLE)&0x08000000
+                assert gui.SendMessage(overlay,W.WM_MOUSEACTIVATE,hwnd,0)==3
                 invoke("Click-through")
                 wait(lambda:gui.GetWindowLong(overlay,W.GWL_EXSTYLE)&W.WS_EX_TRANSPARENT)
+                l,t,r,b=gui.GetWindowRect(overlay)
+                under=gui.CreateWindowEx(0,"BUTTON","Synthetic hit target",W.WS_POPUP|W.BS_PUSHBUTTON,l,t,r-l,b-t,0,0,0,None)
+                gui.SetWindowPos(under,overlay,l,t,r-l,b-t,W.SWP_NOACTIVATE|W.SWP_SHOWWINDOW)
+                pt=((l+r)//2,(t+b)//2)
+                hit=gui.WindowFromPoint(pt)
+                data["click_through_hit_underlying"]=hit==under
+                data["hit_while_shown"]=hex(hit)
+                data["overlay_rect"]=[l,t,r,b]
+                packed=(pt[0]&65535)|((pt[1]&65535)<<16)
+                data["hit_test_response"]=gui.SendMessage(overlay,W.WM_NCHITTEST,0,packed)
+                assert data["hit_test_response"]==-1
                 invoke("Translation: off")
                 translated=wait(lambda:gui.GetWindowText(overlay) if "Translation: " in gui.GetWindowText(overlay) else None,20)
                 data["translated_below"]=translated
                 invoke("Below")
                 wait(lambda:gui.GetWindowText(overlay).find("Translation: ")<gui.GetWindowText(overlay).find("Confirmed:") if "Confirmed:" in gui.GetWindowText(overlay) else False)
+                caption_pixels=image_of(overlay)
+                data["translated_size"]=[caption_pixels.width,caption_pixels.height]
+                assert abs(caption_pixels.width-(r-l))<8, "translation unexpectedly widened the popup"
+                colors=caption_pixels.getcolors(caption_pixels.width*caption_pixels.height)
+                data["overlay_light_pixels"]=sum(n for n,v in colors if min(v)>170)
+                caption_pixels.save(out/"floating-captions.png")
+                assert data["overlay_light_pixels"]>20, "caption text did not paint"
                 invoke("Hide captions")
+                wait(lambda:not gui.IsWindow(overlay) or not gui.IsWindowVisible(overlay))
+                reference=gui.WindowFromPoint(pt)
+                data["baseline_hit_without_overlay"]=hex(reference)
+                if reference==under: assert hit==under
+                else: assert hit==reference, "hit changed but did not reach underlying control"
+                gui.DestroyWindow(under)
                 data["native_strip_closed"]=True
                 return
             wait(lambda: find("Waiting for tail"), 25)

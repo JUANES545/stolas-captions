@@ -1,0 +1,445 @@
+use super::*;
+use crate::hold_to_type::{
+    Controller, Mode, RecoveryHead, RecoveryKind,
+    indicator::{Indicator, Options},
+};
+use anyhow::{Context as _, Result, ensure};
+use gpui_kit::component::input::{Input, InputState};
+
+pub(super) struct Dictation {
+    badge: Option<WindowHandle<crate::waveform::Badge>>,
+    latest_field: Arc<Mutex<Option<isize>>>,
+    target_field: Option<isize>,
+    opening: bool,
+    healthy: Arc<AtomicBool>,
+    pub wave: Entity<crate::waveform::Wave>,
+    controller: Controller,
+    pub source: Source,
+    pub armed: bool,
+    sound: bool,
+    phrase: bool,
+    panel: Options,
+    placing: Option<Indicator>,
+    binding: Entity<InputState>,
+    pub review: Option<RecoveryHead>,
+    _notifications: Task<()>,
+}
+impl Dictation {
+    pub fn new(window: &mut Window, cx: &mut Context<Transcript>) -> Result<Self> {
+        let controller = Controller::open()?; // Opening does not register a binding.
+        let source = controller.source();
+        let sound = crate::preferences::sound_enabled()?;
+        let phrase = crate::preferences::phrase_start()?;
+        let panel = Options::load()?;
+        source.mute(!sound);
+        source.include_start(phrase);
+        source.panel(panel, false);
+        let binding = cx.new(|cx| InputState::new(window, cx).default_value(controller.binding()));
+        let (wake, rx) = async_channel::bounded(1);
+        let latest_field = Arc::new(Mutex::new(None));
+        let healthy = Arc::new(AtomicBool::new(true));
+        if !std::env::args().any(|a| a == "--native-captions") {
+            let latest = latest_field.clone();
+            let notice = wake.clone();
+            let notify = move |field| {
+                *latest.lock().expect("indicator field") = field;
+                let _ = notice.try_send(());
+            };
+            #[cfg(feature = "fixtures")]
+            if std::env::args().any(|a| a == "--fixture")
+                && std::env::var_os("STOLAS_FIXTURE_WAVE").is_some()
+            {
+                let anchor = crate::appearance_settings::hwnd(window)? as isize;
+                let send = notify.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(450));
+                    send(Some(anchor));
+                    std::thread::sleep(Duration::from_secs(8));
+                    send(None);
+                });
+            }
+            source.set_badge_renderer(healthy.clone(), notify);
+        }
+        source.setup(move || {
+            let _ = wake.try_send(());
+        });
+        let view = cx.weak_entity();
+        let notifications = window.spawn(cx, async move |async_cx| {
+            while rx.recv().await.is_ok() {
+                if !matches!(
+                    async_cx.update(|window, cx| view.update(cx, |s, cx| {
+                        s.sync_badge(cx);
+                        let Some(d) = s.dictation.as_ref() else {
+                            return;
+                        };
+                        let (requested, notes) = d.source.events();
+                        let run = requested && d.armed && s.receiver.is_none();
+                        if let Some(head) = d.source.recovery_head() {
+                            s.status = head.warning().into();
+                        } else if let Some(note) = notes.last() {
+                            s.status = note.clone();
+                        }
+                        if run {
+                            s.start_mode(true, window, cx);
+                        }
+                        cx.notify();
+                    })),
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            badge: None,
+            latest_field,
+            target_field: None,
+            opening: false,
+            healthy,
+            wave: cx.new(|cx| crate::waveform::Wave::new(&source, cx)),
+            controller,
+            source,
+            armed: false,
+            sound,
+            phrase,
+            panel,
+            placing: None,
+            binding,
+            review: None,
+            _notifications: notifications,
+        })
+    }
+    pub fn disarm(&mut self) -> Result<()> {
+        if self.armed {
+            self.controller.arm(false)?;
+            self.armed = false;
+        }
+        Ok(())
+    }
+    pub fn cancel_place(&mut self) {
+        self.placing.take();
+        self.source.panel(self.panel, false);
+    }
+}
+
+impl Transcript {
+    fn sync_badge(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &mut self.dictation else { return };
+        let field = *d.latest_field.lock().expect("indicator field");
+        if field == d.target_field && (d.badge.is_some() || d.opening || field.is_none()) {
+            return;
+        }
+        d.target_field = field;
+        if let Some(h) = d.badge.take() {
+            let _ = h.update(cx, |_, w, _| w.remove_window());
+        }
+        let Some(field) = field else { return };
+        if d.opening {
+            return;
+        }
+        d.opening = true;
+        d.wave.update(cx, |w, cx| {
+            w.enabled = d.panel.wave;
+            cx.notify();
+        });
+        let wave = d.wave.clone();
+        let owner = cx.entity();
+        let bounds = WindowBounds::centered(None, size(px(80.), px(44.)), cx);
+        let opened = cx.open_window(
+            WindowOptions {
+                kind: WindowKind::PopUp,
+                // This display never takes focus. Only a voiced, animated hold requests frames.
+                inactive_frame_interval: None,
+                titlebar: None,
+                show: false,
+                focus: false,
+                window_bounds: Some(bounds),
+                window_background: WindowBackgroundAppearance::Transparent,
+                is_resizable: false,
+                is_minimizable: false,
+                ..Default::default()
+            },
+            move |w, cx| {
+                w.set_window_title("Dictation indicator");
+                cx.new(|cx| crate::waveform::Badge::new(wave, &owner, w, cx))
+            },
+        );
+        cx.spawn(async move |weak, cx| {
+            let result = opened.await;
+            let _ = weak.update(cx, |s, cx| {
+                let Some(d) = &mut s.dictation else { return };
+                d.opening = false;
+                let r = result.and_then(|h| {
+                    let desired = *d.latest_field.lock().expect("indicator field");
+                    if desired != Some(field) {
+                        h.update(cx, |_, w, _| w.remove_window())?;
+                        d.target_field = None;
+                        return Ok(());
+                    }
+                    let r = h.update(cx, |_, w, cx| {
+                        crate::overlay::reveal_badge(w, field, d.panel.position)?;
+                        w.bounds_changed(cx);
+                        Ok::<_, anyhow::Error>(())
+                    })?;
+                    if let Err(e) = r {
+                        let _ = h.update(cx, |_, w, _| w.remove_window());
+                        return Err(e);
+                    }
+                    d.badge = Some(h);
+                    Ok(())
+                });
+                if let Err(e) = r {
+                    d.healthy.store(false, Ordering::Release);
+                    *d.latest_field.lock().expect("indicator field") = None;
+                    s.status = format!("Using native indicator: {e}");
+                }
+                s.sync_badge(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn dict(&mut self) -> Result<&mut Dictation> {
+        self.dictation.as_mut().context("Dictation unavailable")
+    }
+    pub(super) fn dict_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(d) = &self.dictation else {
+            return div().child("Dictation unavailable").into_any_element();
+        };
+        let idle = self.receiver.is_none();
+        div()
+            .id("dictation-controls")
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                Input::new(&d.binding)
+                    .aria_label("Shortcut binding")
+                    .disabled(d.armed),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(Self::action(
+                        cx,
+                        "save-shortcut",
+                        "Save shortcut",
+                        !d.armed,
+                        |s, _, cx| {
+                            let d = s.dict()?;
+                            d.controller.configure(d.binding.read(cx).value().trim())
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "use-f8",
+                        "Use F8",
+                        !d.armed,
+                        |s, w, cx| {
+                            let d = s.dict()?;
+                            d.controller.configure("F8")?;
+                            d.binding.update(cx, |b, cx| b.set_value("F8", w, cx));
+                            Ok(())
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "mode",
+                        format!("Mode: {}", d.controller.mode().label()),
+                        !d.armed,
+                        |s, _, _| {
+                            let d = s.dict()?;
+                            d.controller.set_mode(match d.controller.mode() {
+                                Mode::Hold => Mode::Toggle,
+                                Mode::Toggle => Mode::Hold,
+                            })
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "arm",
+                        if d.armed {
+                            "Disarm shortcut"
+                        } else {
+                            "Arm shortcut"
+                        },
+                        d.armed || (!self.fixture && self.source.is_some() && d.placing.is_none()),
+                        |s, _, _| {
+                            let source = s.source.clone();
+                            let d = s.dict()?;
+                            if d.armed {
+                                d.disarm()?
+                            } else {
+                                ensure!(
+                                    source.as_ref().is_some_and(|s| s.window_present()),
+                                    "Choose an available audio source"
+                                );
+                                d.source.select(source);
+                                d.controller.arm(true)?;
+                                d.armed = true;
+                            }
+                            Ok(())
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(Self::action(
+                        cx,
+                        "sounds",
+                        format!("Shortcut sounds: {}", if d.sound { "on" } else { "off" }),
+                        true,
+                        |s, _, _| {
+                            let d = s.dict()?;
+                            let on = !d.sound;
+                            crate::preferences::save_sound(on)?;
+                            d.sound = on;
+                            d.source.mute(!on);
+                            Ok(())
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "test-sound",
+                        "Test sound",
+                        d.sound,
+                        |s, _, _| s.dict()?.source.preview_sounds(),
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "phrase",
+                        format!(
+                            "Include phrase start: {}",
+                            if d.phrase { "on" } else { "off" }
+                        ),
+                        true,
+                        |s, _, _| {
+                            let d = s.dict()?;
+                            let on = !d.phrase;
+                            if !on {
+                                d.source.include_start(false);
+                                d.phrase = false;
+                            }
+                            crate::preferences::save_phrase_start(on)?;
+                            d.phrase = on;
+                            d.source.include_start(on);
+                            Ok(())
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(Self::action(
+                        cx,
+                        "wave",
+                        format!("Wave: {}", if d.panel.wave { "on" } else { "off" }),
+                        true,
+                        |s, _, _| {
+                            let d = s.dict()?;
+                            let mut opt = d.panel;
+                            opt.wave = !opt.wave;
+                            opt.save()?;
+                            d.panel = opt;
+                            d.source.panel(opt, d.placing.is_some());
+                            Ok(())
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "move",
+                        if d.placing.is_some() {
+                            "Save position"
+                        } else {
+                            "Move indicator"
+                        },
+                        idle && !d.armed,
+                        |s, w, _| {
+                            let d = s.dict()?;
+                            if let Some(p) = &d.placing {
+                                let mut opt = d.panel;
+                                opt.position = Some(p.position()?);
+                                opt.save()?;
+                                d.panel = opt;
+                                d.cancel_place();
+                            } else {
+                                d.placing = Some(Indicator::reposition(
+                                    crate::appearance_settings::hwnd(w)?,
+                                    d.panel,
+                                )?);
+                                d.source.panel(d.panel, true);
+                            }
+                            Ok(())
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "cancel-move",
+                        "Cancel move",
+                        d.placing.is_some(),
+                        |s, _, _| {
+                            s.dict()?.cancel_place();
+                            Ok(())
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "auto-pos",
+                        "Automatic position",
+                        d.panel.position.is_some() && d.placing.is_none(),
+                        |s, _, _| {
+                            let d = s.dict()?;
+                            let mut opt = d.panel;
+                            opt.position = None;
+                            opt.save()?;
+                            d.panel = opt;
+                            d.source.panel(opt, false);
+                            Ok(())
+                        },
+                    )),
+            )
+            .into_any_element()
+    }
+    pub(super) fn resolve_fragment(
+        &mut self,
+        head: RecoveryHead,
+        append: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let src = self.dict()?.source.clone();
+        let resolved = src.resolve_recovery(head.id, |words| {
+            if append {
+                let text = if head.kind == RecoveryKind::PartialDraft {
+                    format!("Partial draft: {words}")
+                } else {
+                    words.to_owned()
+                };
+                self.append_confirmed(&text, true, window, cx);
+            }
+            true
+        });
+        self.dict()?.review = None;
+        self.page = Page::Settings;
+        ensure!(
+            resolved == Some(true),
+            "Fragment changed; review the current fragment"
+        );
+        self.status = if append {
+            "Added to Transcript. The editor was not changed."
+        } else {
+            "Fragment discarded. The editor was not changed."
+        }
+        .into();
+        Ok(())
+    }
+}

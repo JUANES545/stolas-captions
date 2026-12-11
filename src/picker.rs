@@ -1,20 +1,19 @@
 use crate::{
     App,
     appearance::hwnd,
-    picker_preview::{register, shape, Thumbnail},
+    picker_preview::{Thumbnail, register, shape},
     targets::{self, AudioSource, Target},
 };
 use std::{
     cell::{Cell, RefCell},
     time::Instant,
 };
-use windows_sys::Win32::{
-    Foundation::{HWND, RECT, SIZE},
-    UI::WindowsAndMessaging::*,
-};
+use windows_sys::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 
 #[cfg(test)]
 use crate::picker_preview::fit;
+#[cfg(test)]
+use windows_sys::Win32::Foundation::SIZE;
 #[derive(Default)]
 pub struct Picker {
     pub open: Cell<bool>,

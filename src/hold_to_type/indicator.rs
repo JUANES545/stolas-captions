@@ -85,7 +85,7 @@ impl Options {
         )
     }
 }
-fn placement(work: RECT, pos: Option<(u16, u16)>, dpi: i32) -> RECT {
+pub(crate) fn placement(work: RECT, pos: Option<(u16, u16)>, dpi: i32) -> RECT {
     let margin = px(16, dpi);
     let w = px(80, dpi).min(work.right - work.left);
     let h = px(44, dpi).min(work.bottom - work.top);
