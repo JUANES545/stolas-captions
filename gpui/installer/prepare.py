@@ -30,7 +30,7 @@ def main():
         sources[name]=file
     count=collect(root,build/"GpuiNotices")
     for file in (build/"GpuiNotices").iterdir():sources["licenses/GPUI/"+file.name]=file
-    sources.update({"StolasTranscript.exe":exe,"Preview-README.md":root/"gpui/README.md","licenses/Stolas-third-party.md":root/"docs/third-party.md"})
+    sources.update({"StolasTranscript.exe":exe,"Preview-README.md":root/"gpui/README.md","Input-and-accessibility.md":root/"gpui/input-accessibility.md","licenses/Stolas-third-party.md":root/"docs/third-party.md"})
     # Compile a closed, exact list; never include *.dll or a recursive input tree.
     checks={name:digest(path) for name,path in sorted(sources.items())}
     checks_file=build/"payload-sha256.json"
