@@ -497,6 +497,14 @@ mod tests {
                     ) != 0
                 );
                 let active = GetActiveWindow();
+                use windows::Win32::{
+                    System::Com::*,
+                    UI::Accessibility::{CUIAutomation, IUIAutomation},
+                };
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+                let _apartment = super::super::Com;
+                let uia: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
                 for _ in 0..3 {
                     let phase = Phase::Listening;
                     b.update(Some((phase, field)))?;
@@ -518,6 +526,12 @@ mod tests {
                     let mut label = [0; 32];
                     let n = GetWindowTextW(b.hwnd, label.as_mut_ptr(), 32);
                     ensure!(String::from_utf16_lossy(&label[..n as usize]) == phase.label());
+                    let element =
+                        uia.ElementFromHandle(windows::Win32::Foundation::HWND(b.hwnd))?;
+                    ensure!(
+                        element.CurrentName()?.to_string() == "Dictation indicator"
+                            && !element.CurrentHasKeyboardFocus()?.as_bool()
+                    );
                     b.update(None)?;
                     ensure!(IsWindowVisible(b.hwnd) == 0 && GetActiveWindow() == active);
                 }
