@@ -31,9 +31,15 @@ def photograph(exe, out, desktop):
     user.SetProcessDPIAware()
     job = win32job.CreateJobObject(None, desktop+"App")
     with tempfile.TemporaryDirectory() as tmp:
-        profile = Path(tmp) / 'StolasCaptions'
+        legacy_icon=os.environ.get('STOLAS_FIXTURE_LEGACY_ICON')
+        profile = Path(tmp) / ('WindowTranscriber' if legacy_icon else 'StolasCaptions')
         profile.mkdir()
         (profile / 'hold-shortcut.txt').write_text('')
+        if legacy_icon:
+            assert legacy_icon in ('PNG','ICO')
+            old=profile/'personal-icon.bin'
+            Image.new('RGBA',(64,64),'magenta').save(old,format=legacy_icon)
+            original=old.read_bytes()
         demo=os.environ.get('STOLAS_DEMO_SOURCE')=='1'
         if demo:
             fixture=G.CreateWindowEx(0,'STATIC','Station radio',W.WS_OVERLAPPEDWINDOW,40,40,480,260,0,0,0,None)
@@ -47,6 +53,28 @@ def photograph(exe, out, desktop):
                 assert time.monotonic() < limit, 'No fixture window'
                 time.sleep(.05)
             root = roots[0]
+            if legacy_icon:
+                # Compare both window icon slots with resource 1, never desktop pixels.
+                module=win32api.LoadLibraryEx(exe,0,2)
+                try:
+                    for slot,side in [(0,16),(1,48)]:
+                        side=(side*user.GetDpiForWindow(root)+48)//96
+                        expected=G.LoadImage(module,1,W.IMAGE_ICON,side,side,W.LR_SHARED)
+                        actual=G.SendMessage(root,0x7F,slot,0)
+                        assert expected and actual
+                        ref=G.GetDC(root); dc=win32ui.CreateDCFromHandle(ref)
+                        def pixels(icon):
+                            mem=dc.CreateCompatibleDC(); bmp=win32ui.CreateBitmap()
+                            bmp.CreateCompatibleBitmap(dc,side,side); mem.SelectObject(bmp)
+                            mem.FillSolidRect((0,0,side,side),0x302010)
+                            G.DrawIconEx(mem.GetSafeHdc(),0,0,icon,side,side,0,0,W.DI_NORMAL)
+                            data=bmp.GetBitmapBits(True)
+                            mem.DeleteDC();G.DeleteObject(bmp.GetHandle())
+                            return data
+                        assert pixels(actual)==pixels(expected), 'Unexpected window identity'
+                        G.ReleaseDC(root,ref)
+                finally:
+                    win32api.FreeLibrary(module)
             import comtypes.client
             uia_module=comtypes.client.GetModule('UIAutomationCore.dll')
             uia=comtypes.client.CreateObject(uia_module.CUIAutomation,interface=uia_module.IUIAutomation)
@@ -105,7 +133,7 @@ def photograph(exe, out, desktop):
             if any(label(h)=='Dictation' for h in children()):
                 click('Dictation');shot('dictation');click('Back')
             click('Subtitle style');shot('style');click('Back')
-            click('App icon');shot('icon');click('Back')
+            assert not ({'App icon','Choose image','Use default'} & {label(h) for h in children()})
             G.SetWindowPos(root,0,0,0,475,565,W.SWP_NOACTIVATE|W.SWP_NOZORDER);shot('settings-narrow')
             click('Translation: off');shot('translated-narrow')
             click('Captions');shot('captions-open');click('Hide strip')
@@ -117,6 +145,7 @@ def photograph(exe, out, desktop):
         finally:
             win32job.TerminateJobObject(job,0);win32event.WaitForSingleObject(proc,5000);job.Close()
             if demo:G.DestroyWindow(fixture)
+            if legacy_icon: assert old.read_bytes()==original
 
 
 if __name__=='__main__':

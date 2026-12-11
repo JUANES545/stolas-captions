@@ -9,7 +9,6 @@ mod glyph;
 mod hold_to_type;
 mod palette;
 mod paragraph_copy;
-mod personal_icon;
 mod picker;
 mod preferences;
 mod preview;
@@ -58,19 +57,6 @@ pub struct App {
     settings_title: nwg::Label,
     #[nwg_control(text:concat!("Version ", env!("CARGO_PKG_VERSION")), h_align:nwg::HTextAlign::Right, flags:"NONE")]
     settings_version: nwg::Label,
-    #[nwg_control(text:"App icon")]
-    #[nwg_events(OnButtonClick:[App::icon_settings])]
-    icon_button: nwg::Button,
-    #[nwg_control(text:"Choose image")]
-    #[nwg_events(OnButtonClick:[App::choose_icon])]
-    icon_choose: nwg::Button,
-    #[nwg_control(text:"Use default")]
-    #[nwg_events(OnButtonClick:[App::default_icon])]
-    icon_reset: nwg::Button,
-    #[nwg_control(text:"")]
-    icon_state: nwg::Label,
-    #[nwg_control(text:"")]
-    icon_error: nwg::Label,
     #[nwg_control(text:"Window opacity")]
     opacity_label: nwg::Label,
     #[nwg_control(text:"100%")]
@@ -270,10 +256,8 @@ pub struct App {
     display_failed: Cell<bool>,
     appearance: appearance::Appearance,
     settings_open: Cell<bool>,
-    icon_page: Cell<bool>,
     style_page: Cell<bool>,
     caption_style: Cell<floating_captions::CaptionStyle>,
-    personal_icon: personal_icon::PersonalIcon,
     opacity: Cell<u8>,
     opacity_dirty: Cell<bool>,
     floating: floating_captions::FloatingCaptions,
@@ -300,77 +284,6 @@ impl App {
         if let Err(e) = mode.save() {
             self.settings_status
                 .set_text(&format!("Language changed for this session only: {e:#}"));
-        }
-    }
-    fn icon_settings(&self) {
-        self.end_placement();
-        let open = !self.icon_page.get();
-        self.icon_page.set(open);
-        self.settings_title
-            .set_text(if open { "App icon" } else { "Settings" });
-        self.icon_state.set_text(if self.personal_icon.active() {
-            "Personal icon"
-        } else {
-            "Stolas Captions default"
-        });
-        self.appearance.layout(self);
-        if open {
-            self.icon_choose.set_focus()
-        } else {
-            self.icon_button.set_focus()
-        }
-        unsafe {
-            use windows_sys::Win32::Graphics::Gdi::*;
-            RedrawWindow(
-                appearance::hwnd(&self.window.handle),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
-            );
-        }
-    }
-    fn choose_icon(&self) {
-        let result = (|| -> anyhow::Result<bool> {
-            let mut dialog = nwg::FileDialog::default();
-            nwg::FileDialog::builder()
-                .title("Choose a PNG or ICO (up to 4 MiB, 2048 × 2048)")
-                .action(nwg::FileDialogAction::Open)
-                .filters("PNG or ICO (*.png;*.ico)")
-                .build(&mut dialog)?;
-            if !dialog.run(Some(&self.window)) {
-                return Ok(false);
-            }
-            let path = std::path::PathBuf::from(dialog.get_selected_item()?);
-            self.personal_icon
-                .import(appearance::hwnd(&self.window.handle), &path)?;
-            Ok(true)
-        })();
-        match result {
-            Ok(true) => {
-                self.icon_state.set_text("Personal icon");
-                self.icon_error.set_text("");
-                self.appearance.layout(self);
-            }
-            Ok(false) => (),
-            Err(e) => self
-                .icon_error
-                .set_text(&format!("Cannot use that image: {e:#}")),
-        }
-    }
-    fn default_icon(&self) {
-        match self
-            .personal_icon
-            .reset(appearance::hwnd(&self.window.handle))
-        {
-            Ok(()) => {
-                self.icon_state.set_text("Stolas Captions default");
-                self.icon_error.set_text("");
-                self.appearance.layout(self);
-                self.icon_choose.set_focus();
-            }
-            Err(e) => self
-                .icon_error
-                .set_text(&format!("Cannot reset the icon: {e:#}")),
         }
     }
     fn toggle_lines(&self) {
@@ -421,10 +334,6 @@ impl App {
         }
         if self.style_page.get() {
             self.subtitle_settings();
-            return;
-        }
-        if self.icon_page.get() {
-            self.icon_settings();
             return;
         }
         if self.picker.open.get() {
@@ -2112,14 +2021,6 @@ fn launch() -> anyhow::Result<()> {
     }
     app.load_caption_style();
     app.appearance.initialize(&app)?;
-    if let Err(e) = app
-        .personal_icon
-        .restore(appearance::hwnd(&app.window.handle))
-    {
-        app.icon_error.set_text(&format!(
-            "Saved icon unavailable. Using Stolas Captions: {e:#}"
-        ));
-    }
     unsafe {
         let draft = appearance::hwnd(&app.draft.handle);
         SetWindowPos(
@@ -2195,11 +2096,9 @@ fn launch() -> anyhow::Result<()> {
         &app.opacity_value.handle,
         &app.captions_label.handle,
         &app.settings_status.handle,
-        &app.icon_state.handle,
         &app.style_size.handle,
         &app.style_preview.handle,
         &app.style_error.handle,
-        &app.icon_error.handle,
     ] {
         buttons.push(nwg::bind_raw_event_handler(
             label,
@@ -2242,9 +2141,6 @@ fn launch() -> anyhow::Result<()> {
         &app.settings_button.handle,
         &app.captions_button.handle,
         &app.opacity_reset.handle,
-        &app.icon_button.handle,
-        &app.icon_choose.handle,
-        &app.icon_reset.handle,
         &app.dictation_button.handle,
         &app.mode_button.handle,
         &app.f8_button.handle,

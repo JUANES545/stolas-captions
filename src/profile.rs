@@ -17,7 +17,6 @@ fn select(root: &Path) -> Result<PathBuf> {
             "hold-shortcut.txt",
             "dictation-mode.txt",
             "phrase-start.txt",
-            "personal-icon.bin",
             "shortcut-sounds.txt",
             "shortcut-source.txt",
             "indicator.txt",
@@ -43,10 +42,13 @@ mod tests {
         std::fs::create_dir(&old)?;
         std::fs::create_dir(&new)?;
         std::fs::write(old.join("personal-icon.bin"), b"legacy")?;
+        assert_eq!(select(&root)?, new);
+        std::fs::write(old.join("dictation-mode.txt"), b"Toggle")?;
         assert_eq!(select(&root)?, old);
         std::fs::write(new.join("hold-shortcut.txt"), b"F8")?;
         assert_eq!(select(&root)?, new);
         assert_eq!(std::fs::read(old.join("personal-icon.bin"))?, b"legacy");
+        std::fs::remove_file(old.join("dictation-mode.txt"))?;
         for (dir, file) in [(old, "personal-icon.bin"), (new, "hold-shortcut.txt")] {
             std::fs::remove_file(dir.join(file))?;
             std::fs::remove_dir(dir)?;

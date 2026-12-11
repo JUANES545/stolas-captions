@@ -338,11 +338,6 @@ impl Appearance {
             (&a.captions_button.handle, 0),
             (&a.settings_title.handle, 2),
             (&a.settings_version.handle, 0),
-            (&a.icon_button.handle, 0),
-            (&a.icon_choose.handle, 0),
-            (&a.icon_reset.handle, 0),
-            (&a.icon_state.handle, 1),
-            (&a.icon_error.handle, 0),
             (&a.opacity_label.handle, 1),
             (&a.opacity_value.handle, 1),
             (&a.opacity_reset.handle, 0),
@@ -548,7 +543,7 @@ impl Appearance {
             picking,
         );
         let dictation = settings && a.dictation_page.get();
-        let general = settings && !dictation && !a.icon_page.get() && !a.style_page.get();
+        let general = settings && !dictation && !a.style_page.get();
         vis(
             &[
                 &a.hold_label.handle,
@@ -620,7 +615,6 @@ impl Appearance {
             ],
             general,
         );
-        vis(&[&a.icon_button.handle], general);
         vis(
             &[&a.translate_target.handle, &a.translate_position.handle],
             general,
@@ -649,15 +643,6 @@ impl Appearance {
             ],
             settings && a.style_page.get(),
         );
-        vis(
-            &[
-                &a.icon_choose.handle,
-                &a.icon_reset.handle,
-                &a.icon_state.handle,
-                &a.icon_error.handle,
-            ],
-            settings && a.icon_page.get(),
-        );
         if settings {
             let left = if small { 22 } else { (w / 8).clamp(32, 152) };
             let width = (w - 2 * left).min(770);
@@ -666,7 +651,7 @@ impl Appearance {
                 &a.settings_title.handle,
                 left,
                 16,
-                width - if a.style_page.get() { 100 } else { 220 },
+                width - if active { 100 } else { 0 },
                 40,
             );
             vis(&[&a.source_state.handle], a.active.borrow().is_some());
@@ -714,22 +699,6 @@ impl Appearance {
                 self.layout_busy.set(false);
                 return;
             }
-            if a.icon_page.get() {
-                p(&a.icon_state.handle, left + 84, 96, width - 102, 32);
-                p(&a.icon_choose.handle, left + 18, 165, 153, 36);
-                p(&a.icon_reset.handle, left + 182, 165, 134, 36);
-                vis(&[&a.icon_reset.handle], a.personal_icon.active());
-                p(&a.icon_error.handle, left, 290, width, 74);
-                self.layout_busy.set(false);
-                return;
-            }
-            p(
-                &a.icon_button.handle,
-                left + width - if active { 193 } else { 99 },
-                22,
-                96,
-                34,
-            );
             p(&a.dictation_button.handle, left + 14, 78, 132, 34);
             p(
                 &a.spoken_button.handle,
@@ -1088,8 +1057,6 @@ impl Appearance {
                             &[]
                         } else if a.dictation_page.get() {
                             &[(119, 305), (306, 452)]
-                        } else if a.icon_page.get() {
-                            &[(135, 272)]
                         } else {
                             &[(182, 262), (264, 416)]
                         };
@@ -1101,20 +1068,6 @@ impl Appearance {
                                 bottom: px(end, d),
                             };
                             FillRect(wp as HDC, &card, c.field.0);
-                        }
-                        if a.icon_page.get() {
-                            let icon = SendMessageW(win, WM_GETICON, ICON_BIG as usize, 0) as HICON;
-                            DrawIconEx(
-                                wp as HDC,
-                                px(left + 18, d),
-                                px(139, d),
-                                icon,
-                                px(48, d),
-                                px(48, d),
-                                0,
-                                null_mut(),
-                                DI_NORMAL,
-                            );
                         }
                     }
                     client.bottom = px(53, d);
@@ -1184,7 +1137,6 @@ impl Appearance {
                 let field = [
                     &a.hold_label.handle,
                     &a.delivery_status.handle,
-                    &a.icon_state.handle,
                     &a.opacity_label.handle,
                     &a.opacity_value.handle,
                     &a.captions_label.handle,
@@ -1217,7 +1169,6 @@ impl Appearance {
                     (CANVAS, c.canvas.0)
                 };
                 let color = if child == hwnd(&a.style_error.handle)
-                    || child == hwnd(&a.icon_error.handle)
                     || child == hwnd(&a.settings_status.handle)
                     || child == hwnd(&a.status.handle) && a.display_failed.get()
                 {
