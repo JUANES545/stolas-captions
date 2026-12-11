@@ -898,7 +898,7 @@ impl Controller {
             let handle = thread::spawn(move || {
                 #[cfg(feature = "fixtures")]
                 if std::env::args().any(|a| a == "--fixture-monitor") {
-                    if let Err(e) = fixture_queue(binding, mode, flag, &ready) {
+                    if let Err(e) = fixture_queue(binding, mode, flag, &ready, &source) {
                         let _ = ready.send(Err(e));
                     }
                     return;
@@ -1028,6 +1028,7 @@ fn fixture_queue(
     mode: Mode,
     stop: Arc<AtomicBool>,
     ready: &mpsc::SyncSender<Result<()>>,
+    source: &Source,
 ) -> Result<()> {
     use std::io::Write;
     let dir = PathBuf::from(
@@ -1078,6 +1079,15 @@ fn fixture_queue(
             writeln!(output, "start")?;
         }
     }
+    fs::write(
+        dir.join("source-at-exit"),
+        if source.0.lock().unwrap().selected.is_none() {
+            "none"
+        } else {
+            "selected"
+        },
+    )?;
+    fs::remove_file(dir.join("thread"))?;
     Ok(())
 }
 impl Drop for Com {

@@ -633,8 +633,7 @@ impl Transcript {
             return;
         }
         if self.source.as_ref().is_some_and(|s| !s.window_present()) {
-            self.source = None;
-            self.status = "Window closed. Choose a source.".into();
+            self.check_source();
             cx.notify();
             return;
         }

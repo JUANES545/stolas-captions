@@ -173,7 +173,7 @@ def verify(exe, out, desktop):
                 wait(lambda:find("Unsaved shortcut"))
                 assert not find("Arm shortcut").CurrentIsEnabled
                 invoke("Save shortcut");wait(lambda:find("Arm shortcut").CurrentIsEnabled);invoke("Arm shortcut")
-                wait(lambda:int(threadfile.read_text())!=tid);tid=int(threadfile.read_text())
+                wait(lambda:threadfile.exists() and int(threadfile.read_text())!=tid);tid=int(threadfile.read_text())
                 gui.ShowWindow(hwnd,W.SW_MINIMIZE);wait(lambda:gui.IsIconic(hwnd))
                 gui.SetActiveWindow(twins[0]);gui.SetFocus(edit)
                 press(tid,W.VK_F8);time.sleep(.05);assert len(log())==2
@@ -183,11 +183,24 @@ def verify(exe, out, desktop):
                 send(tid,W.WM_APP+77,2,0);wait(lambda:len(log())==6) # J released first.
                 gui.ShowWindow(hwnd,W.SW_SHOWNOACTIVATE);invoke("Disarm shortcut")
                 invoke("Mode: Hold");wait(lambda:find("Mode: Toggle"))
-                invoke("Arm shortcut");wait(lambda:int(threadfile.read_text())!=tid);tid=int(threadfile.read_text())
+                invoke("Arm shortcut");wait(lambda:threadfile.exists() and int(threadfile.read_text())!=tid);tid=int(threadfile.read_text())
                 gui.ShowWindow(hwnd,W.SW_MINIMIZE);wait(lambda:gui.IsIconic(hwnd))
                 gui.SetActiveWindow(twins[0]);gui.SetFocus(edit)
                 press(tid,ord("J"),2);press(tid,ord("J"),2);wait(lambda:len(log())==7);time.sleep(.05);press(tid,ord("J"),2);wait(lambda:len(log())==8)
                 assert log()==["start","stop"]*4 and gui.IsIconic(hwnd) and gui.GetFocus()==edit
+                gui.ShowWindow(hwnd,W.SW_SHOWNOACTIVATE);invoke("Back");wait(lambda:find("Window opacity"));invoke("Back")
+                wait(lambda:find("Start") and find("Start").CurrentIsEnabled)
+                gui.DestroyWindow(twins[0]);invoke("Start")
+                wait(lambda:find("Window closed. Choose a source."))
+                assert not find("Start").CurrentIsEnabled and not threadfile.exists() and Path(tmp,"source-at-exit").read_text()=="none"
+                data["lost_source_disarmed_before_capture"]=True
+                invoke("Choose source");invoke("Station replay");wait(threadfile.exists)
+                invoke("Settings");invoke("Dictation");wait(lambda:find("Ctrl+J · Toggle · Armed"))
+                invoke("Disarm shortcut");wait(lambda:not threadfile.exists())
+                invoke("Back");wait(lambda:find("Window opacity"));invoke("Back");invoke("Station replay")
+                invoke("ZZ Alpha");wait(lambda:find("Start") and find("Start").CurrentIsEnabled)
+                assert not threadfile.exists() and log()==["start","stop"]*4
+                data["reselection"]="fresh valid source rearmed; explicit disarm suppressed next selection"
                 data["thread_queue"]="F8 Hold then Ctrl+J Toggle; minimized throughout both intervals; other process retained edit focus; stale bindings ignored"
                 data["limit"]="Directed WM_HOTKEY, simulated down state; no system registration, physical key or destination writes"
                 return
@@ -581,12 +594,21 @@ def verify(exe, out, desktop):
             data["uia_select_applied"] = selection()=="255. Palabras de prueba."
             loc=lambda x,y:(x&65535)|((y&65535)<<16)
             # Only addressed messages to the fixture HWND. No global pointer move, keyboard injection or clipboard.
-            a,b=editor_point(22,25),editor_point(105,25)
+            # Locate a painted text line, not a hardcoded Y that may hit a blank
+            # separator after the latest font/zoom or viewport restoration.
+            left,top=editor_point(22,0)
+            frame=image_of(hwnd)
+            yy=max(range(top+12,min(top+110,frame.height)),key=lambda y:sum(min(frame.getpixel((x,y)))>155 for x in range(left,left+160)))
+            a,b=(left,yy),(left+115,yy)
+            gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,loc(*a))
             gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,loc(*a))
+            time.sleep(.07)
             gui.PostMessage(hwnd,W.WM_MOUSEMOVE,W.MK_LBUTTON,loc(*b))
+            time.sleep(.09)
             gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,loc(*b))
             time.sleep(.3)
             data["pointer_drag_selection"]=selection()
+            assert data["pointer_drag_selection"],"fixture drag did not select text"
             if not data["uia_select_applied"]:
                 invoke("Select sample range")
                 wait(lambda: selection()=="255. Palabras de prueba.")
