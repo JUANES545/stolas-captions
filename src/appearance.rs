@@ -207,7 +207,9 @@ impl Appearance {
         Ok(())
     }
     fn apply_theme(&self, a: &App) {
-        let hc = high_contrast();
+        self.apply_effective_theme(a, high_contrast());
+    }
+    pub(crate) fn apply_effective_theme(&self, a: &App, hc: bool) {
         self.hc.set(hc);
         let dark = i32::from(!hc);
         let theme = wide("DarkMode_Explorer");
@@ -229,11 +231,17 @@ impl Appearance {
                 a.opacity.get().clamp(70, 100)
             };
             if let Err(e) = crate::preferences::apply(win, opacity) {
-                a.settings_status
-                    .set_text(&format!("Opacity unavailable: {e}"));
+                a.feedback_error("opacity", &format!("Opacity unavailable: {e}"));
             }
             a.opacity_slider.set_enabled(!hc);
+            a.opacity_reset.set_enabled(!hc && opacity != 100);
+            a.opacity_label.set_text(if hc {
+                "Window opacity (system override)"
+            } else {
+                "Window opacity"
+            });
             a.opacity_value.set_text(&format!("{opacity}%"));
+            a.refresh_style();
             DwmSetWindowAttribute(
                 hwnd(&a.window.handle),
                 DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
@@ -347,6 +355,9 @@ impl Appearance {
             (&a.f8_button.handle, 0),
             (&a.position_button.handle, 0),
             (&a.wave_button.handle, 0),
+            (&a.reset_position_button.handle, 0),
+            (&a.cancel_position_button.handle, 0),
+            (&a.review_feedback.handle, 0),
             (&a.phrase_button.handle, 0),
             (&a.dictation_button.handle, 0),
             (&a.captions_lock.handle, 0),
@@ -419,6 +430,9 @@ impl Appearance {
             &a.test_sound_button.handle,
             &a.position_button.handle,
             &a.wave_button.handle,
+            &a.reset_position_button.handle,
+            &a.cancel_position_button.handle,
+            &a.review_feedback.handle,
             &a.phrase_button.handle,
         ];
         let mut after = HWND_TOP;
@@ -543,6 +557,15 @@ impl Appearance {
             picking,
         );
         let dictation = settings && a.dictation_page.get();
+        let placing = a.placement_panel.borrow().is_some();
+        vis(&[&a.reset_position_button.handle], dictation && !placing);
+        vis(&[&a.cancel_position_button.handle], dictation && placing);
+        vis(
+            &[&a.review_feedback.handle],
+            settings
+                && !a.style_page.get()
+                && a.feedback.borrow().current().0 == crate::feedback::Tone::Error,
+        );
         let general = settings && !dictation && !a.style_page.get();
         vis(
             &[
@@ -657,6 +680,8 @@ impl Appearance {
             vis(&[&a.source_state.handle], a.active.borrow().is_some());
             p(&a.source_state.handle, left, 57, width - 100, 22);
             let active = a.active.borrow().is_some();
+            a.opacity_reset
+                .set_enabled(!self.hc.get() && a.opacity.get() != 100);
             p(&a.settings_version.handle, w - 16 - 128, h - 28, 128, 22);
             vis(&[&a.stop_button.handle], active);
             if active {
@@ -666,21 +691,36 @@ impl Appearance {
                 a.mode_button
                     .set_enabled(!a.editing.get() && a.controller.borrow().is_some());
                 let col = ((width - 44) / 2).min(210);
-                p(&a.hold_label.handle, left + 14, 78, width - 28, 28);
-                p(&a.shortcut.handle, left + 14, 110, col, 38);
-                p(&a.save_button.handle, left + 22 + col, 110, 85, 38);
-                p(&a.cancel.handle, left + 113 + col, 110, 80, 38);
-                p(&a.mode_button.handle, left + 14, 157, col, 36);
-                p(&a.f8_button.handle, left + 22 + col, 157, col, 36);
-                p(&a.delivery_status.handle, left + 14, 201, width - 28, 50);
-                p(&a.sounds_button.handle, left + 14, 264, col, 36);
-                p(&a.test_sound_button.handle, left + 22 + col, 264, col, 36);
-                p(&a.position_button.handle, left + 14, 315, col, 36);
-                p(&a.wave_button.handle, left + 22 + col, 315, col, 36);
-                a.position_button.set_enabled(!active);
-                p(&a.phrase_button.handle, left + 14, 360, col + 48, 34);
+                p(&a.hold_label.handle, left + 14, 78, width - 28, 25);
+                p(&a.shortcut.handle, left + 14, 106, col, 34);
+                p(&a.save_button.handle, left + 22 + col, 106, 85, 34);
+                p(&a.cancel.handle, left + 113 + col, 106, 80, 34);
+                p(&a.mode_button.handle, left + 14, 147, col, 34);
+                p(&a.f8_button.handle, left + 22 + col, 147, col, 34);
+                p(&a.delivery_status.handle, left + 14, 187, width - 28, 51);
+                p(&a.sounds_button.handle, left + 14, 250, col, 33);
+                p(&a.test_sound_button.handle, left + 22 + col, 250, col, 33);
+                a.test_sound_button
+                    .set_enabled(!a.muted.get() && a.controller.borrow().is_some());
+                p(&a.position_button.handle, left + 14, 290, col, 33);
+                for ctl in [&a.reset_position_button, &a.cancel_position_button] {
+                    p(&ctl.handle, left + 22 + col, 290, col, 33);
+                }
+                a.reset_position_button
+                    .set_enabled(!active && a.panel_options.get().position.is_some());
+                p(&a.wave_button.handle, left + 14, 330, col, 33);
+                a.position_button.set_enabled(!active && !a.editing.get());
+                p(&a.phrase_button.handle, left + 14, 370, width - 28, 33);
                 a.phrase_button.set_enabled(a.controller.borrow().is_some());
-                p(&a.settings_status.handle, left + 14, 400, width - 28, 38);
+                let review = if a.review_feedback.visible() { 105 } else { 0 };
+                p(
+                    &a.settings_status.handle,
+                    left + 14,
+                    407,
+                    width - 28 - review,
+                    (h - 434).clamp(35, 72),
+                );
+                p(&a.review_feedback.handle, left + width - 111, 407, 100, 32);
                 self.layout_busy.set(false);
                 return;
             }
@@ -739,8 +779,15 @@ impl Appearance {
                 &a.settings_status.handle,
                 left + status_inset,
                 status_y,
-                status_w - status_inset,
+                status_w - status_inset - if a.review_feedback.visible() { 105 } else { 0 },
                 45,
+            );
+            p(
+                &a.review_feedback.handle,
+                left + status_w - 102,
+                status_y,
+                100,
+                32,
             );
             p(&a.settings_version.handle, version_x, footer_y, 128, 22);
             self.layout_busy.set(false);
@@ -1168,8 +1215,13 @@ impl Appearance {
                 } else {
                     (CANVAS, c.canvas.0)
                 };
-                let color = if child == hwnd(&a.style_error.handle)
-                    || child == hwnd(&a.settings_status.handle)
+                let color = if child == hwnd(&a.settings_status.handle) {
+                    match a.feedback.borrow().current().0 {
+                        crate::feedback::Tone::Error => crate::palette::ERROR,
+                        crate::feedback::Tone::Success => SUCCESS,
+                        crate::feedback::Tone::Info => MUTED,
+                    }
+                } else if child == hwnd(&a.style_error.handle)
                     || child == hwnd(&a.status.handle) && a.display_failed.get()
                 {
                     crate::palette::ERROR

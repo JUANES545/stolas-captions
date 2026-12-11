@@ -816,7 +816,7 @@ mod tests {
                 let mut b = super::super::indicator::Indicator::new()?;
                 for _ in 0..3 {
                     b.update(Some((super::super::Phase::Listening, focus.field)))?;
-                    ensure!(b.visible_label() == "Hold to type");
+                    ensure!(b.visible_label() == "Dictation indicator");
                     ensure!(
                         editor_parts(&uia, &el)? == parts,
                         "Indicator changed the host document"

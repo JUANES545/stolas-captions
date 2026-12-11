@@ -26,7 +26,7 @@ pub(super) enum Phase {
 impl Phase {
     fn label(self) -> &'static str {
         match self {
-            Self::Listening => "Hold to type",
+            Self::Listening => "Dictation indicator",
             Self::Place => "Drag to position",
         }
     }
@@ -149,7 +149,7 @@ impl Indicator {
             let hwnd = CreateWindowExW(
                 EXTENDED,
                 name.as_ptr(),
-                wide("Hold to type").as_ptr(),
+                wide("Dictation indicator").as_ptr(),
                 WS_POPUP,
                 0,
                 0,
@@ -284,7 +284,7 @@ impl Indicator {
                 UpdateWindow(self.hwnd);
             } else {
                 ShowWindow(self.hwnd, SW_HIDE);
-                SetWindowTextW(self.hwnd, wide("Hold to type").as_ptr());
+                SetWindowTextW(self.hwnd, wide("Dictation indicator").as_ptr());
             }
             self.shown = next;
             self.sync_timer()?;
@@ -612,7 +612,7 @@ fn exercise_wave_and_drag(b: &mut Indicator, field: HWND) -> Result<()> {
         paint_us.sort();
         ensure!(wave_paints > 0 && wave_paints as f64 <= elapsed * 30. + 2.);
         ensure!(level.at(Instant::now() + Duration::from_secs(1)) == 0.);
-        ensure!(b.visible_label() == "Hold to type");
+        ensure!(b.visible_label() == "Dictation indicator");
         b.update(None)?;
         ensure!(!b.paint.timer.get());
         b.update(Some((Phase::Listening, field)))?;

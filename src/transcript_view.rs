@@ -104,20 +104,33 @@ pub fn append(control: &TextBox, line: &str, paragraph: bool) -> Option<std::ops
     }
 }
 
-pub fn copy_all(control: &TextBox) {
-    with_all_selected(control, |hwnd| unsafe {
-        SendMessageW(hwnd, WM_COPY, 0, 0);
-    });
-}
-
-pub(crate) fn with_all_selected(control: &TextBox, copy: impl FnOnce(HWND)) {
+pub(crate) fn copy_text(
+    control: &TextBox,
+    all: bool,
+    write: impl FnOnce(HWND, &[u16]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let hwnd = control.handle.hwnd().unwrap().cast();
     unsafe {
-        let selection = control.selection();
-        let top = SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0);
-        SendMessageW(hwnd, EM_SETSEL, 0, -1);
-        copy(hwnd);
-        control.set_selection(selection);
-        scroll_to(hwnd, top);
+        let n = GetWindowTextLengthW(hwnd) as usize;
+        if n == 0 {
+            return Ok(());
+        }
+        let range = if all {
+            0..n
+        } else {
+            let r = control.selection();
+            r.start as usize..r.end as usize
+        };
+        if range.is_empty() {
+            return Ok(());
+        }
+        let mut data = vec![0u16; n + 1];
+        anyhow::ensure!(
+            GetWindowTextW(hwnd, data.as_mut_ptr(), data.len() as i32) as usize == n
+                && range.end <= n,
+            "Transcript changed before copying."
+        );
+        data[range.end] = 0;
+        write(GetParent(hwnd), &data[range.start..=range.end])
     }
 }
