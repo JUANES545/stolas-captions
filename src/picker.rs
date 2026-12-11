@@ -26,6 +26,7 @@ pub struct Picker {
     pub open: Cell<bool>,
     items: RefCell<Vec<Target>>,
     page: Cell<usize>,
+    enumeration_failed: Cell<bool>,
     thumbs: RefCell<Vec<Thumbnail>>,
     shapes: RefCell<Vec<Option<(i32, i32)>>>,
     pub selected: RefCell<Option<AudioSource>>,
@@ -115,6 +116,7 @@ impl Picker {
     }
 
     fn replace_items(&self, a: &App, result: anyhow::Result<Vec<Target>>) -> bool {
+        self.remove_closed_selection(a);
         let focused = a.cards().iter().position(|button| button.focus());
         let old_page = self.items.borrow();
         let old = &old_page[(self.page.get() * PER_PAGE).min(old_page.len())..];
@@ -140,6 +142,7 @@ impl Picker {
         drop(old_page);
         self.clear_previews();
         let ok = result.is_ok();
+        self.enumeration_failed.set(!ok);
         match result {
             Ok(ts) => {
                 self.items.replace(ts);
@@ -270,15 +273,17 @@ impl Picker {
         self.items.borrow_mut().clear();
     }
     pub fn check(&self, a: &App) {
+        let gone = self.remove_closed_selection(a);
         if self.open.get() {
             let offset = self.page.get() * PER_PAGE;
-            if self
-                .items
-                .borrow()
-                .iter()
-                .skip(offset)
-                .take(PER_PAGE)
-                .any(|t| t.open().is_err())
+            if (gone && !self.enumeration_failed.get())
+                || self
+                    .items
+                    .borrow()
+                    .iter()
+                    .skip(offset)
+                    .take(PER_PAGE)
+                    .any(|t| t.open().is_err())
             {
                 self.reload(a);
             } else if !a.appearance.high_contrast()
@@ -295,6 +300,8 @@ impl Picker {
                 a.appearance.layout(a);
             }
         }
+    }
+    fn remove_closed_selection(&self, a: &App) -> bool {
         let gone = matches!(self.selected.borrow().as_ref(),Some(AudioSource::Window(t)) if t.open().is_err());
         if gone {
             if a.active.borrow().is_some() {
@@ -306,6 +313,7 @@ impl Picker {
             a.status.set_text("Window closed. Choose a new source.");
             a.selection();
         }
+        gone
     }
 
     pub fn thumbnails(&self, a: &App, rects: &[RECT]) {
@@ -339,6 +347,39 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn returning_from_settings_never_labels_a_closed_source_current() -> anyhow::Result<()> {
+        use crate::nwg::{self, NativeUi};
+        crate::backlog_ui_tests::private_desktop();
+        nwg::init()?;
+        let a = App::build_ui(Default::default())?;
+        a.open_picker();
+        a.settings_toggle();
+        a.picker
+            .selected
+            .replace(Some(AudioSource::Window(Target::default())));
+        a.settings_toggle();
+        a.picker.check(&a);
+        assert!(a.picker.open.get() && a.selected_source().is_none());
+        assert!(
+            !a.picker_note.text().contains("Current:"),
+            "{}",
+            a.picker_note.text()
+        );
+        a.picker
+            .replace_items(&a, Err(anyhow::anyhow!("enumeration fixture")));
+        a.picker
+            .selected
+            .replace(Some(AudioSource::Window(Target::default())));
+        a.picker.check(&a);
+        assert!(a.selected_source().is_none());
+        assert_eq!(
+            a.picker_note.text(),
+            "Cannot list windows: enumeration fixture"
+        );
+        Ok(())
+    }
+
     #[test]
     fn enumeration_error_keeps_source_and_offers_refresh() -> anyhow::Result<()> {
         use crate::nwg::{self, NativeUi};

@@ -300,8 +300,13 @@ def photograph(exe, out, desktop):
                             while G.IsWindow(h):
                                 assert time.monotonic()<limit
                                 time.sleep(.01)
+                    click(twins[-1]);click('Settings')
                     close_twin(int(window))
+                    click('Back')
                     G.SendMessage(root,W.WM_TIMER,732,0)
+                    assert 'Choose audio source' in {label(h) for h in children()}
+                    assert not any('Current:' in label(h) for h in children())
+                    escape()
                     assert 'Choose source' in {label(h) for h in children()}
                     assert not G.IsWindowEnabled(next(h for h in children() if label(h)=='Start'))
                     click('Choose source');click('Next');click('Settings')

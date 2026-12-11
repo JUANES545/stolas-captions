@@ -1333,7 +1333,7 @@ impl App {
     fn sync_transcript_actions(&self) {
         let visible = !self.picker.open.get() && !self.settings_open.get();
         self.clear_button
-            .set_enabled(visible && self.has_transcript());
+            .set_enabled(visible && self.can_clear_transcript());
         self.all_button
             .set_enabled(visible && self.confirmed_text_exists());
         self.copy_button
@@ -1348,16 +1348,32 @@ impl App {
                 || GetWindowTextLengthW(appearance::hwnd(&self.draft.handle)) > 0
         }
     }
+    fn can_clear_transcript(&self) -> bool {
+        // The decoder can still publish confirmed text when neither field has text.
+        self.has_transcript()
+            || self
+                .active
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| !s.shortcut_only)
+    }
     fn clear_transcript(&self) {
-        if !self.has_transcript() {
+        if !self.can_clear_transcript() {
             return;
         }
         let restore_focus = self.clear_button.focus();
-        let cut = hold_to_type::clock();
-        if let Some(c) = self.controller.borrow().as_ref() {
-            c.source().clear_history(cut);
+        if !self
+            .active
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.shortcut_only)
+        {
+            let cut = hold_to_type::clock();
+            if let Some(c) = self.controller.borrow().as_ref() {
+                c.source().clear_history(cut);
+            }
+            self.transcript_boundary.store(cut, Ordering::Release);
         }
-        self.transcript_boundary.store(cut, Ordering::Release);
         self.clear_confirmed();
         self.draft.clear();
         self.clear_caption_text();
@@ -1450,6 +1466,52 @@ mod backlog_ui_tests {
             shortcut_only: false,
         });
         tx
+    }
+
+    #[test]
+    fn clear_during_draft_only_stop_discards_buffered_final() {
+        private_desktop();
+        nwg::init().unwrap();
+        let a = App::build_ui(Default::default()).unwrap();
+        unsafe {
+            ShowWindow(appearance::hwnd(&a.window.handle), SW_SHOWNOACTIVATE);
+        }
+        let tx = synthetic_session(&a);
+        let epoch = a.transcript_boundary.load(Ordering::Acquire);
+        let lang = engine::Language::English;
+        tx.send((Some(epoch), Update::Draft("Pending".into(), lang)))
+            .unwrap();
+        a.receive();
+        a.stop();
+        assert!(!a.has_transcript());
+        a.sync_transcript_actions();
+        let available = a.clear_button.enabled();
+        tx.send((
+            Some(epoch),
+            Update::Text("Buffered final".into(), false, lang),
+        ))
+        .unwrap();
+        unsafe {
+            SendMessageW(appearance::hwnd(&a.clear_button.handle), BM_CLICK, 0, 0);
+        }
+        tx.send((None, Update::Done(Ok(())))).unwrap();
+        a.receive();
+        assert_eq!((available, a.text.text()), (true, String::new()));
+        assert!(!a.clear_button.enabled());
+        let (_, updates) = mpsc::channel();
+        a.open_session(Session {
+            stop: Arc::new(AtomicBool::new(false)),
+            updates,
+            shortcut_only: true,
+        });
+        let before = a.transcript_boundary.load(Ordering::Acquire);
+        a.clear_transcript();
+        assert!(!a.clear_button.enabled());
+        assert_eq!(a.transcript_boundary.load(Ordering::Acquire), before);
+        a.text.set_text("Older transcript");
+        a.clear_transcript();
+        assert!(!a.has_transcript());
+        assert_eq!(a.transcript_boundary.load(Ordering::Acquire), before);
     }
 
     #[test]
