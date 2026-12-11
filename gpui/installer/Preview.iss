@@ -4,8 +4,8 @@
 [Setup]
 AppId={{2435E9F1-B944-41E2-8CA3-FD241B8B8BAE}
 AppName=Stolas Captions GPUI Preview
-AppVersion=0.18.0-preview.1
-VersionInfoVersion=0.18.0.1
+AppVersion=0.18.0-preview.2
+VersionInfoVersion=0.18.0.2
 VersionInfoProductName=Stolas Captions GPUI Preview
 SetupIconFile=..\..\assets\stolas\stolas.ico
 PrivilegesRequired=lowest
@@ -22,7 +22,7 @@ UsePreviousTasks=no
 CloseApplications=no
 RestartApplications=no
 OutputDir={#OutputPath}
-OutputBaseFilename=StolasCaptions-GPUI-0.18.0-preview.1-Setup
+OutputBaseFilename=StolasCaptions-GPUI-0.18.0-preview.2-Setup
 UninstallDisplayName=Stolas Captions GPUI Preview
 UninstallDisplayIcon={app}\StolasTranscript.exe
 Compression=lzma2/fast
@@ -40,17 +40,54 @@ Name: "{userprograms}\Stolas Captions GPUI Preview\Uninstall preview"; Filename:
 function FileAttributes(Name: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall setuponly';
 
+type
+  TFileIdentity = record
+    Attributes, CreateLow, CreateHigh, AccessLow, AccessHigh, WriteLow, WriteHigh,
+    Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow: Cardinal;
+  end;
+function OpenForAttributes(Name: String; Access, Share: Cardinal; Security: LongWord;
+  Creation, Flags: Cardinal; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall setuponly';
+function FileIdentity(Handle: THandle; var Info: TFileIdentity): Boolean;
+  external 'GetFileInformationByHandle@kernel32.dll stdcall setuponly';
+function CloseFileHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall setuponly';
+function SingleFile(const Path: String): Boolean;
+var H: THandle; Info: TFileIdentity;
+begin
+  Result := False;
+  H := OpenForAttributes(Path, 0, 7, 0, 3, $200000, 0);
+  if H = THandle(-1) then Exit;
+  try Result := FileIdentity(H, Info) and (Info.Links = 1) and ((Info.Attributes and $400) = 0);
+  finally CloseFileHandle(H); end;
+end;
+
+function SafeTree(const Dir: String): Boolean;
+var R: TFindRec;
+begin
+  Result := False;
+  if FindFirst(Dir + '\*', R) then begin
+    try
+      repeat
+        if (R.Name <> '.') and (R.Name <> '..') then begin
+          if (R.Attributes and $400) <> 0 then Exit;
+          if (R.Attributes and $10) <> 0 then begin
+            if not SafeTree(Dir + '\' + R.Name) then Exit;
+          end else if not SingleFile(Dir + '\' + R.Name) then Exit;
+        end else Exit;
+      until not FindNext(R);
+    finally FindClose(R); end;
+  end;
+  Result := True;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Expected, Path, Parent, Personal: String; Attributes: Cardinal;
+const PreviewKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{2435E9F1-B944-41E2-8CA3-FD241B8B8BAE}_is1';
+var Expected, Path, Parent, Personal, PrevPath, PrevVersion, Uninstall, Exe, Hash: String; Attributes: Cardinal;
 begin
   Result := 'Installation requires the dedicated preview directory.';
   Expected := ExpandConstant('{localappdata}\Programs\Stolas Captions GPUI Preview');
   if CompareText(ExpandFileName(WizardDirValue), Expected) <> 0 then Exit;
-  if DirExists(Expected) or FileExists(Expected) or
-     RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{2435E9F1-B944-41E2-8CA3-FD241B8B8BAE}_is1') then begin
-    Result := 'Remove the existing GPUI preview before installing this candidate.';
-    Exit;
-  end;
   Path := Expected;
   repeat
     Attributes := FileAttributes(Path);
@@ -63,5 +100,21 @@ begin
     if (Personal = '') or
        (Pos(Lowercase(AddBackslash(ExpandFileName(Personal))), Lowercase(AddBackslash(Expected))) = 1) or
        (Pos(Lowercase(AddBackslash(Expected)), Lowercase(AddBackslash(ExpandFileName(Personal)))) = 1) then Exit;
+  if FileExists(Expected) then Exit;
+  if DirExists(Expected) or RegKeyExists(HKCU, PreviewKey) then begin
+    Result := 'The existing folder does not match a supported GPUI preview installation.';
+    if not RegQueryStringValue(HKCU, PreviewKey, 'InstallLocation', PrevPath) or
+       (CompareText(RemoveBackslashUnlessRoot(PrevPath), Expected) <> 0) or
+       not RegQueryStringValue(HKCU, PreviewKey, 'DisplayVersion', PrevVersion) or
+       not RegQueryStringValue(HKCU, PreviewKey, 'UninstallString', Uninstall) then Exit;
+    if CompareText(RemoveQuotes(Uninstall), Expected + '\unins000.exe') <> 0 then Exit;
+    if not FileExists(Expected + '\unins000.exe') or not FileExists(Expected + '\unins000.dat') or not SafeTree(Expected) then Exit;
+    Exe := Expected + '\StolasTranscript.exe';
+    if not FileExists(Exe) then Exit;
+    Hash := GetSHA256OfFile(Exe);
+    if not (((PrevVersion = '0.18.0-preview.1') and
+             (CompareText(Hash, '48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2') = 0)) or
+            ((PrevVersion = '0.18.0-preview.2') and (CompareText(Hash, '{#PreviewExeHash}') = 0))) then Exit;
+  end;
   Result := '';
 end;

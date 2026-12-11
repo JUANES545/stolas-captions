@@ -7,6 +7,9 @@ use anyhow::{Context as _, Result, ensure};
 use gpui_kit::component::input::{Input, InputState};
 
 pub(super) struct Dictation {
+    recording: bool,
+    restore_after_record: bool,
+    record_focus: FocusHandle,
     badge: Option<WindowHandle<crate::waveform::Badge>>,
     latest_field: Arc<Mutex<Option<isize>>>,
     target_field: Option<isize>,
@@ -16,6 +19,7 @@ pub(super) struct Dictation {
     controller: Controller,
     pub source: Source,
     pub armed: bool,
+    auto_arm: bool,
     sound: bool,
     phrase: bool,
     panel: Options,
@@ -41,6 +45,13 @@ impl Dictation {
         self.controller.arm(active)
     }
     pub fn new(window: &mut Window, cx: &mut Context<Transcript>) -> Result<Self> {
+        let auto_arm = match std::fs::read_to_string(
+            crate::profile::directory()?.join("shortcut-enabled.txt"),
+        ) {
+            Ok(value) => value.trim().parse::<bool>()?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(e.into()),
+        };
         let controller = Controller::open()?; // Opening does not register a binding.
         let source = controller.source();
         let sound = crate::preferences::sound_enabled()?;
@@ -114,6 +125,9 @@ impl Dictation {
             }
         });
         Ok(Self {
+            recording: false,
+            restore_after_record: false,
+            record_focus: cx.focus_handle(),
             badge: None,
             latest_field,
             target_field: None,
@@ -123,6 +137,7 @@ impl Dictation {
             controller,
             source,
             armed: false,
+            auto_arm,
             sound,
             phrase,
             panel,
@@ -139,9 +154,41 @@ impl Dictation {
         }
         Ok(())
     }
+    pub fn try_saved(&mut self) -> Result<()> {
+        if self.auto_arm && !self.armed && !self.controller.binding().is_empty() {
+            self.arm_monitor(true)?;
+            self.armed = true;
+        }
+        Ok(())
+    }
+    fn remember_arm(&mut self, enabled: bool) -> Result<()> {
+        self.auto_arm = enabled;
+        crate::preferences::save_value(
+            crate::profile::directory()?.join("shortcut-enabled.txt"),
+            if enabled { "true" } else { "false" },
+        )
+    }
     pub fn cancel_place(&mut self) {
         self.placing.take();
         self.source.panel(self.panel, false);
+    }
+    pub fn cancel_recording(&mut self, w: &mut Window, cx: &mut Context<Transcript>) {
+        if self.recording || self.restore_after_record {
+            self.recording = false;
+            let value = self.controller.binding();
+            self.binding.update(cx, |v, cx| v.set_value(value, w, cx));
+            if std::mem::take(&mut self.restore_after_record)
+                && let Err(e) = self.try_saved()
+            {
+                let owner = cx.weak_entity();
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, move |s, cx| {
+                        s.status = format!("Cannot restore shortcut: {e}");
+                        cx.notify();
+                    });
+                });
+            }
+        }
     }
 }
 
@@ -253,9 +300,87 @@ impl Transcript {
             .flex_col()
             .gap_3()
             .child(
-                Input::new(&d.binding)
-                    .aria_label("Shortcut binding")
-                    .disabled(d.armed),
+                div()
+                    .id("record-scope")
+                    .track_focus(&d.record_focus)
+                    .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                        let Some(d) = &mut s.dictation else { return };
+                        if !d.recording {
+                            return;
+                        }
+                        let k = &e.keystroke;
+                        let key = k.key.as_str();
+                        if key == "tab" {
+                            d.cancel_recording(w, cx);
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if key == "escape" {
+                            d.cancel_recording(w, cx);
+                            cx.notify();
+                            return;
+                        }
+                        let mods = &k.modifiers;
+                        let candidate = if key == "delete" && !mods.modified() {
+                            Ok(String::new())
+                        } else {
+                            let vk = if key.len() == 1 {
+                                key.as_bytes()[0].to_ascii_uppercase() as u32
+                            } else {
+                                key.strip_prefix('f')
+                                    .and_then(|n| n.parse::<u32>().ok())
+                                    .filter(|n| (1..=24).contains(n))
+                                    .map_or(0, |n| 111 + n)
+                            };
+                            if mods.platform {
+                                Err(anyhow::anyhow!("Windows-key shortcuts are reserved."))
+                            } else {
+                                crate::hold_to_type::Binding::shortcut_name(
+                                    if key == "-" { 189 } else { vk },
+                                    (mods.alt as u32)
+                                        | ((mods.control as u32) << 1)
+                                        | ((mods.shift as u32) << 2),
+                                )
+                            }
+                        };
+                        match candidate {
+                            Ok(value) => {
+                                d.binding.update(cx, |v, cx| v.set_value(value, w, cx));
+                                d.recording = false;
+                                s.status = "Unsaved shortcut".into();
+                            }
+                            Err(e) => s.status = e.to_string(),
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Input::new(&d.binding)
+                                    .aria_label("Shortcut binding")
+                                    .disabled(d.armed || d.recording),
+                            )
+                            .child(Self::action(
+                                cx,
+                                "record",
+                                "Record shortcut",
+                                idle,
+                                |s, w, cx| {
+                                    let d = s.dict()?;
+                                    if d.armed {
+                                        d.disarm()?;
+                                        d.restore_after_record = true;
+                                    }
+                                    d.recording = true;
+                                    d.record_focus.focus(w, cx);
+                                    s.status =
+                                        "Press keys · Esc to cancel · Delete to clear".into();
+                                    Ok(())
+                                },
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -269,7 +394,11 @@ impl Transcript {
                         !d.armed,
                         |s, _, cx| {
                             let d = s.dict()?;
-                            d.controller.configure(d.binding.read(cx).value().trim())
+                            d.controller.configure(d.binding.read(cx).value().trim())?;
+                            if std::mem::take(&mut d.restore_after_record) {
+                                d.try_saved()?;
+                            }
+                            Ok(())
                         },
                     ))
                     .child(Self::action(
@@ -312,7 +441,7 @@ impl Transcript {
                             let source = s.source.clone();
                             if s.resume_arm {
                                 s.resume_arm = false;
-                                return Ok(());
+                                return s.dict()?.remember_arm(false);
                             }
                             let d = s.dict()?;
                             if d.armed {
@@ -326,7 +455,7 @@ impl Transcript {
                                 d.arm_monitor(true)?;
                                 d.armed = true;
                             }
-                            Ok(())
+                            d.remember_arm(d.armed)
                         },
                     )),
             )

@@ -35,6 +35,7 @@ pub fn high_contrast() -> bool {
     }
 }
 pub struct Appearance {
+    style_image: Option<(CaptionStyle, bool, u32, std::sync::Arc<RenderImage>)>,
     pub slider: Entity<SliderState>,
     pub opacity: u8,
     pub strip: std::rc::Rc<FloatingCaptions>,
@@ -51,6 +52,7 @@ pub struct Appearance {
 impl Appearance {
     pub fn new(slider: Entity<SliderState>, wake: async_channel::Sender<()>) -> Self {
         Self {
+            style_image: None,
             slider,
             opacity: 100,
             strip: Default::default(),
@@ -170,5 +172,30 @@ impl Appearance {
         self.strip.set_style(next);
         self.style = next;
         Ok(())
+    }
+    pub fn preview(&mut self, w: &mut Window, cx: &mut App) -> Result<std::sync::Arc<RenderImage>> {
+        let hc = high_contrast();
+        let dpi = (w.scale_factor() * 96.).round() as u32;
+        if let Some((s, c, d, i)) = &self.style_image
+            && (*s, *c, *d) == (self.style, hc, dpi)
+        {
+            return Ok(i.clone());
+        }
+        let sample = FloatingCaptions::default();
+        sample.set_style(self.style);
+        sample.confirm("A new chapter begins.");
+        let width = (360 * dpi / 96).max(1);
+        let height = (70 * dpi / 96).max(1);
+        let bytes = sample.snapshot_bgra(width as _, height as _, dpi as _, hc)?;
+        let buf = image::RgbaImage::from_raw(width, height, bytes)
+            .context("Invalid style preview size")?;
+        let image = std::sync::Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
+        if let Some((_, _, _, old)) = self
+            .style_image
+            .replace((self.style, hc, dpi, image.clone()))
+        {
+            cx.drop_image(old, Some(w));
+        }
+        Ok(image)
     }
 }

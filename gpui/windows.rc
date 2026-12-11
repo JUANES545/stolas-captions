@@ -1,8 +1,8 @@
 #include <winver.h>
 100 ICON "../assets/stolas/stolas.ico"
 1 VERSIONINFO
- FILEVERSION 0,18,0,1
- PRODUCTVERSION 0,18,0,1
+ FILEVERSION 0,18,0,2
+ PRODUCTVERSION 0,18,0,2
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
   BEGIN
    VALUE "ProductName", "Stolas Captions GPUI Preview"
    VALUE "FileDescription", "Stolas Captions GPUI Preview"
-   VALUE "FileVersion", "0.18.0-preview.1"
-   VALUE "ProductVersion", "0.18.0-preview.1"
+   VALUE "FileVersion", "0.18.0-preview.2"
+   VALUE "ProductVersion", "0.18.0-preview.2"
    VALUE "OriginalFilename", "StolasTranscript.exe"
   END
  END

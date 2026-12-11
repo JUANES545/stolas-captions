@@ -65,6 +65,12 @@ fn apply_colors(cx: &mut App) {
     theme.colors.ring = role(palette::FOCUS, COLOR_HIGHLIGHT);
 }
 fn main() {
+    #[cfg(feature = "fixtures")]
+    if let Some(path) = std::env::var_os("STOLAS_FIXTURE_PANIC") {
+        std::panic::set_hook(Box::new(move |p| {
+            let _ = std::fs::write(&path, p.to_string());
+        }));
+    }
     let fixture = cfg!(feature = "fixtures") && std::env::args().any(|arg| arg == "--fixture");
     application().with_assets(assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
@@ -89,13 +95,26 @@ fn main() {
         .detach();
         gpui_kit::open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(800.), px(570.)), cx)),
-                window_min_size: Some(size(px(520.), px(400.))),
+                window_bounds: Some(WindowBounds::centered(None, size(px(1004.), px(621.)), cx)),
+                window_min_size: Some(size(px(445.), px(400.))),
                 ..Default::default()
             },
             cx,
             move |window, cx| {
                 window.set_window_title("Stolas Captions");
+                if let Ok(h) = appearance_settings::hwnd(window) {
+                    use windows_sys::Win32::UI::{HiDpi::GetDpiForWindow, WindowsAndMessaging::*};
+                    unsafe {
+                        let inst = GetWindowLongPtrW(h, GWLP_HINSTANCE) as _;
+                        for (slot, side) in [(ICON_SMALL, 16), (ICON_BIG, 48)] {
+                            let n = (side * GetDpiForWindow(h).max(96) as i32 + 48) / 96;
+                            let icon = LoadImageW(inst, 100usize as _, IMAGE_ICON, n, n, LR_SHARED);
+                            if !icon.is_null() {
+                                SendMessageW(h, WM_SETICON, slot as usize, icon as isize);
+                            }
+                        }
+                    }
+                }
                 cx.new(|cx| {
                     transcript::Transcript::new(
                         window,

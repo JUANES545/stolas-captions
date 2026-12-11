@@ -42,9 +42,11 @@ def verify(exe, out, desktop):
     with tempfile.TemporaryDirectory() as tmp:
         try:
             env=dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp)
+            env["STOLAS_FIXTURE_PANIC"]=str(out/"panic.txt")
             review=os.environ.get("STOLAS_FIXTURE_VIEW")=="review"
             picker=os.environ.get("STOLAS_FIXTURE_VIEW")=="picker"
             asr=os.environ.get("STOLAS_FIXTURE_VIEW")=="pcm"
+            parity=os.environ.get("STOLAS_FIXTURE_VIEW")=="parity"
             static=os.environ.get("STOLAS_FIXTURE_VIEW")=="static"
             wave=static or os.environ.get("STOLAS_FIXTURE_VIEW")=="wave"
             if static:
@@ -59,7 +61,7 @@ def verify(exe, out, desktop):
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
-            if not (review or picker or asr or wave or recovery): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            if not (review or picker or asr or wave or recovery or parity): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker:
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
@@ -67,7 +69,7 @@ def verify(exe, out, desktop):
                     extra=gui.CreateWindowEx(0,"STATIC",title,W.WS_OVERLAPPEDWINDOW,20,20,180,120,0,0,0,None)
                     gui.ShowWindow(extra,W.SW_SHOWNOACTIVATE)
                 env["STOLAS_FIXTURE_DWM"]=str(out/"dwm.txt")
-            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker else "--fixture", "--cpu"], desktop, job,env)
+            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker else "--fixture", "--cpu","--no-shortcut"], desktop, job,env)
             def window():
                 roots = []
                 gui.EnumWindows(lambda h, _: roots.append(h) if win32process.GetWindowThreadProcessId(h)[1] == pid and gui.IsWindowVisible(h) and gui.GetWindowText(h) == "Stolas Captions" else None, None)
@@ -76,10 +78,39 @@ def verify(exe, out, desktop):
             hwnd = wait(window)
             root = uia.ElementFromHandle(hwnd)
             def find(name):
-                return root.FindFirst(4, uia.CreatePropertyCondition(mod.UIA_NamePropertyId, name))
+                try:
+                    return uia.ElementFromHandle(hwnd).FindFirst(4, uia.CreatePropertyCondition(mod.UIA_NamePropertyId, name))
+                except comtypes.COMError as e:
+                    assert win32process.GetExitCodeProcess(proc)==259, f"app exited: {win32process.GetExitCodeProcess(proc):#x}"
+                    if e.hresult not in (-2147418113,-2147220991):raise
+                    return None
             def invoke(name):
                 wait(lambda: find(name)).GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+            def editor_point(x,y):
+                box=wait(lambda:find("Confirmed transcript")).CurrentBoundingRectangle
+                return gui.ScreenToClient(hwnd,(box.left+x,box.top+y))
             scenario=os.environ.get("STOLAS_FIXTURE_VIEW")
+            if parity:
+                wait(lambda:find("Stopped"))
+                for width,height,key in [(1020,660,"wide"),(475,565,"compact")]:
+                    gui.SetWindowPos(hwnd,0,0,0,width,height,W.SWP_NOACTIVATE|W.SWP_NOZORDER|W.SWP_NOMOVE)
+                    time.sleep(.4)
+                    image_of(hwnd).save(out/(key+".png"))
+                    if find("Reading view"):
+                        invoke("Reading view");wait(lambda:find("Capture controls"))
+                        invoke("A+");invoke("A−")
+                        image_of(hwnd).save(out/(key+"-reading.png"))
+                        invoke("Capture controls");wait(lambda:find("Reading view"))
+                    invoke("Settings");wait(lambda:find("Window opacity"));time.sleep(.15)
+                    image_of(hwnd).save(out/(key+"-settings.png"))
+                    invoke("Back");wait(lambda:find("Settings"))
+                data["screens"]="matched synthetic PCM, private HWND"
+                invoke("Settings");invoke("Dictation");invoke("Record shortcut")
+                gui.PostMessage(hwnd,W.WM_KEYDOWN,W.VK_F8,1)
+                gui.PostMessage(hwnd,W.WM_KEYUP,W.VK_F8,0xc0000001)
+                wait(lambda:find("Unsaved shortcut"))
+                data["captured_local_f8"]=True
+                return
             if scenario in ("burst","high-water"):
                 high=scenario=="high-water"
                 wait(lambda:find("UI saturation stopped capture" if high else "Stopped"))
@@ -238,6 +269,8 @@ def verify(exe, out, desktop):
                 wait(lambda:all(find(n) for n in names))
                 invoke("Next");wait(lambda:find("ZZ Bravo"))
                 assert not find(names[1])
+                invoke("Settings");wait(lambda:find("Window opacity"));invoke("Back");wait(lambda:find("ZZ Bravo"))
+                data["settings_returned_to_picker_page"]=True
                 invoke("Previous");wait(lambda:find(names[1]))
                 data["paging"]=True
                 invoke(names[1]); wait(lambda:find(names[1]))
@@ -275,7 +308,8 @@ def verify(exe, out, desktop):
                 invoke("Copy paragraph 2")
                 wait(lambda:find("Test buffer: Next stop: Central."))
                 data["copied_latest_icon"]=True
-                gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,85|(143<<16))
+                x,y=editor_point(22,12)
+                gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(x&65535)|((y&65535)<<16))
                 invoke("Copy paragraph 1")
                 wait(lambda:find("Test buffer: El tren llegó."))
                 data["copied_hover_icon"]=True
@@ -382,9 +416,10 @@ def verify(exe, out, desktop):
             data["uia_select_applied"] = selection()=="255. Palabras de prueba."
             loc=lambda x,y:(x&65535)|((y&65535)<<16)
             # Only addressed messages to the fixture HWND. No global pointer move, keyboard injection or clipboard.
-            gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,loc(48,164))
-            gui.PostMessage(hwnd,W.WM_MOUSEMOVE,W.MK_LBUTTON,loc(146,164))
-            gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,loc(146,164))
+            a,b=editor_point(22,25),editor_point(105,25)
+            gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,loc(*a))
+            gui.PostMessage(hwnd,W.WM_MOUSEMOVE,W.MK_LBUTTON,loc(*b))
+            gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,loc(*b))
             time.sleep(.3)
             data["pointer_drag_selection"]=selection()
             if not data["uia_select_applied"]:
@@ -395,14 +430,16 @@ def verify(exe, out, desktop):
                 return visible.GetElement(0).GetText(50) if visible.Length else None
             before=top()
             time.sleep(.2)
-            before_image=image_of(hwnd).crop((45,145,680,222))
+            x,y=editor_point(24,16)
+            area=(x,y,x+350,y+70)
+            before_image=image_of(hwnd).crop(area)
             Path(tmp,"tail").touch()
             wait(lambda:find("Stopped"))
             assert text.DocumentRange.GetText(-1).endswith("Buffered final.")
             assert selection()=="255. Palabras de prueba."
             data.update(selected_after_tail=selection(), visible_before=before, visible_after=top())
             if before is not None: assert top()==before
-            after_image=image_of(hwnd).crop((45,145,680,222))
+            after_image=image_of(hwnd).crop(area)
             data["reading_pixels_before"]=hashlib.sha256(before_image.tobytes()).hexdigest()
             data["reading_pixels_after"]=hashlib.sha256(after_image.tobytes()).hexdigest()
             assert len(before_image.getcolors(65536))>10 and before_image.tobytes()==after_image.tobytes(), "reading viewport moved"

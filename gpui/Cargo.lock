@@ -5634,7 +5634,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stolas-transcript"
-version = "0.18.0-preview.1"
+version = "0.18.0-preview.2"
 dependencies = [
  "anyhow",
  "async-channel",

@@ -46,8 +46,8 @@ def main():
     if args.compile:
         compiler=Path(os.environ["LOCALAPPDATA"])/"Programs/Inno Setup 6/ISCC.exe"
         out=root/"dist";out.mkdir(exist_ok=True)
-        artifact=out/"StolasCaptions-GPUI-0.18.0-preview.1-Setup.exe"
+        artifact=out/"StolasCaptions-GPUI-0.18.0-preview.2-Setup.exe"
         if artifact.exists():raise FileExistsError(artifact)
-        subprocess.run([compiler,"/Q",f"/DFileManifest={listing}",f"/DOutputPath={out}",here/"Preview.iss"],check=True)
+        subprocess.run([compiler,"/Q",f"/DPreviewExeHash={checks['StolasTranscript.exe']}",f"/DFileManifest={listing}",f"/DOutputPath={out}",here/"Preview.iss"],check=True)
         print(artifact,artifact.stat().st_size,digest(artifact))
 if __name__=="__main__":main()
