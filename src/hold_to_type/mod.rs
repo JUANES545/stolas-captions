@@ -827,7 +827,14 @@ impl Controller {
             self.worker.lock().unwrap().is_none(),
             "Disarm the shortcut before changing it."
         );
-        if let Some(b) = binding {
+        #[cfg(feature = "fixtures")]
+        let fixture_probe = std::env::args().any(|a| a == "--fixture")
+            && std::env::var_os("STOLAS_FIXTURE_ARM").is_some();
+        #[cfg(not(feature = "fixtures"))]
+        let fixture_probe = false;
+        if let Some(b) = binding
+            && !fixture_probe
+        {
             // Use a separate thread so the probe cannot collide with UI-thread hotkey IDs.
             thread::spawn(move || {
                 b.register()?;

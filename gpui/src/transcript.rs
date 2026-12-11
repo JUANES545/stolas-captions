@@ -25,6 +25,7 @@ use {crate::engine::Language, std::time::Duration};
 type Message = (Option<u64>, Update);
 mod dictation;
 mod mailbox;
+mod record_key;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Read,
@@ -43,6 +44,7 @@ pub struct Transcript {
     zoom: i8,
     settings_from: Page,
     nav_focus: FocusHandle,
+    back_focus: FocusHandle,
     source_focus: FocusHandle,
     read_focus: FocusHandle,
     dict_focus: FocusHandle,
@@ -392,6 +394,7 @@ impl Transcript {
             zoom: 0,
             settings_from: Page::Read,
             nav_focus: cx.focus_handle(),
+            back_focus: cx.focus_handle(),
             source_focus: cx.focus_handle(),
             read_focus: cx.focus_handle(),
             dict_focus: cx.focus_handle(),
@@ -1133,6 +1136,9 @@ impl Transcript {
             )
             .child(
                 Button::new("source")
+                    .icon(gpui_kit::component::Icon::default().data(include_bytes!(
+                        "../../.ai-refs/gpui-kit/crates/assets/assets/icons/monitor.svg"
+                    )))
                     .primary()
                     .bg(if active {
                         cx.theme().muted
@@ -1177,12 +1183,14 @@ impl Transcript {
                     .gap_2()
                     .child(
                         Button::new("start")
+                            .icon(gpui_kit::assets::IconName::Play)
                             .label("Start")
                             .disabled(active || (!self.fixture && self.source.is_none()))
                             .on_click(cx.listener(|s, _, w, cx| s.start(w, cx))),
                     )
                     .child(
                         Button::new("stop")
+                            .icon(gpui_kit::assets::IconName::Square)
                             .label("Stop")
                             .disabled(!active || self.stopping)
                             .on_click(cx.listener(|s, _, _, cx| s.stop(cx))),
@@ -1554,9 +1562,11 @@ impl Render for Transcript {
                 Button::new("picker-settings")
                     .label("Settings")
                     .track_focus(&self.nav_focus)
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_click(cx.listener(|s, _, w, cx| {
                         s.settings_from = Page::Sources;
                         s.page = Page::Settings;
+                        let f = s.back_focus.clone();
+                        w.on_next_frame(move |w, cx| f.focus(w, cx));
                         cx.notify();
                     })),
             );
@@ -1564,14 +1574,17 @@ impl Render for Transcript {
         actions = actions.child(if self.page != Page::Read {
             Button::new("back")
                 .label("Back")
+                .track_focus(&self.back_focus)
                 .on_click(cx.listener(|s, _, w, cx| s.back(w, cx)))
         } else {
             Button::new("settings")
                 .label("Settings")
                 .track_focus(&self.nav_focus)
-                .on_click(cx.listener(|s, _, _, cx| {
+                .on_click(cx.listener(|s, _, w, cx| {
                     s.settings_from = Page::Read;
                     s.page = Page::Settings;
+                    let f = s.back_focus.clone();
+                    w.on_next_frame(move |w, cx| f.focus(w, cx));
                     cx.notify();
                 }))
         });

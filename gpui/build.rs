@@ -20,4 +20,6 @@ fn main() {
         .expect("start Windows resource compiler");
     assert!(result.success(), "resource compilation failed: {result}");
     println!("cargo:rustc-link-arg={}", obj.display());
+    // Nested Win32/GPUI callbacks and unoptimized view builders exceed GNU's 1 MiB PE default.
+    println!("cargo:rustc-link-arg=--stack=8388608");
 }

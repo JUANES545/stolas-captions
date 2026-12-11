@@ -54,14 +54,14 @@ def verify(exe, out, desktop):
                 (folder/"indicator.txt").write_text("false auto")
             recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
-            if arm_mode in ("arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
+            if arm_mode in ("recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
             if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
             if arm_mode in ("burst","high-water"):env["STOLAS_FIXTURE_BURST"]="1"
             if arm_mode=="high-water":env["STOLAS_FIXTURE_HIGH_WATER"]="1"
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
-            if not (review or picker or asr or wave or recovery or parity): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            if not (review or picker or asr or wave or recovery or parity or arm_mode=="recorder"): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker:
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
@@ -90,6 +90,42 @@ def verify(exe, out, desktop):
                 box=wait(lambda:find("Confirmed transcript")).CurrentBoundingRectangle
                 return gui.ScreenToClient(hwnd,(box.left+x,box.top+y))
             scenario=os.environ.get("STOLAS_FIXTURE_VIEW")
+            def key(vk):
+                gui.PostMessage(hwnd,W.WM_KEYDOWN,vk,1)
+                gui.PostMessage(hwnd,W.WM_KEYUP,vk,0xc0000001)
+            if scenario=="recorder":
+                wait(lambda:find("Stopped"));log=Path(tmp)/"registration.log"
+                def calls():return log.read_text().splitlines() if log.exists() else []
+                find("Settings").SetFocus();key(W.VK_RETURN)
+                wait(lambda:find("Window opacity"));time.sleep(.12)
+                key(W.VK_RETURN);wait(lambda:find("Settings"))
+                key(W.VK_RETURN);wait(lambda:find("Window opacity"));key(W.VK_ESCAPE);wait(lambda:find("Settings"))
+                data["keyboard"]="Enter opens Settings, Enter activates Back, Enter reopens Settings; Escape returns"
+                invoke("Settings");invoke("Dictation")
+                def begin():
+                    invoke("Record shortcut");wait(lambda:find("Press keys · Esc to cancel · Delete to clear"))
+                def chord(vk):
+                    gui.PostMessage(hwnd,W.WM_KEYDOWN,W.VK_CONTROL,1)
+                    gui.PostMessage(hwnd,W.WM_KEYDOWN,W.VK_SHIFT,1)
+                    key(vk)
+                    gui.PostMessage(hwnd,W.WM_KEYUP,W.VK_SHIFT,0xc0000001)
+                    gui.PostMessage(hwnd,W.WM_KEYUP,W.VK_CONTROL,0xc0000001)
+                for shift in (False,True):
+                    n=len(calls());begin()
+                    if shift:gui.PostMessage(hwnd,W.WM_KEYDOWN,W.VK_SHIFT,1)
+                    key(W.VK_TAB)
+                    if shift:gui.PostMessage(hwnd,W.WM_KEYUP,W.VK_SHIFT,0xc0000001)
+                    wait(lambda:calls()[n:]==["false","true"])
+                n=len(calls());begin();find("Mode: Hold").SetFocus();wait(lambda:calls()[n:]==["false","true"])
+                begin();chord(0xbd);wait(lambda:find("Unsaved shortcut"));invoke("Save shortcut")
+                saved=Path(tmp)/"StolasCaptions-GPUI-preview"/"hold-shortcut.txt"
+                wait(lambda:saved.exists() and saved.read_text().strip()=="Ctrl+Shift+-")
+                begin();chord(ord("J"));wait(lambda:find("Cancel shortcut").CurrentIsEnabled and find("Unsaved shortcut"))
+                invoke("Cancel shortcut");wait(lambda:find("Shortcut unchanged"))
+                assert saved.read_text().strip()=="Ctrl+Shift+-" and calls()[-1]=="true"
+                data["recorder"]="Tab/Shift+Tab/blur restored; physical Ctrl+Shift+OEM_MINUS saved; Ctrl+Shift+J cancelled"
+                data["registered_globally"]=False
+                return
             if parity:
                 wait(lambda:find("Stopped"))
                 for width,height,key in [(1020,660,"wide"),(475,565,"compact")]:
@@ -269,7 +305,9 @@ def verify(exe, out, desktop):
                 wait(lambda:all(find(n) for n in names))
                 invoke("Next");wait(lambda:find("ZZ Bravo"))
                 assert not find(names[1])
-                invoke("Settings");wait(lambda:find("Window opacity"));invoke("Back");wait(lambda:find("ZZ Bravo"))
+                find("Settings").SetFocus();key(W.VK_RETURN)
+                wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_ESCAPE);wait(lambda:find("ZZ Bravo"))
+                key(W.VK_RETURN);wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_RETURN);wait(lambda:find("ZZ Bravo"))
                 data["settings_returned_to_picker_page"]=True
                 invoke("Previous");wait(lambda:find(names[1]))
                 data["paging"]=True

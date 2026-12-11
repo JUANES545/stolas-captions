@@ -45,6 +45,18 @@ type
     Attributes, CreateLow, CreateHigh, AccessLow, AccessHigh, WriteLow, WriteHigh,
     Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow: Cardinal;
   end;
+  TDirectoryEntry = record
+    Attributes, CreateLow, CreateHigh, AccessLow, AccessHigh, WriteLow, WriteHigh,
+    SizeHigh, SizeLow, Reserved0, Reserved1: Cardinal;
+    Name: array[0..259] of Char;
+    ShortName: array[0..13] of Char;
+  end;
+function FirstEntry(Pattern: String; var Entry: TDirectoryEntry): THandle;
+  external 'FindFirstFileW@kernel32.dll stdcall setuponly';
+function NextEntry(Search: THandle; var Entry: TDirectoryEntry): LongBool;
+  external 'FindNextFileW@kernel32.dll stdcall setuponly';
+function CloseSearch(Search: THandle): LongBool;
+  external 'FindClose@kernel32.dll stdcall setuponly';
 function OpenForAttributes(Name: String; Access, Share: Cardinal; Security: LongWord;
   Creation, Flags: Cardinal; Template: THandle): THandle;
   external 'CreateFileW@kernel32.dll stdcall setuponly';
@@ -63,35 +75,61 @@ begin
 end;
 
 function SafeTree(const Dir: String): Boolean;
-var R: TFindRec;
+var R: TDirectoryEntry; H: THandle; Err: Cardinal; Name: String; I: Integer;
 begin
   Result := False;
-  if FindFirst(Dir + '\*', R) then begin
-    try
-      repeat
-        if (R.Name <> '.') and (R.Name <> '..') then begin
-          if (R.Attributes and $400) <> 0 then Exit;
-          if (R.Attributes and $10) <> 0 then begin
-            if not SafeTree(Dir + '\' + R.Name) then Exit;
-          end else if not SingleFile(Dir + '\' + R.Name) then Exit;
-        end;
-      until not FindNext(R);
-    finally FindClose(R); end;
-  end else Exit;
-  Result := True;
+  H := FirstEntry(Dir + '\*', R);
+  Err := DLLGetLastError;
+  if H = THandle(-1) then begin
+    { A verified existing directory with no matching entries is empty. }
+    if Err = 2 then begin
+      Err := FileAttributes(Dir);
+      Result := (Err <> $FFFFFFFF) and ((Err and $410) = $10);
+    end;
+    Exit;
+  end;
+  try
+    repeat
+      Name := ''; I := 0;
+      while I < 260 do begin
+        if R.Name[I] = #0 then Break;
+        Name := Name + R.Name[I]; Inc(I);
+      end;
+      if (I = 260) or (Name = '') then Exit;
+      if (Name <> '.') and (Name <> '..') then begin
+        if (R.Attributes and $400) <> 0 then Exit;
+        if (R.Attributes and $10) <> 0 then begin
+          if not SafeTree(Dir + '\' + Name) then Exit;
+        end else if not SingleFile(Dir + '\' + Name) then Exit;
+      end;
+      if not NextEntry(H,R) then begin
+        Err := DLLGetLastError;
+        Result := Err = 18; { ERROR_NO_MORE_FILES only }
+        Exit;
+      end;
+    until False;
+  finally CloseSearch(H); end;
 end;
 
 const PreviewKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{2435E9F1-B944-41E2-8CA3-FD241B8B8BAE}_is1';
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Expected, Path, Parent, Personal, PrevPath, PrevVersion, Uninstall, Exe, Hash: String; Attributes: Cardinal;
+var Expected, Path, Parent, Personal, PrevPath, PrevVersion, Uninstall, Exe, Hash: String; Attributes, Err: Cardinal; Existing, SawDirectory: Boolean;
 begin
   Result := 'Installation requires the dedicated preview directory.';
   Expected := ExpandConstant('{localappdata}\Programs\Stolas Captions GPUI Preview');
   if CompareText(ExpandFileName(WizardDirValue), Expected) <> 0 then Exit;
   Path := Expected;
+  Existing := False; SawDirectory := False;
   repeat
     Attributes := FileAttributes(Path);
-    if (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0) then Exit;
+    Err := DLLGetLastError;
+    if Attributes = $FFFFFFFF then begin
+      if SawDirectory or ((Err <> 2) and (Err <> 3)) then Exit;
+    end else begin
+      if ((Attributes and $10) = 0) or ((Attributes and $400) <> 0) then Exit;
+      SawDirectory := True;
+      if Path = Expected then Existing := True;
+    end;
     Parent := ExtractFileDir(Path);
     if Parent = Path then Break;
     Path := Parent;
@@ -100,15 +138,17 @@ begin
     if (Personal = '') or
        (Pos(Lowercase(AddBackslash(ExpandFileName(Personal))), Lowercase(AddBackslash(Expected))) = 1) or
        (Pos(Lowercase(AddBackslash(Expected)), Lowercase(AddBackslash(ExpandFileName(Personal)))) = 1) then Exit;
-  if FileExists(Expected) then Exit;
-  if DirExists(Expected) or RegKeyExists(HKCU, PreviewKey) then begin
+  if not SawDirectory then Exit;
+  if Existing or RegKeyExists(HKCU, PreviewKey) then begin
     Result := 'The existing folder does not match a supported GPUI preview installation.';
     if not RegQueryStringValue(HKCU, PreviewKey, 'InstallLocation', PrevPath) or
        (CompareText(RemoveBackslashUnlessRoot(PrevPath), Expected) <> 0) or
        not RegQueryStringValue(HKCU, PreviewKey, 'DisplayVersion', PrevVersion) or
        not RegQueryStringValue(HKCU, PreviewKey, 'UninstallString', Uninstall) then Exit;
     if CompareText(RemoveQuotes(Uninstall), Expected + '\unins000.exe') <> 0 then Exit;
-    if not FileExists(Expected + '\unins000.exe') or not FileExists(Expected + '\unins000.dat') or not SafeTree(Expected) then Exit;
+    if not Existing then Exit;
+    if not SafeTree(Expected) then Exit;
+    if not SingleFile(Expected + '\unins000.exe') or not SingleFile(Expected + '\unins000.dat') then Exit;
     Exe := Expected + '\StolasTranscript.exe';
     if not FileExists(Exe) then Exit;
     Hash := GetSHA256OfFile(Exe);
