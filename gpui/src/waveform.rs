@@ -75,24 +75,6 @@ impl Wave {
                 }
             }
         };
-        #[cfg(feature = "fixtures")]
-        if std::env::args().any(|a| a == "--fixture")
-            && std::env::var_os("STOLAS_FIXTURE_WAVE").is_some()
-        {
-            let sample = submit.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let mut level = AuthorizedLevel::default();
-                let pcm: Vec<u8> = (0..320)
-                    .flat_map(|i| ((i % 40 * 550 - 11000) as i16).to_le_bytes())
-                    .collect();
-                for _ in 0..70 {
-                    level.packet(&pcm, Instant::now());
-                    sample(level);
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            });
-        }
         source.on_authorized_level(submit);
         let wake = cx.spawn(async move |weak, cx| {
             while rx.recv().await.is_ok() {
@@ -134,7 +116,7 @@ fn motion() -> bool {
 impl Render for Wave {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active.clone();
-        let moving = self.enabled && self.motion && window.is_visible();
+        let moving = self.enabled && motion() && window.is_visible();
         let ink: Hsla = if crate::appearance_settings::high_contrast() {
             rgb(crate::palette::color(unsafe {
                 windows_sys::Win32::Graphics::Gdi::GetSysColor(

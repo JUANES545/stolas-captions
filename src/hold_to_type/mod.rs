@@ -684,6 +684,60 @@ impl Source {
     pub fn timestamp(&self) -> u64 {
         clock()
     }
+    #[cfg(feature = "fixtures")]
+    pub(crate) fn fixture_meter_packets(&self, field: isize, log: &std::path::Path) -> Result<()> {
+        let tag = Arc::new(Ticket {
+            valid: Arc::new(AtomicBool::new(true)),
+        });
+        let pcm: Vec<u8> = (0..320)
+            .flat_map(|i| ((i % 40 * 550 - 11000) as i16).to_le_bytes())
+            .collect();
+        let report = log.with_extension("packets");
+        let route = self
+            .0
+            .lock()
+            .unwrap()
+            .external_badge
+            .clone()
+            .context("missing GPUI badge route")?;
+        self.select(Some(crate::targets::AudioSource::EntirePc)); // Model identity only; no capture or input registration.
+        let mut stamp = self.timestamp();
+        self.packet(stamp, &pcm);
+        self.drain(stamp + FRAME * 320, false);
+        ensure!(
+            self.0.lock().unwrap().level.at(std::time::Instant::now()) == 0.,
+            "unadmitted PCM reached meter"
+        );
+        self.accept(tag.clone(), stamp, false)?;
+        let current = || phase_for(&Arc::downgrade(&tag), Some(&tag), true).map(|_| field);
+        (route.send)(current());
+        std::thread::sleep(Duration::from_millis(1500));
+        for _ in 0..70 {
+            self.packet(stamp, &pcm);
+            stamp += FRAME * 320;
+            self.0.lock().unwrap().advance_hold(&tag, true, stamp);
+            self.drain(stamp, false);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        tag.valid.store(false, Ordering::Release);
+        (route.send)(current());
+        self.packet(stamp, &pcm);
+        let (clips, _) = self.drain(stamp + 320 * FRAME, true);
+        ensure!(
+            clips.is_empty() && !self.held() && current().is_none(),
+            "cancelled hold retained audio/indicator"
+        );
+        ensure!(
+            route.healthy.load(Ordering::Acquire),
+            "native indicator fallback occurred"
+        );
+        std::fs::write(
+            report,
+            "no hold: no level; admitted: 70 PCM packets; invalidated: no clip, badge hidden; GPUI route healthy",
+        )?;
+        Ok(())
+    }
 }
 
 pub struct Controller {

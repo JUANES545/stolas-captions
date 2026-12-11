@@ -25,6 +25,21 @@ pub(super) struct Dictation {
     _notifications: Task<()>,
 }
 impl Dictation {
+    fn arm_monitor(&self, active: bool) -> Result<()> {
+        #[cfg(feature = "fixtures")]
+        if std::env::args().any(|a| a == "--fixture")
+            && std::env::var_os("STOLAS_FIXTURE_ARM").is_some()
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(std::env::var_os("STOLAS_FIXTURE_ARM").unwrap())?;
+            writeln!(f, "{active}")?;
+            return Ok(());
+        }
+        self.controller.arm(active)
+    }
     pub fn new(window: &mut Window, cx: &mut Context<Transcript>) -> Result<Self> {
         let controller = Controller::open()?; // Opening does not register a binding.
         let source = controller.source();
@@ -50,12 +65,13 @@ impl Dictation {
                 && std::env::var_os("STOLAS_FIXTURE_WAVE").is_some()
             {
                 let anchor = crate::appearance_settings::hwnd(window)? as isize;
-                let send = notify.clone();
+                let src = source.clone();
+                let log =
+                    std::path::PathBuf::from(std::env::var_os("STOLAS_FIXTURE_WAVE").unwrap());
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(450));
-                    send(Some(anchor));
-                    std::thread::sleep(Duration::from_secs(8));
-                    send(None);
+                    src.fixture_meter_packets(anchor, &log)
+                        .expect("authorized packet fixture");
                 });
             }
             source.set_badge_renderer(healthy.clone(), notify);
@@ -64,29 +80,36 @@ impl Dictation {
             let _ = wake.try_send(());
         });
         let view = cx.weak_entity();
+        let clock = cx.background_executor().clone();
         let notifications = window.spawn(cx, async move |async_cx| {
             while rx.recv().await.is_ok() {
-                if !matches!(
-                    async_cx.update(|window, cx| view.update(cx, |s, cx| {
-                        s.sync_badge(cx);
-                        let Some(d) = s.dictation.as_ref() else {
-                            return;
-                        };
-                        let (requested, notes) = d.source.events();
-                        let run = requested && d.armed && s.receiver.is_none();
-                        if let Some(head) = d.source.recovery_head() {
-                            s.status = head.warning().into();
-                        } else if let Some(note) = notes.last() {
-                            s.status = note.clone();
-                        }
-                        if run {
-                            s.start_mode(true, window, cx);
-                        }
-                        cx.notify();
-                    })),
-                    Ok(Ok(()))
-                ) {
-                    break;
+                loop {
+                    if matches!(
+                        async_cx.update(|window, cx| view.update(cx, |s, cx| {
+                            s.sync_badge(cx);
+                            let Some(d) = s.dictation.as_ref() else {
+                                return;
+                            };
+                            let (requested, notes) = d.source.events();
+                            let run = requested && d.armed && s.receiver.is_none();
+                            if let Some(head) = d.source.recovery_head() {
+                                s.status = head.warning().into();
+                            } else if let Some(note) = notes.last() {
+                                s.status = note.clone();
+                            }
+                            if run {
+                                s.start_mode(true, window, cx);
+                            }
+                            cx.notify();
+                        })),
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
+                    if view.upgrade().is_none() {
+                        return;
+                    }
+                    clock.timer(std::time::Duration::from_millis(1)).await;
                 }
             }
         });
@@ -111,7 +134,7 @@ impl Dictation {
     }
     pub fn disarm(&mut self) -> Result<()> {
         if self.armed {
-            self.controller.arm(false)?;
+            self.arm_monitor(false)?;
             self.armed = false;
         }
         Ok(())
@@ -123,6 +146,19 @@ impl Dictation {
 }
 
 impl Transcript {
+    pub(super) fn restore_arm(&mut self, cx: &mut Context<Self>) {
+        if self.receiver.is_some() || self.closing || !std::mem::take(&mut self.resume_arm) {
+            return;
+        }
+        let Some(d) = &mut self.dictation else { return };
+        if self.source.as_ref().is_some_and(|s| s.window_present()) && !d.armed {
+            match d.arm_monitor(true) {
+                Ok(()) => d.armed = true,
+                Err(e) => self.status = format!("Cannot restore shortcut: {e:#}"),
+            }
+        }
+        cx.notify();
+    }
     fn sync_badge(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &mut self.dictation else { return };
         let field = *d.latest_field.lock().expect("indicator field");
@@ -262,14 +298,20 @@ impl Transcript {
                     .child(Self::action(
                         cx,
                         "arm",
-                        if d.armed {
+                        if d.armed || self.resume_arm {
                             "Disarm shortcut"
                         } else {
                             "Arm shortcut"
                         },
-                        d.armed || (!self.fixture && self.source.is_some() && d.placing.is_none()),
+                        self.resume_arm
+                            || d.armed
+                            || (!self.fixture && self.source.is_some() && d.placing.is_none()),
                         |s, _, _| {
                             let source = s.source.clone();
+                            if s.resume_arm {
+                                s.resume_arm = false;
+                                return Ok(());
+                            }
                             let d = s.dict()?;
                             if d.armed {
                                 d.disarm()?
@@ -279,7 +321,7 @@ impl Transcript {
                                     "Choose an available audio source"
                                 );
                                 d.source.select(source);
-                                d.controller.arm(true)?;
+                                d.arm_monitor(true)?;
                                 d.armed = true;
                             }
                             Ok(())
@@ -430,6 +472,10 @@ impl Transcript {
         });
         self.dict()?.review = None;
         self.page = Page::Settings;
+        if self.closing {
+            self.closing = false;
+            self.restore_arm(cx);
+        }
         ensure!(
             resolved == Some(true),
             "Fragment changed; review the current fragment"

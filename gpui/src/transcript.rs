@@ -24,12 +24,14 @@ use {crate::engine::Language, std::time::Duration};
 
 type Message = (Option<u64>, Update);
 mod dictation;
+mod mailbox;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Read,
     Sources,
     Settings,
     Style,
+    Color(bool),
     Dictation,
     Recovery,
 }
@@ -56,6 +58,9 @@ pub struct Transcript {
     source: Option<AudioSource>,
     spoken: Arc<Mutex<Spoken>>,
     receiver: Option<Task<()>>,
+    closing: bool,
+    resume_arm: bool,
+    color: Entity<gpui_kit::component::input::InputState>,
     stopping: bool,
     stop: Arc<AtomicBool>,
     boundary: Arc<AtomicU64>,
@@ -277,6 +282,7 @@ impl Transcript {
         font_error: Option<String>,
     ) -> Self {
         let edit = cx.new(|cx| TextareaState::new(window, cx));
+        let color = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
         use gpui_kit::component::slider::{SliderEvent, SliderState};
         let opacity = cx.new(|_| {
             SliderState::new()
@@ -311,17 +317,25 @@ impl Transcript {
         let (wake, notices) = async_channel::bounded(1);
         let translation = cx.spawn(async move |weak, cx| {
             while notices.recv().await.is_ok() {
-                if weak
-                    .update(cx, |s, cx| {
-                        if let Err(e) = s.appearance.receive() {
-                            s.appearance.disable_after_error();
-                            s.status = format!("Translation off: {e:#}");
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
+                loop {
+                    if weak
+                        .update(cx, |s, cx| {
+                            if let Err(e) = s.appearance.receive() {
+                                s.appearance.disable_after_error();
+                                s.status = format!("Translation off: {e:#}");
+                            }
+                            cx.notify();
+                        })
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    if weak.upgrade().is_none() {
+                        return;
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1))
+                        .await;
                 }
             }
         });
@@ -340,6 +354,9 @@ impl Transcript {
             }
         });
         let mut this = Self {
+            closing: false,
+            resume_arm: false,
+            color,
             overlay: None,
             opening: false,
             native_strip: std::env::args().any(|a| a == "--native-captions"),
@@ -387,6 +404,13 @@ impl Transcript {
         }
         match dictation::Dictation::new(window, cx) {
             Ok(d) => {
+                #[cfg(feature = "fixtures")]
+                let mut d = d;
+                #[cfg(feature = "fixtures")]
+                if fixture && std::env::var_os("STOLAS_FIXTURE_ARM").is_some() {
+                    this.source = Some(AudioSource::EntirePc);
+                    d.armed = true;
+                }
                 d.source.select(this.source.clone());
                 #[cfg(feature = "fixtures")]
                 if fixture && std::env::var_os("STOLAS_FIXTURE_RECOVERY").is_some() {
@@ -405,15 +429,56 @@ impl Transcript {
         if let Err(e) = this.appearance.load(window, cx) {
             this.status = format!("Cannot restore appearance: {e:#}");
         }
+        match crate::appearance_settings::hwnd(window).and_then(crate::contrast::observe) {
+            Ok(rx) => {
+                let view = cx.weak_entity();
+                window
+                    .spawn(cx, async move |acx| {
+                        while rx.recv().await.is_ok() {
+                            let _ = acx.update(|w, cx| {
+                                crate::apply_colors(cx);
+                                let _ = view.update(cx, |v, cx| {
+                                    let effective = if crate::appearance_settings::high_contrast() {
+                                        100
+                                    } else {
+                                        match crate::preferences::load() {
+                                            Ok(n) => n,
+                                            Err(e) => {
+                                                v.status = format!("Cannot restore opacity: {e}");
+                                                100
+                                            }
+                                        }
+                                    };
+                                    if let Err(e) = v.appearance.set_opacity(effective, w) {
+                                        v.status = e.to_string();
+                                    }
+                                    if let Some(d) = &v.dictation {
+                                        d.wave.update(cx, |_, cx| cx.notify());
+                                    }
+                                    cx.notify();
+                                });
+                                cx.refresh_windows();
+                            });
+                        }
+                    })
+                    .detach();
+            }
+            Err(e) => this.status = e.to_string(),
+        }
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |view, cx| {
+                view.closing = true;
                 if let Some(d) = &mut view.dictation {
+                    view.resume_arm |= d.armed;
                     if let Err(e) = d.disarm() {
+                        view.closing = false;
                         view.status = e.to_string();
                         cx.notify();
                         return false;
                     }
-                    if let Some(head) = d.source.recovery_head() {
+                    if let Some(head) = d.source.recovery_head()
+                        && view.receiver.is_none()
+                    {
                         d.review = Some(head);
                         view.page = Page::Recovery;
                         view.status = head.warning().into();
@@ -428,7 +493,7 @@ impl Transcript {
                     true
                 }
             })
-            .unwrap_or(true)
+            .unwrap_or(false)
         });
         if fixture {
             this.start(window, cx);
@@ -456,7 +521,9 @@ impl Transcript {
         self.stopping = false;
         self.draft.clear();
         self.status = "Opening audio…".into();
-        let (tx, rx) = async_channel::bounded::<Message>(64);
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        let mailbox = Arc::new(mailbox::Mailbox::default());
+        let producer = mailbox.clone();
         let (stop, boundary, spoken) = (
             self.stop.clone(),
             self.boundary.clone(),
@@ -474,14 +541,11 @@ impl Transcript {
         std::thread::spawn(move || {
             let saturated = AtomicBool::new(false);
             let emit = |epoch, event| {
-                if matches!(event, Update::Activity(_)) {
-                    let _ = tx.try_send((epoch, event));
-                } else if matches!(event, Update::Backlog(_)) {
-                    if tx.try_send((epoch, event)).is_err() {
-                        saturated.store(true, Ordering::Release);
-                        stop.store(true, Ordering::Release);
-                    }
-                } else if tx.send_blocking((epoch, event)).is_err() {
+                if producer.publish(epoch, event) {
+                    saturated.store(true, Ordering::Release);
+                    stop.store(true, Ordering::Release);
+                }
+                if matches!(tx.try_send(()), Err(async_channel::TrySendError::Closed(_))) {
                     stop.store(true, Ordering::Release);
                 }
             };
@@ -489,6 +553,30 @@ impl Transcript {
             if fixture {
                 let epoch = boundary.load(Ordering::Acquire);
                 emit(None, Update::Ready);
+                if std::env::var_os("STOLAS_FIXTURE_BURST").is_some() {
+                    for i in 0..400 {
+                        emit(None, Update::Backlog("Catching up"));
+                        emit(None, Update::Activity("Listening"));
+                        emit(
+                            Some(epoch),
+                            Update::Draft(format!("draft {i}"), Language::English),
+                        );
+                        emit(
+                            Some(epoch),
+                            Update::Text(format!("final {i:03}"), true, Language::English),
+                        );
+                        if i == 200 {
+                            emit(None, Update::Delivery("Receipt retained".into()));
+                        }
+                    }
+                    let result = if stop.load(Ordering::Acquire) {
+                        Err(anyhow::anyhow!("UI saturation stopped capture"))
+                    } else {
+                        Ok(())
+                    };
+                    emit(None, Update::Done(result));
+                    return;
+                }
                 if let Some(root) = std::env::var_os("STOLAS_FIXTURE_ENGINE") {
                     let result = std::env::var_os("STOLAS_FIXTURE_SAMPLES")
                         .ok_or_else(|| anyhow::anyhow!("Synthetic PCM directory missing"))
@@ -569,46 +657,41 @@ impl Transcript {
             emit(None, Update::Done(result));
         });
         let weak = cx.weak_entity();
+        let retry_clock = cx.background_executor().clone();
         self.receiver = Some(window.spawn(cx, async move |cx| {
-            while let Ok(first) = rx.recv().await {
-                let mut events = Vec::with_capacity(32);
-                for item in
-                    std::iter::once(first).chain(std::iter::from_fn(|| rx.try_recv().ok()).take(31))
-                {
-                    if matches!(item.1, Update::Draft(..))
-                        && events
-                            .last()
-                            .is_some_and(|(e, u)| *e == item.0 && matches!(u, Update::Draft(..)))
-                    {
-                        events.pop();
-                    }
-                    events.push(item);
-                }
-                if !matches!(
-                    cx.update(|window, cx| weak.update(cx, |this, cx| {
-                        let laid_out = events.iter().any(|(_, u)| {
-                            matches!(
-                                u,
-                                Update::Text(..)
-                                    | Update::Incomplete(_, audio::CaptionStage::Final(_))
-                            )
-                        });
-                        for (epoch, event) in events {
-                            if epoch.is_none_or(|e| e == this.boundary.load(Ordering::Acquire)) {
-                                this.receive(event, window, cx);
-                            }
-                        }
-                        cx.notify();
-                        if laid_out {
-                            let owner = cx.weak_entity();
-                            window.on_next_frame(move |_, cx| {
-                                let _ = owner.update(cx, |_, cx| cx.notify());
+            while rx.recv().await.is_ok() {
+                loop {
+                    let result = cx.update(|window, cx| {
+                        weak.update(cx, |this, cx| {
+                            let (events, more) = mailbox.batch();
+                            let laid_out = events.iter().any(|(_, u)| {
+                                matches!(
+                                    u,
+                                    Update::Text(..)
+                                        | Update::Incomplete(_, audio::CaptionStage::Final(_))
+                                )
                             });
-                        }
-                    })),
-                    Ok(Ok(()))
-                ) {
-                    break;
+                            for (epoch, event) in events {
+                                if epoch.is_none_or(|e| e == this.boundary.load(Ordering::Acquire))
+                                {
+                                    this.receive(event, window, cx);
+                                }
+                            }
+                            cx.notify();
+                            if laid_out {
+                                let owner = cx.weak_entity();
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = owner.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                            more
+                        })
+                    });
+                    match result {
+                        Ok(Ok(false)) => break,
+                        Err(_) | Ok(Err(_)) if weak.upgrade().is_none() => return,
+                        _ => retry_clock.timer(std::time::Duration::from_millis(1)).await,
+                    }
                 }
             }
         }));
@@ -672,6 +755,19 @@ impl Transcript {
                 self.stopping = false;
                 self.draft.clear();
                 self.status = result.map_or_else(|e| format!("{e:#}"), |_| "Stopped".into());
+                if self.closing {
+                    if let Some(d) = &mut self.dictation
+                        && let Some(h) = d.source.recovery_head()
+                    {
+                        d.review = Some(h);
+                        self.page = Page::Recovery;
+                        self.status = h.warning().into();
+                    } else {
+                        window.remove_window();
+                    }
+                } else {
+                    self.restore_arm(cx);
+                }
             }
             Update::Delivery(text) => self.status = text,
             _ => {}
@@ -731,6 +827,7 @@ impl Transcript {
         self.draft.clear();
         self.status = "Finishing buffered speech…".into();
         if let Some(d) = &mut self.dictation {
+            self.resume_arm |= d.armed;
             d.source.continuous(false);
             if let Err(e) = d.disarm() {
                 self.status = e.to_string();
@@ -953,6 +1050,8 @@ impl Render for Transcript {
             Page::Sources => "Audio source",
             Page::Settings => "Settings",
             Page::Style => "Subtitle style",
+            Page::Color(true) => "Outline color",
+            Page::Color(false) => "Text color",
             Page::Dictation => "Dictation",
             Page::Recovery => "Review dictation",
         };
@@ -975,17 +1074,24 @@ impl Render for Transcript {
                         .label("Back")
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.check_source();
+                            if s.page == Page::Recovery && s.closing {
+                                s.closing = false;
+                                s.restore_arm(cx);
+                            }
                             if let Some(d) = &mut s.dictation {
                                 d.cancel_place();
                                 d.review = None;
                             }
-                            s.page =
-                                if matches!(s.page, Page::Style | Page::Dictation | Page::Recovery)
-                                {
-                                    Page::Settings
-                                } else {
-                                    Page::Read
-                                };
+                            s.page = if matches!(s.page, Page::Color(_)) {
+                                Page::Style
+                            } else if matches!(
+                                s.page,
+                                Page::Style | Page::Dictation | Page::Recovery
+                            ) {
+                                Page::Settings
+                            } else {
+                                Page::Read
+                            };
                             cx.notify();
                         }))
                 } else {
@@ -1193,6 +1299,52 @@ impl Render for Transcript {
                     );
                 }
             }
+            Page::Color(outline) => {
+                root = root
+                    .child(
+                        gpui_kit::component::input::Input::new(&self.color).aria_label("Hex color"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(Self::action(
+                                cx,
+                                "apply-color",
+                                "Apply color",
+                                !crate::appearance_settings::high_contrast(),
+                                move |s, _, cx| {
+                                    let v = s.color.read(cx).value();
+                                    let hex = v.trim().trim_start_matches('#');
+                                    anyhow::ensure!(
+                                        hex.len() == 6
+                                            && hex.bytes().all(|v| v.is_ascii_hexdigit()),
+                                        "Enter six hexadecimal digits."
+                                    );
+                                    let rgb = u32::from_str_radix(hex, 16)?;
+                                    s.appearance.style(|style| {
+                                        if outline {
+                                            style.outline_rgb = rgb
+                                        } else {
+                                            style.text_rgb = rgb
+                                        }
+                                    })?;
+                                    s.page = Page::Style;
+                                    Ok(())
+                                },
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "cancel-color",
+                                "Cancel color",
+                                true,
+                                |s, _, _| {
+                                    s.page = Page::Style;
+                                    Ok(())
+                                },
+                            )),
+                    );
+            }
             Page::Style => {
                 use crate::floating_captions::{CaptionShadow, CaptionStyle};
                 let style = self.appearance.style;
@@ -1208,14 +1360,34 @@ impl Render for Transcript {
                                 "color",
                                 format!("Text: #{:06X}", style.text_rgb),
                                 custom,
-                                |s, w, _| s.appearance.choose_color(false, w),
+                                |s, w, cx| {
+                                    s.color.update(cx, |v, cx| {
+                                        v.set_value(
+                                            format!("#{:06X}", s.appearance.style.text_rgb),
+                                            w,
+                                            cx,
+                                        )
+                                    });
+                                    s.page = Page::Color(false);
+                                    Ok(())
+                                },
                             ))
                             .child(Self::action(
                                 cx,
                                 "outline",
                                 format!("Outline: #{:06X}", style.outline_rgb),
                                 custom,
-                                |s, w, _| s.appearance.choose_color(true, w),
+                                |s, w, cx| {
+                                    s.color.update(cx, |v, cx| {
+                                        v.set_value(
+                                            format!("#{:06X}", s.appearance.style.outline_rgb),
+                                            w,
+                                            cx,
+                                        )
+                                    });
+                                    s.page = Page::Color(true);
+                                    Ok(())
+                                },
                             ))
                             .child(Self::action(
                                 cx,

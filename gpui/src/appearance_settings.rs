@@ -21,6 +21,10 @@ pub fn hwnd(window: &Window) -> Result<HWND> {
     Ok(h.hwnd.get() as _)
 }
 pub fn high_contrast() -> bool {
+    #[cfg(feature = "fixtures")]
+    if let Some(flag) = std::env::var_os("STOLAS_FIXTURE_CONTRAST") {
+        return std::path::Path::new(&flag).is_file();
+    }
     let mut hc = HIGHCONTRASTW {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
@@ -166,37 +170,5 @@ impl Appearance {
         self.strip.set_style(next);
         self.style = next;
         Ok(())
-    }
-    pub fn choose_color(&mut self, outline: bool, w: &Window) -> Result<()> {
-        use windows_sys::Win32::UI::Controls::Dialogs::*;
-        if high_contrast() {
-            return Ok(());
-        }
-        let mut custom = [0xffffff; 16];
-        let mut dlg = CHOOSECOLORW {
-            lStructSize: size_of::<CHOOSECOLORW>() as _,
-            hwndOwner: hwnd(w)?,
-            rgbResult: crate::palette::color(if outline {
-                self.style.outline_rgb
-            } else {
-                self.style.text_rgb
-            }),
-            lpCustColors: custom.as_mut_ptr(),
-            Flags: CC_RGBINIT | CC_FULLOPEN,
-            ..Default::default()
-        };
-        if unsafe { ChooseColorW(&mut dlg) } == 0 {
-            let err = unsafe { CommDlgExtendedError() };
-            anyhow::ensure!(err == 0, "Windows color picker failed: {err:#x}");
-            return Ok(());
-        }
-        let rgb = crate::palette::color(dlg.rgbResult);
-        self.style(|s| {
-            if outline {
-                s.outline_rgb = rgb
-            } else {
-                s.text_rgb = rgb
-            }
-        })
     }
 }

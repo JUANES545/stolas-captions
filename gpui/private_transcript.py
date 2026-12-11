@@ -51,6 +51,11 @@ def verify(exe, out, desktop):
                 folder=Path(tmp)/"StolasCaptions-GPUI-preview";folder.mkdir()
                 (folder/"indicator.txt").write_text("false auto")
             recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
+            arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
+            if arm_mode in ("arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
+            if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
+            if arm_mode=="burst":env["STOLAS_FIXTURE_BURST"]="1"
+            env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
             if not (review or picker or asr or wave or recovery): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
@@ -73,13 +78,87 @@ def verify(exe, out, desktop):
                 return root.FindFirst(4, uia.CreatePropertyCondition(mod.UIA_NamePropertyId, name))
             def invoke(name):
                 wait(lambda: find(name)).GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+            scenario=os.environ.get("STOLAS_FIXTURE_VIEW")
+            if scenario=="burst":
+                wait(lambda:find("Stopped"))
+                editor=wait(lambda:find("Confirmed transcript"))
+                text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                assert text.split()==[item for i in range(400) for item in ("final",f"{i:03}")]
+                data["ordered_finals"]=400
+                return
+            if scenario=="contrast":
+                wait(lambda:find("Waiting for tail"),25)
+                before=image_of(hwnd).getpixel((4,4))
+                flag=Path(tmp)/"contrast";flag.touch();gui.SendMessage(hwnd,W.WM_SETTINGCHANGE,0,0)
+                wait(lambda:image_of(hwnd).getpixel((4,4))!=before)
+                invoke("Settings");assert not wait(lambda:find("Window opacity")).CurrentIsEnabled
+                flag.unlink();gui.PostMessage(hwnd,W.WM_SYSCOLORCHANGE,0,0)
+                wait(lambda:find("Window opacity").CurrentIsEnabled)
+                data["contrast"]="settings broadcast changed painted background and disabled opacity; reverse restored controls"
+                return
+            if scenario in ("arm-stop","arm-off","arm-cancel"):
+                wait(lambda:find("Waiting for tail"),25)
+                log=Path(tmp)/"registration.log"
+                if scenario=="arm-cancel":gui.PostMessage(hwnd,W.WM_CLOSE,0,0)
+                else:invoke("Stop")
+                wait(log.is_file)
+                if scenario=="arm-off":
+                    invoke("Settings");invoke("Dictation");invoke("Disarm shortcut")
+                Path(tmp,"tail").touch()
+                if scenario=="arm-cancel":
+                    wait(lambda:find("Discard fragment"));invoke("Back")
+                else:wait(lambda:find("Stopped"))
+                expected=["false"] if scenario=="arm-off" else ["false","true"]
+                wait(lambda:log.read_text().splitlines()==expected)
+                data["monitor_calls"]=expected
+                return
+            if scenario in ("color-tail","close-tail"):
+                wait(lambda:find("Waiting for tail"),25)
+                if scenario=="close-tail":
+                    gui.PostMessage(hwnd,W.WM_CLOSE,0,0)
+                    wait(lambda:find("Finishing buffered speech…"))
+                    Path(tmp,"tail").touch()
+                    wait(lambda:win32process.GetExitCodeProcess(proc)!=259)
+                    data["single_close_drained"]=True
+                    return
+                invoke("Settings");invoke("Subtitle style");invoke("Text: #FFFFFF")
+                def modal():
+                    hits=[]
+                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetClassName(h)=="#32770" and gui.IsWindowVisible(h) else None,None)
+                    return hits[0] if hits else None
+                legacy=wait(modal) if os.environ.get("STOLAS_FIXTURE_LEGACY_MODAL") else None
+                if legacy:
+                    data["native_modal"]=True
+                    Path(tmp,"tail").touch();time.sleep(1)
+                    gui.PostMessage(legacy,W.WM_CLOSE,0,0)
+                else:
+                    wait(lambda:find("Apply color"))
+                    Path(tmp,"tail").touch()
+                    wait(lambda:find("Stopped"))
+                    invoke("Cancel color")
+                wait(lambda:find("Stopped"))
+                invoke("Back");invoke("Back")
+                editor=wait(lambda:find("Confirmed transcript"))
+                contents=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                assert contents.endswith("Buffered final.")
+                data["delivered_last_final_and_done"]=True
+                return
             if wave:
                 def badge_hwnd():
                     hits=[]
                     gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Dictation indicator" and gui.IsWindowVisible(h) else None,None)
                     return hits[0] if hits else None
+                fg=gui.GetForegroundWindow()
                 badge=wait(badge_hwnd)
                 assert gui.GetClassName(badge)=="Zed::Window"
+                assert gui.GetForegroundWindow()==fg and fg!=badge
+                assert gui.SendMessage(badge,W.WM_MOUSEACTIVATE,hwnd,0)==3
+                l,t,r,b=gui.GetWindowRect(badge)
+                behind=gui.CreateWindowEx(0,"BUTTON","Badge hit target",W.WS_POPUP|W.BS_PUSHBUTTON,l,t,r-l,b-t,0,0,0,None)
+                gui.SetWindowPos(behind,badge,l,t,r-l,b-t,W.SWP_NOACTIVATE|W.SWP_SHOWWINDOW)
+                pt=((l+r)//2,(t+b)//2)
+                assert gui.WindowFromPoint(pt)==behind
+                data["badge_hit_test"]="MA_NOACTIVATE; retained foreground; other-process button hit"
                 first=image_of(badge); first.save(out/"badge-first.png")
                 data["badge_size"]=first.size
                 data["first_colors"]=sorted(first.getcolors(first.width*first.height),reverse=True)[:6]
@@ -116,6 +195,10 @@ def verify(exe, out, desktop):
                 assert frames.stat().st_mtime_ns==stamp
                 assert measure()==quiet
                 data.update(frames=len(times),span_ms=(times[-1]-times[0])/1000,mean_fps=(len(times)-1)*1e6/(times[-1]-times[0]),idle_seconds=1)
+                wait(lambda:(out/"frames.packets").is_file())
+                wait(lambda:not badge_hwnd())
+                assert gui.WindowFromPoint(pt)==behind
+                gui.DestroyWindow(behind)
                 return
             if recovery:
                 wait(lambda:find("Stopped"))

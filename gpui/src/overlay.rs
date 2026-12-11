@@ -42,10 +42,18 @@ pub fn through(window: &Window, on: bool) -> Result<()> {
     let h = hwnd(window)?;
     unsafe {
         let before = GetWindowLongW(h, GWL_EXSTYLE) as u32;
-        let style=GetWindowLongW(h,GWL_STYLE) as u32;
-        if style & (WS_CAPTION|WS_THICKFRAME)!=0{
+        let style = GetWindowLongW(h, GWL_STYLE) as u32;
+        if style & (WS_CAPTION | WS_THICKFRAME) != 0 {
             SetLastError(0);
-            ensure!(SetWindowLongW(h,GWL_STYLE,((style & !(WS_CAPTION|WS_THICKFRAME))|WS_POPUP) as i32)!=0 || GetLastError()==0,"Cannot remove popup decorations");
+            ensure!(
+                SetWindowLongW(
+                    h,
+                    GWL_STYLE,
+                    ((style & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP) as i32
+                ) != 0
+                    || GetLastError() == 0,
+                "Cannot remove popup decorations"
+            );
         }
         let required = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         let target = (if on {
@@ -168,7 +176,18 @@ pub struct Overlay {
     _owner: Subscription,
     _closed: Subscription,
     image: Option<Arc<RenderImage>>,
-    key: Option<(String, CaptionStyle, bool, u8, i32, i32, i32)>,
+    key: Option<(
+        String,
+        CaptionStyle,
+        bool,
+        u8,
+        i32,
+        i32,
+        i32,
+        bool,
+        u32,
+        u32,
+    )>,
     height: i32,
 }
 pub fn reveal_badge(window: &Window, field: isize, position: Option<(u16, u16)>) -> Result<()> {
@@ -264,13 +283,19 @@ impl Render for Overlay {
             w,
             h,
             dpi,
+            crate::appearance_settings::high_contrast(),
+            unsafe { GetSysColor(COLOR_WINDOW) },
+            unsafe { GetSysColor(COLOR_WINDOWTEXT) },
         );
         if self.key.as_ref() != Some(&key) && w > 0 && h > 0 {
-            let result = self.model.snapshot_bgra(w, h, dpi).and_then(|bytes| {
-                let buf = image::RgbaImage::from_raw(w as _, h as _, bytes)
-                    .context("Invalid caption image geometry")?;
-                Ok(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
-            });
+            let result = self
+                .model
+                .snapshot_bgra(w, h, dpi, key.7)
+                .and_then(|bytes| {
+                    let buf = image::RgbaImage::from_raw(w as _, h as _, bytes)
+                        .context("Invalid caption image geometry")?;
+                    Ok(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+                });
             if let Some(old) = self.image.take() {
                 cx.drop_image(old, Some(window));
             }

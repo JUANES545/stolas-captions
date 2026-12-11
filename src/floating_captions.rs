@@ -73,7 +73,13 @@ impl FloatingCaptions {
             }
     }
     #[allow(dead_code)]
-    pub(crate) fn snapshot_bgra(&self, w: i32, h: i32, dpi: i32) -> Result<Vec<u8>> {
+    pub(crate) fn snapshot_bgra(
+        &self,
+        w: i32,
+        h: i32,
+        dpi: i32,
+        high_contrast: bool,
+    ) -> Result<Vec<u8>> {
         let s = &self.0;
         let (kind, text) = s.content();
         let translated = s.translation.borrow();
@@ -86,7 +92,7 @@ impl FloatingCaptions {
             &text,
             kind == "Live draft",
             !s.locked.get(),
-            renderer::high_contrast(),
+            high_contrast,
             s.position.get().map(|pos| (pos, translated.as_str())),
         )?;
         Ok(surface.straight_bgra())

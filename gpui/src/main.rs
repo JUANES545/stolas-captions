@@ -7,6 +7,7 @@ mod appearance_settings;
 mod audio;
 #[path = "../../src/clipboard.rs"]
 mod clipboard;
+mod contrast;
 #[allow(dead_code)]
 #[path = "../../src/engine.rs"]
 mod engine;
@@ -42,11 +43,27 @@ mod waveform;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
-use windows_sys::Win32::{
-    Graphics::Gdi::*,
-    UI::{Accessibility::*, WindowsAndMessaging::*},
-};
+use windows_sys::Win32::Graphics::Gdi::*;
 
+fn apply_colors(cx: &mut App) {
+    let theme = Theme::global_mut(cx);
+    let system = appearance_settings::high_contrast();
+    let role = |umbral, system_color| {
+        rgb(palette::color(if system {
+            unsafe { GetSysColor(system_color) }
+        } else {
+            umbral
+        }))
+        .into()
+    };
+    theme.colors.background = role(palette::CANVAS, COLOR_WINDOW);
+    theme.colors.foreground = role(palette::INK, COLOR_WINDOWTEXT);
+    theme.colors.muted = role(palette::FIELD, COLOR_WINDOW);
+    theme.colors.muted_foreground = role(palette::MUTED, COLOR_WINDOWTEXT);
+    theme.colors.primary = role(palette::ACCENT, COLOR_HIGHLIGHT);
+    theme.colors.primary_foreground = role(palette::CANVAS, COLOR_HIGHLIGHTTEXT);
+    theme.colors.ring = role(palette::FOCUS, COLOR_HIGHLIGHT);
+}
 fn main() {
     let fixture = cfg!(feature = "fixtures") && std::env::args().any(|arg| arg == "--fixture");
     application().with_assets(assets::Assets).run(move |cx| {
@@ -63,29 +80,7 @@ fn main() {
             .unwrap_or(".SystemUIFont");
         let theme = Theme::global_mut(cx);
         theme.font_family = body.into();
-        let mut hc = HIGHCONTRASTW {
-            cbSize: size_of::<HIGHCONTRASTW>() as u32,
-            ..Default::default()
-        };
-        let system = unsafe {
-            SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, (&raw mut hc).cast(), 0) == 0
-                || hc.dwFlags & HCF_HIGHCONTRASTON != 0
-        };
-        let role = |umbral, system_color| {
-            rgb(palette::color(if system {
-                unsafe { GetSysColor(system_color) }
-            } else {
-                umbral
-            }))
-            .into()
-        };
-        theme.colors.background = role(palette::CANVAS, COLOR_WINDOW);
-        theme.colors.foreground = role(palette::INK, COLOR_WINDOWTEXT);
-        theme.colors.muted = role(palette::FIELD, COLOR_WINDOW);
-        theme.colors.muted_foreground = role(palette::MUTED, COLOR_WINDOWTEXT);
-        theme.colors.primary = role(palette::ACCENT, COLOR_HIGHLIGHT);
-        theme.colors.primary_foreground = role(palette::CANVAS, COLOR_HIGHLIGHTTEXT);
-        theme.colors.ring = role(palette::FOCUS, COLOR_HIGHLIGHT);
+        apply_colors(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

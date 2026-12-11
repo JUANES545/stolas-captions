@@ -6,6 +6,9 @@ publish = false
 
 [workspace]
 
+[profile.dev.package."*"]
+opt-level = 3
+
 [features]
 fixtures = []
 
