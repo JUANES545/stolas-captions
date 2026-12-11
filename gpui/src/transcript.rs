@@ -28,16 +28,23 @@ enum Page {
     Read,
     Sources,
     Settings,
+    Style,
 }
 
 pub struct Transcript {
+    appearance: crate::appearance_settings::Appearance,
+    _slider: Subscription,
+    _translation: Task<()>,
     edit: Entity<TextareaState>,
+    reader: crate::native_reader::Reader,
     paragraphs: Vec<Range<usize>>,
     hovered: Option<usize>,
     field_origin: Option<gpui_kit::Point<Pixels>>,
     _watch: Subscription,
     page: Page,
     choices: Vec<targets::Target>,
+    picker_page: usize,
+    thumbnails: Vec<std::rc::Rc<std::cell::RefCell<crate::previews::Slot>>>,
     source: Option<AudioSource>,
     spoken: Arc<Mutex<Spoken>>,
     receiver: Option<Task<()>>,
@@ -59,6 +66,135 @@ impl Drop for Transcript {
 }
 
 impl Transcript {
+    fn action(
+        cx: &mut Context<Self>,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        enabled: bool,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) -> anyhow::Result<()> + 'static,
+    ) -> Button {
+        Button::new(id)
+            .label(label)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if let Err(e) = f(s, w, cx) {
+                    s.status = format!("{e:#}");
+                }
+                cx.notify();
+            }))
+    }
+
+    fn show_strip(&mut self, w: &Window) -> anyhow::Result<()> {
+        if self.appearance.strip.is_visible() {
+            self.appearance.strip.hide();
+            Ok(())
+        } else {
+            self.appearance
+                .strip
+                .show(crate::appearance_settings::hwnd(w)?)
+        }
+    }
+    fn strip_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let a = &self.appearance;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(Self::action(
+                cx,
+                "captions",
+                if a.strip.is_visible() {
+                    "Hide captions"
+                } else {
+                    "Show captions"
+                },
+                true,
+                |s, w, _| s.show_strip(w),
+            ))
+            .child(Self::action(
+                cx,
+                "through",
+                if a.strip.is_click_through() {
+                    "Unlock strip"
+                } else {
+                    "Click-through"
+                },
+                a.strip.is_visible(),
+                |s, _, _| {
+                    s.appearance
+                        .strip
+                        .set_click_through(!s.appearance.strip.is_click_through())
+                },
+            ))
+            .child(Self::action(
+                cx,
+                "lines",
+                format!("Lines: {}", a.lines),
+                true,
+                |s, _, _| {
+                    s.appearance.lines = 3 - s.appearance.lines;
+                    s.appearance.strip.set_lines(s.appearance.lines);
+                    Ok(())
+                },
+            ))
+            .child(Self::action(
+                cx,
+                "style",
+                "Subtitle style",
+                true,
+                |s, _, _| {
+                    s.page = Page::Style;
+                    Ok(())
+                },
+            ))
+    }
+    fn translation_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let a = &self.appearance;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(Self::action(
+                cx,
+                "translate",
+                if a.translating {
+                    "Translation: on"
+                } else {
+                    "Translation: off"
+                },
+                true,
+                |s, _, _| {
+                    s.appearance.translating = !s.appearance.translating;
+                    s.appearance.settings_changed()
+                },
+            ))
+            .child(Self::action(
+                cx,
+                "destination",
+                if a.english {
+                    "Target: EN"
+                } else {
+                    "Target: ES"
+                },
+                a.translating,
+                |s, _, _| {
+                    s.appearance.english = !s.appearance.english;
+                    s.appearance.settings_changed()
+                },
+            ))
+            .child(Self::action(
+                cx,
+                "position",
+                if a.above { "Above" } else { "Below" },
+                a.translating,
+                |s, _, _| {
+                    s.appearance.above = !s.appearance.above;
+                    s.appearance.position();
+                    Ok(())
+                },
+            ))
+    }
     pub fn new(
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -66,6 +202,54 @@ impl Transcript {
         font_error: Option<String>,
     ) -> Self {
         let edit = cx.new(|cx| TextareaState::new(window, cx));
+        use gpui_kit::component::slider::{SliderEvent, SliderState};
+        let opacity = cx.new(|_| {
+            SliderState::new()
+                .min(70.)
+                .max(100.)
+                .step(1.)
+                .default_value(100.)
+        });
+        let slider = cx.subscribe_in(&opacity, window, |s, _, e: &SliderEvent, w, cx| {
+            if crate::appearance_settings::high_contrast() {
+                return;
+            }
+            let (n, release) = match e {
+                SliderEvent::Change(v) => (v.start() as u8, false),
+                SliderEvent::Release(v) => (v.start() as u8, true),
+            };
+            let r = s.appearance.set_opacity(n, w).and_then(|_| {
+                if release {
+                    crate::preferences::save(n)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(e) = r {
+                s.status = format!("Cannot change opacity: {e}");
+                s.appearance.slider.update(cx, |v, cx| {
+                    v.set_value(f32::from(s.appearance.opacity), w, cx)
+                });
+            }
+            cx.notify();
+        });
+        let (wake, notices) = async_channel::bounded(1);
+        let translation = cx.spawn(async move |weak, cx| {
+            while notices.recv().await.is_ok() {
+                if weak
+                    .update(cx, |s, cx| {
+                        if let Err(e) = s.appearance.receive() {
+                            s.appearance.disable_after_error();
+                            s.status = format!("Translation off: {e:#}");
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut last = None;
         let watch = cx.observe(&edit, move |_, edit, cx| {
             let s = edit.read(cx);
@@ -81,13 +265,19 @@ impl Transcript {
             }
         });
         let mut this = Self {
+            appearance: crate::appearance_settings::Appearance::new(opacity, wake),
+            _slider: slider,
+            _translation: translation,
             edit,
+            reader: Default::default(),
             paragraphs: vec![],
             hovered: None,
             field_origin: None,
             _watch: watch,
             page: Page::Read,
             choices: vec![],
+            picker_page: 0,
+            thumbnails: vec![],
             source: None,
             spoken: Default::default(),
             receiver: None,
@@ -116,6 +306,9 @@ impl Transcript {
             }
         }
         let weak = cx.weak_entity();
+        if let Err(e) = this.appearance.load(window, cx) {
+            this.status = format!("Cannot restore appearance: {e:#}");
+        }
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |view, cx| {
                 if view.receiver.is_some() {
@@ -176,6 +369,20 @@ impl Transcript {
             if fixture {
                 let epoch = boundary.load(Ordering::Acquire);
                 emit(None, Update::Ready);
+                if let Some(root) = std::env::var_os("STOLAS_FIXTURE_ENGINE") {
+                    let result = std::env::var_os("STOLAS_FIXTURE_SAMPLES")
+                        .ok_or_else(|| anyhow::anyhow!("Synthetic PCM directory missing"))
+                        .and_then(|samples| {
+                            crate::pcm_fixture::run(
+                                std::path::Path::new(&root),
+                                std::path::Path::new(&samples),
+                                epoch,
+                                &emit,
+                            )
+                        });
+                    emit(None, Update::Done(result));
+                    return;
+                }
                 emit(
                     Some(epoch),
                     Update::Draft("El tren".into(), Language::Spanish),
@@ -290,6 +497,27 @@ impl Transcript {
     }
 
     fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stopping {
+            let result = match &event {
+                Update::Draft(t, l) => self.appearance.caption(t, *l, true),
+                Update::Text(t, _, l) => self.appearance.caption(t, *l, false),
+                Update::Incomplete(t, audio::CaptionStage::Draft) => {
+                    self.appearance.clear();
+                    self.appearance.strip.draft(t);
+                    Ok(())
+                }
+                Update::Incomplete(t, audio::CaptionStage::Final(_)) => {
+                    self.appearance.clear();
+                    self.appearance.strip.confirm(t);
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = result {
+                self.appearance.disable_after_error();
+                self.status = format!("Translation off: {e:#}");
+            }
+        }
         match event {
             Update::Ready if !self.stopping => self.status = "Listening".into(),
             Update::Text(text, paragraph, _)
@@ -321,6 +549,10 @@ impl Transcript {
                         state.set_scroll_offset(offset, cx);
                     }
                     let new_end = end + sep.len() + text.len();
+                    if let Err(e) = self.reader.append(&format!("{sep}{text}")) {
+                        self.reader.close();
+                        self.status = e.to_string();
+                    }
                     if self.first || paragraph || self.paragraphs.is_empty() {
                         self.paragraphs.push(end + sep.len()..new_end);
                     } else if let Some(last) = self.paragraphs.last_mut() {
@@ -352,6 +584,7 @@ impl Transcript {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.appearance.clear();
         self.stop.store(true, Ordering::Release);
         self.stopping = true;
         self.draft.clear();
@@ -359,6 +592,8 @@ impl Transcript {
         cx.notify();
     }
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance.clear();
+        self.reader.close();
         self.boundary
             .store(crate::hold_to_type::clock(), Ordering::Release);
         self.edit.update(cx, |s, cx| s.set_value("", window, cx));
@@ -399,6 +634,7 @@ impl Transcript {
         }
     }
     fn refresh(&mut self) {
+        self.thumbnails.clear();
         self.check_source();
         match targets::list() {
             Ok(items) => self.choices = items,
@@ -407,6 +643,9 @@ impl Transcript {
                 self.status = format!("{error:#}");
             }
         }
+        self.picker_page = self
+            .picker_page
+            .min(self.choices.len().saturating_sub(1) / 3);
     }
     fn choose(&mut self, source: AudioSource, cx: &mut Context<Self>) {
         if !source.window_present() {
@@ -542,6 +781,9 @@ impl Transcript {
 
 impl Render for Transcript {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page != Page::Sources {
+            self.thumbnails.clear();
+        }
         let active = self.receiver.is_some();
         let mut root = div()
             .size_full()
@@ -555,6 +797,7 @@ impl Render for Transcript {
             Page::Read => "Transcript",
             Page::Sources => "Audio source",
             Page::Settings => "Settings",
+            Page::Style => "Subtitle style",
         };
         root = root.child(
             div()
@@ -575,7 +818,11 @@ impl Render for Transcript {
                         .label("Back")
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.check_source();
-                            s.page = Page::Read;
+                            s.page = if s.page == Page::Style {
+                                Page::Settings
+                            } else {
+                                Page::Read
+                            };
                             cx.notify();
                         }))
                 } else {
@@ -610,6 +857,7 @@ impl Render for Transcript {
                                     })
                                     .disabled(active || self.fixture)
                                     .on_click(cx.listener(|s, _, _, cx| {
+                                        s.picker_page = 0;
                                         s.refresh();
                                         s.page = Page::Sources;
                                         cx.notify();
@@ -697,20 +945,205 @@ impl Render for Transcript {
                                 s.choose(AudioSource::EntirePc, cx);
                             })),
                     );
+                let pages = self.choices.len().div_ceil(3).max(1);
                 let mut list = div().id("windows").flex_1().overflow_y_scroll();
-                for (i, t) in self.choices.iter().cloned().enumerate() {
+                self.thumbnails.resize_with(3, Default::default);
+                for (i, t) in self
+                    .choices
+                    .iter()
+                    .skip(3 * self.picker_page)
+                    .take(3)
+                    .cloned()
+                    .enumerate()
+                {
                     list = list.child(
-                        div().child(Button::new(("source", i)).label(t.to_string()).on_click(
-                            cx.listener(move |s, _, _, cx| {
-                                let source = AudioSource::Window(t.clone());
-                                s.choose(source, cx);
-                            }),
-                        )),
+                        div()
+                            .flex()
+                            .gap_3()
+                            .items_center()
+                            .child(crate::previews::card(t.clone(), self.thumbnails[i].clone()))
+                            .child(
+                                Button::new(("source", t.hwnd() as usize))
+                                    .label(t.to_string())
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        let source = AudioSource::Window(t.clone());
+                                        s.choose(source, cx);
+                                    })),
+                            ),
                     );
                 }
                 root = root.child(list);
+                if pages > 1 {
+                    root = root.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Button::new("previous")
+                                    .label("Previous")
+                                    .disabled(self.picker_page == 0)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.picker_page = s.picker_page.saturating_sub(1);
+                                        s.thumbnails.clear();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(format!("Page {} of {pages}", self.picker_page + 1))
+                            .child(
+                                Button::new("next")
+                                    .label("Next")
+                                    .disabled(self.picker_page + 1 >= pages)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.picker_page = (s.picker_page + 1)
+                                            .min(s.choices.len().saturating_sub(1) / 3);
+                                        s.thumbnails.clear();
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+            }
+            Page::Style => {
+                use crate::floating_captions::{CaptionShadow, CaptionStyle};
+                let style = self.appearance.style;
+                let custom = !crate::appearance_settings::high_contrast();
+                root = root
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(Self::action(
+                                cx,
+                                "color",
+                                format!("Text: #{:06X}", style.text_rgb),
+                                custom,
+                                |s, w, _| s.appearance.choose_color(false, w),
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "outline",
+                                format!("Outline: #{:06X}", style.outline_rgb),
+                                custom,
+                                |s, w, _| s.appearance.choose_color(true, w),
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "width",
+                                format!("Outline width: {}", style.outline_width),
+                                custom,
+                                |s, _, _| {
+                                    s.appearance.style(|style| {
+                                        style.outline_width = (style.outline_width + 1) % 5
+                                    })
+                                },
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "shadow",
+                                format!("Shadow: {:?}", style.shadow),
+                                custom,
+                                |s, _, _| {
+                                    s.appearance.style(|style| {
+                                        style.shadow = match style.shadow {
+                                            CaptionShadow::Off => CaptionShadow::Soft,
+                                            CaptionShadow::Soft => CaptionShadow::Strong,
+                                            CaptionShadow::Strong => CaptionShadow::Off,
+                                        }
+                                    })
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Self::action(
+                                cx,
+                                "smaller",
+                                "Smaller",
+                                style.size > 12,
+                                |s, _, _| {
+                                    s.appearance.style(|style| {
+                                        style.size = style.size.saturating_sub(1).max(12)
+                                    })
+                                },
+                            ))
+                            .child(format!("Size: {} pt", style.size))
+                            .child(Self::action(
+                                cx,
+                                "larger",
+                                "Larger",
+                                style.size < 36,
+                                |s, _, _| {
+                                    s.appearance
+                                        .style(|style| style.size = (style.size + 1).min(36))
+                                },
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "reset-style",
+                                "Restore defaults",
+                                style != CaptionStyle::default(),
+                                |s, _, _| {
+                                    s.appearance.style(|style| *style = CaptionStyle::default())
+                                },
+                            )),
+                    );
             }
             Page::Settings => {
+                let hc = crate::appearance_settings::high_contrast();
+                root = root
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(format!("Window opacity: {}%", self.appearance.opacity))
+                            .child(
+                                gpui_kit::component::slider::Slider::new(&self.appearance.slider)
+                                    .accessibility_label("Window opacity")
+                                    .disabled(hc)
+                                    .w(px(160.)),
+                            )
+                            .child(Self::action(
+                                cx,
+                                "reset-opacity",
+                                "Reset to 100%",
+                                !hc && self.appearance.opacity != 100,
+                                |s, w, cx| {
+                                    s.appearance.set_opacity(100, w)?;
+                                    s.appearance
+                                        .slider
+                                        .update(cx, |v, cx| v.set_value(100., w, cx));
+                                    crate::preferences::save(100)
+                                },
+                            )),
+                    )
+                    .child(self.strip_controls(cx))
+                    .child(self.translation_controls(cx));
+                root = root.child(
+                    Button::new("reader")
+                        .label("Open accessible transcript")
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            let result = (|| -> anyhow::Result<()> {
+                                let handle = raw_window_handle::HasWindowHandle::window_handle(&*w)
+                                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                                let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw()
+                                else {
+                                    anyhow::bail!("Windows reader unavailable")
+                                };
+                                s.reader
+                                    .open(h.hwnd.get() as _, &s.edit.read(cx).text().to_string())
+                            })();
+                            if let Err(e) = result {
+                                s.status = e.to_string();
+                                cx.notify();
+                            }
+                        })),
+                );
                 let lang = self.spoken.lock().expect("spoken language").label();
                 root = root.child(
                     Button::new("spoken")

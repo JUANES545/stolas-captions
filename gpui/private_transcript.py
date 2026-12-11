@@ -44,11 +44,16 @@ def verify(exe, out, desktop):
             env=dict(os.environ, LOCALAPPDATA=tmp, APPDATA=tmp)
             review=os.environ.get("STOLAS_FIXTURE_VIEW")=="review"
             picker=os.environ.get("STOLAS_FIXTURE_VIEW")=="picker"
-            if not (review or picker): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            asr=os.environ.get("STOLAS_FIXTURE_VIEW")=="pcm"
+            if not (review or picker or asr): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker:
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
-            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker else "--fixture"], desktop, job,env)
+                for title in ("ZZ Alpha","ZZ Bravo"):
+                    extra=gui.CreateWindowEx(0,"STATIC",title,W.WS_OVERLAPPEDWINDOW,20,20,180,120,0,0,0,None)
+                    gui.ShowWindow(extra,W.SW_SHOWNOACTIVATE)
+                env["STOLAS_FIXTURE_DWM"]=str(out/"dwm.txt")
+            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker else "--fixture", "--cpu"], desktop, job,env)
             def window():
                 roots = []
                 gui.EnumWindows(lambda h, _: roots.append(h) if win32process.GetWindowThreadProcessId(h)[1] == pid and gui.IsWindowVisible(h) and gui.GetWindowText(h) == "Stolas Captions" else None, None)
@@ -60,11 +65,23 @@ def verify(exe, out, desktop):
                 return root.FindFirst(4, uia.CreatePropertyCondition(mod.UIA_NamePropertyId, name))
             def invoke(name):
                 wait(lambda: find(name)).GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+            if asr:
+                wait(lambda:find("Stopped"),65)
+                editor=wait(lambda:find("Confirmed transcript"))
+                text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                data["engine_transcript"]=text
+                assert "estación" in text.lower() and "window" in text.lower(),text
+                data["mode"]="Synthetic PCM16 mono; CPU Whisper with Silero; no audio device"
+                return
             if picker:
                 assert not find("Start").CurrentIsEnabled and not find("Stop").CurrentIsEnabled
                 invoke("Choose source")
                 names=[f"PID {os.getpid()} · #{h:X} · Station replay" for h in twins]
                 wait(lambda:all(find(n) for n in names))
+                invoke("Next");wait(lambda:find("ZZ Bravo"))
+                assert not find(names[1])
+                invoke("Previous");wait(lambda:find(names[1]))
+                data["paging"]=True
                 invoke(names[1]); wait(lambda:find(names[1]))
                 path=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
                 wait(path.is_file)
@@ -104,6 +121,44 @@ def verify(exe, out, desktop):
                 invoke("Copy paragraph 1")
                 wait(lambda:find("Test buffer: El tren llegó."))
                 data["copied_hover_icon"]=True
+                invoke("Settings");invoke("Open accessible transcript")
+                def reader_hwnd():
+                    hits=[]
+                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
+                    return hits[0] if hits else None
+                reader=wait(reader_hwnd); edit=gui.GetDlgItem(reader,101)
+                native=uia.ElementFromHandle(edit)
+                np=native.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                rng=np.DocumentRange.FindText("Central",False,False)
+                assert rng
+                rng.Select()
+                wait(lambda:np.GetSelection().GetElement(0).GetText(-1)=="Central")
+                data["native_visible_ranges"]=np.GetVisibleRanges().Length
+                assert data["native_visible_ranges"]>0
+                gui.PostMessage(edit,W.WM_KEYDOWN,W.VK_ESCAPE,1)
+                wait(lambda:not gui.IsWindow(reader));data["native_reader_reversible"]=True
+                slider=wait(lambda:find("Window opacity")).GetCurrentPattern(mod.UIA_RangeValuePatternId).QueryInterface(mod.IUIAutomationRangeValuePattern)
+                slider.SetValue(85);wait(lambda:(Path(tmp)/"StolasCaptions"/"main-opacity.txt").is_file())
+                assert (Path(tmp)/"StolasCaptions"/"main-opacity.txt").read_text().strip()=="85"
+                invoke("Reset to 100%");wait(lambda:slider.CurrentValue==100)
+                data["opacity"]="85 -> 100"
+                invoke("Subtitle style");invoke("Larger");wait(lambda:(Path(tmp)/"StolasCaptions"/"caption-style.txt").is_file())
+                invoke("Restore defaults");invoke("Back")
+                invoke("Show captions")
+                def strip():
+                    hits=[]
+                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetClassName(h)=="StolasCaptions.FloatingCaptions" and gui.IsWindowVisible(h) else None,None)
+                    return hits[0] if hits else None
+                overlay=wait(strip)
+                invoke("Click-through")
+                wait(lambda:gui.GetWindowLong(overlay,W.GWL_EXSTYLE)&W.WS_EX_TRANSPARENT)
+                invoke("Translation: off")
+                translated=wait(lambda:gui.GetWindowText(overlay) if "Translation: " in gui.GetWindowText(overlay) else None,20)
+                data["translated_below"]=translated
+                invoke("Below")
+                wait(lambda:gui.GetWindowText(overlay).find("Translation: ")<gui.GetWindowText(overlay).find("Confirmed:") if "Confirmed:" in gui.GetWindowText(overlay) else False)
+                invoke("Hide captions")
+                data["native_strip_closed"]=True
                 return
             wait(lambda: find("Waiting for tail"), 25)
             assert find("Start") and not find("Start").CurrentIsEnabled and find("Stop").CurrentIsEnabled

@@ -13,6 +13,7 @@ mod hold_to_type;
 mod palette;
 mod paragraph_copy;
 mod picker;
+mod picker_preview;
 mod preferences;
 mod preview;
 mod profile;

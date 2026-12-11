@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 // The alternate frontend compiles the shipping capture modules without changing
 // the NWG crate, model ABI, capture threads or the user's selected frontend.
+mod appearance_settings;
 #[allow(dead_code)]
 #[path = "../../src/audio.rs"]
 mod audio;
@@ -9,17 +10,26 @@ mod clipboard;
 #[allow(dead_code)]
 #[path = "../../src/engine.rs"]
 mod engine;
+#[allow(dead_code)]
+#[path = "../../src/floating_captions.rs"]
+mod floating_captions;
 #[allow(dead_code, unused_imports)]
 #[path = "../../src/hold_to_type/mod.rs"]
 mod hold_to_type;
+mod native_reader;
 #[allow(dead_code)]
 #[path = "../../src/palette.rs"]
 mod palette;
+#[cfg(feature = "fixtures")]
+mod pcm_fixture;
+#[path = "../../src/picker_preview.rs"]
+mod picker_preview;
 #[allow(dead_code)]
 #[path = "../../src/preferences.rs"]
 mod preferences;
 #[path = "../../src/preview.rs"]
 mod preview;
+mod previews;
 #[allow(dead_code)]
 #[path = "../../src/profile.rs"]
 mod profile;
@@ -27,6 +37,8 @@ mod profile;
 #[path = "../../src/targets.rs"]
 mod targets;
 mod transcript;
+#[path = "../../src/translation.rs"]
+mod translation;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
