@@ -1236,7 +1236,7 @@ impl Appearance {
                         let cards: &[(i32, i32)] = if a.style_page.get() {
                             &[]
                         } else if a.dictation_page.get() {
-                            &[(119, 305), (306, 452)]
+                            &[(119, 292), (293, 425)]
                         } else {
                             &[(182, 262), (264, 416)]
                         };
