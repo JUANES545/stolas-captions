@@ -356,6 +356,7 @@ impl Appearance {
             (&a.panel_button.handle, 0),
             (&a.picker_title.handle, 2),
             (&a.picker_note.handle, 0),
+            (&a.picker_hint.handle, 0),
             (&a.prev.handle, 0),
             (&a.next.handle, 0),
             (&a.back.handle, 0),
@@ -491,6 +492,9 @@ impl Appearance {
             InvalidateRect(hwnd(&a.window.handle), null(), 1);
         }
     }
+    pub fn reading(&self) -> bool {
+        self.reading.get()
+    }
     fn rail(&self) -> i32 {
         if self.reading.get() || self.narrow.get() {
             0
@@ -508,6 +512,34 @@ impl Appearance {
         if self.layout_busy.replace(true) {
             return;
         }
+        let win = hwnd(&a.window.handle);
+        let focus = unsafe { GetFocus() };
+        let owned_focus = unsafe { IsChild(win, focus) != 0 && GetForegroundWindow() == win };
+        self.place_controls(a, d);
+        self.layout_busy.set(false);
+        if owned_focus && unsafe { GetForegroundWindow() == win } {
+            let current = unsafe { GetFocus() };
+            if unsafe {
+                IsChild(win, current) == 0
+                    || IsWindowVisible(current) == 0
+                    || IsWindowEnabled(current) == 0
+            } {
+                if unsafe { IsWindowVisible(focus) != 0 && IsWindowEnabled(focus) != 0 } {
+                    unsafe {
+                        SetFocus(focus);
+                    }
+                } else if a.picker.open.get() {
+                    a.refresh_button.set_focus();
+                } else if a.settings_open.get() {
+                    a.settings_button.set_focus();
+                } else {
+                    a.panel_button.set_focus();
+                }
+            }
+        }
+    }
+
+    fn place_controls(&self, a: &App, d: i32) {
         let win = hwnd(&a.window.handle);
         let mut r = RECT::default();
         unsafe {
@@ -573,8 +605,7 @@ impl Appearance {
                 &a.refresh_button.handle,
                 &a.picker_title.handle,
                 &a.picker_note.handle,
-                &a.prev.handle,
-                &a.next.handle,
+                &a.picker_hint.handle,
             ],
             picking,
         );
@@ -589,6 +620,82 @@ impl Appearance {
                 && a.feedback.borrow().current().0 == crate::feedback::Tone::Error,
         );
         let general = settings && !dictation && !a.style_page.get();
+        let style = settings && a.style_page.get();
+        a.review_feedback.set_enabled(
+            (general || dictation)
+                && a.feedback.borrow().current().0 == crate::feedback::Tone::Error,
+        );
+        a.reset_position_button.set_enabled(
+            dictation && !placing && !active && a.panel_options.get().position.is_some(),
+        );
+        a.cancel_position_button.set_enabled(dictation && placing);
+        a.opacity_reset
+            .set_enabled(general && !self.hc.get() && a.opacity.get() != 100);
+        a.test_sound_button
+            .set_enabled(dictation && !a.muted.get() && a.controller.borrow().is_some());
+        a.style_reset.set_enabled(
+            style && a.caption_style.get() != crate::floating_captions::CaptionStyle::default(),
+        );
+        for (page, buttons) in [
+            (
+                picking && !active,
+                &[&a.entire_pc, &a.back, &a.refresh_button][..],
+            ),
+            (!settings && !picking, &[&a.panel_button][..]),
+            (
+                general,
+                &[
+                    &a.dictation_button,
+                    &a.style_button,
+                    &a.caption_lines,
+                    &a.translate,
+                    &a.spoken_button,
+                ][..],
+            ),
+            (dictation, &[&a.wave_button][..]),
+            (
+                style && !self.hc.get(),
+                &[
+                    &a.style_text,
+                    &a.style_outline,
+                    &a.style_width,
+                    &a.style_shadow,
+                ][..],
+            ),
+        ] {
+            for button in buttons {
+                button.set_enabled(page);
+            }
+        }
+        a.targets.set_enabled(controls && !active);
+        a.start_button
+            .set_enabled(!settings && !picking && !active && a.picker.selected.borrow().is_some());
+        a.smaller_button
+            .set_enabled(transcript && self.zoom.get() > -2);
+        a.larger_button
+            .set_enabled(transcript && self.zoom.get() < 5);
+        a.prev.set_enabled(picking && a.picker.has_previous());
+        a.next.set_enabled(picking && a.picker.has_next());
+        a.opacity_slider.set_enabled(general && !self.hc.get());
+        a.captions_lock
+            .set_enabled(general && a.floating.is_visible());
+        a.style_smaller
+            .set_enabled(style && a.caption_style.get().size > 12);
+        a.style_larger
+            .set_enabled(style && a.caption_style.get().size < 36);
+        let controller = a.controller.borrow().is_some();
+        a.mode_button
+            .set_enabled(dictation && !a.editing.get() && controller);
+        a.sounds_button.set_enabled(
+            dictation && !a.editing.get() && controller && (!active || a.stop_button.enabled()),
+        );
+        a.phrase_button.set_enabled(dictation && controller);
+        a.position_button.set_enabled(dictation && !active);
+        a.save_button.set_enabled(dictation && controller);
+        a.shortcut.set_enabled(dictation && controller);
+        a.cancel.set_enabled(dictation && a.editing.get());
+        a.f8_button
+            .set_enabled(dictation && !a.editing.get() && a.shortcut.text() != "F8");
         vis(
             &[
                 &a.hold_label.handle,
@@ -640,9 +747,10 @@ impl Appearance {
         );
         for (i, b) in a.cards().iter().enumerate() {
             vis(&[&b.handle], picking && i < count);
+            b.set_enabled(picking && i < count);
         }
         place(&a.brand.handle, d, 66, 13, (w - 341).clamp(95, 220), 28);
-        place(&a.captions_button.handle, d, w - 244, 9, 119, 33);
+        place(&a.captions_button.handle, d, w - 264, 9, 139, 33);
         place(&a.settings_button.handle, d, w - 117, 9, 96, 33);
         vis(
             &[
@@ -664,12 +772,13 @@ impl Appearance {
             &[&a.translate_target.handle, &a.translate_position.handle],
             general,
         );
-        a.translate_target.set_enabled(a.translation_on.get());
-        a.translate_position.set_enabled(a.translation_on.get());
-        vis(
-            &[&a.recover_button.handle],
-            general && a.recover_button.enabled(),
-        );
+        a.translate_target
+            .set_enabled(general && a.translation_on.get());
+        a.translate_position
+            .set_enabled(general && a.translation_on.get());
+        let recover = general && a.recovered.borrow().is_some();
+        a.recover_button.set_enabled(recover);
+        vis(&[&a.recover_button.handle], recover);
         vis(&[&a.captions_lock.handle], general);
         vis(&[&a.settings_version.handle], settings);
         vis(&[&a.settings_status.handle], general || dictation);
@@ -702,16 +811,12 @@ impl Appearance {
             vis(&[&a.source_state.handle], a.active.borrow().is_some());
             p(&a.source_state.handle, left, 57, width - 100, 22);
             let active = a.active.borrow().is_some();
-            a.opacity_reset
-                .set_enabled(!self.hc.get() && a.opacity.get() != 100);
             p(&a.settings_version.handle, w - 16 - 128, h - 28, 128, 22);
             vis(&[&a.stop_button.handle], active);
             if active {
                 p(&a.stop_button.handle, left + width - 85, 24, 85, 34);
             }
             if dictation {
-                a.mode_button
-                    .set_enabled(!a.editing.get() && a.controller.borrow().is_some());
                 let col = ((width - 44) / 2).min(210);
                 p(&a.hold_label.handle, left + 14, 78, width - 28, 25);
                 p(&a.shortcut.handle, left + 14, 106, col, 34);
@@ -722,14 +827,10 @@ impl Appearance {
                 p(&a.delivery_status.handle, left + 14, 187, width - 28, 51);
                 p(&a.sounds_button.handle, left + 14, 250, col, 33);
                 p(&a.test_sound_button.handle, left + 22 + col, 250, col, 33);
-                a.test_sound_button
-                    .set_enabled(!a.muted.get() && a.controller.borrow().is_some());
                 p(&a.position_button.handle, left + 14, 290, col, 33);
                 for ctl in [&a.reset_position_button, &a.cancel_position_button] {
                     p(&ctl.handle, left + 22 + col, 290, col, 33);
                 }
-                a.reset_position_button
-                    .set_enabled(!active && a.panel_options.get().position.is_some());
                 p(&a.wave_button.handle, left + 14, 330, col, 33);
                 a.position_button.set_enabled(!active && !a.editing.get());
                 p(&a.phrase_button.handle, left + 22 + col, 330, col, 33);
@@ -743,7 +844,6 @@ impl Appearance {
                     (h - 409).clamp(38, 72),
                 );
                 p(&a.review_feedback.handle, left + width - 111, 375, 100, 32);
-                self.layout_busy.set(false);
                 return;
             }
             if a.style_page.get() {
@@ -758,7 +858,6 @@ impl Appearance {
                 p(&a.style_larger.handle, left + 200, 321, 82, 38);
                 p(&a.style_reset.handle, left, 374, 170, 38);
                 p(&a.style_error.handle, left, 420, width, 52);
-                self.layout_busy.set(false);
                 return;
             }
             p(&a.dictation_button.handle, left + 14, 78, 132, 34);
@@ -812,22 +911,23 @@ impl Appearance {
                 32,
             );
             p(&a.settings_version.handle, version_x, footer_y, 128, 22);
-            self.layout_busy.set(false);
             return;
         }
         if picking {
             let m = 24;
             let gap = 12;
             let cw = (w - 2 * m - gap) / 2;
-            let ch = (h - 142 - gap) / 2;
+            let grid_y = if small { 126 } else { 107 };
+            let ch = (h - grid_y - 51 - gap) / 2;
             p(&a.picker_title.handle, m, 18, w - 145, 38);
-            p(&a.picker_note.handle, m, 59, w - 150, 24);
+            p(&a.picker_note.handle, m, 55, w - 2 * m, 23);
+            p(&a.picker_hint.handle, m, 79, w - 2 * m, grid_y - 80);
             p(&a.back.handle, w - 113, 23, 89, 34);
             let cards = [&a.entire_pc, &a.card0, &a.card1, &a.card2];
             let mut rects = Vec::new();
             for (i, b) in cards.iter().enumerate() {
                 let x = m + i as i32 % 2 * (cw + gap);
-                let y = 91 + i as i32 / 2 * (ch + gap);
+                let y = grid_y + i as i32 / 2 * (ch + gap);
                 p(&b.handle, x, y, cw, ch);
                 if i > 0 {
                     rects.push(RECT {
@@ -842,7 +942,6 @@ impl Appearance {
             p(&a.prev.handle, w - 219, h - 44, 95, 32);
             p(&a.next.handle, w - 119, h - 44, 95, 32);
             a.picker.thumbnails(a, &rects);
-            self.layout_busy.set(false);
             return;
         }
         let sw = rail - 40;
@@ -894,7 +993,7 @@ impl Appearance {
             p(&a.clear_button.handle, x + 240, h - 48, 138, 34);
         }
         let label = if reading {
-            "Audio settings"
+            "Capture controls"
         } else if small {
             "Show transcript"
         } else {
@@ -908,12 +1007,24 @@ impl Appearance {
             p(&a.start_button.handle, 20, 202, width, 42);
             p(&a.stop_button.handle, 28 + width, 202, width, 42);
         }
-        self.layout_busy.set(false);
     }
 
     pub fn message(&self, a: &App, msg: u32, wp: usize, lp: isize) -> Option<isize> {
         let win = hwnd(&a.window.handle);
         match msg {
+            WM_COMMAND if lp == 0 && wp as i32 == IDCANCEL => {
+                a.escape();
+                Some(0)
+            }
+            WM_COMMAND | WM_HSCROLL
+                if lp != 0
+                    && (msg == WM_HSCROLL || wp >> 16 == BN_CLICKED as usize)
+                    && unsafe {
+                        IsWindowVisible(lp as HWND) == 0 || IsWindowEnabled(lp as HWND) == 0
+                    } =>
+            {
+                Some(0)
+            }
             TRANSCRIPT_ACTIONS => {
                 a.sync_transcript_actions();
                 Some(0)
@@ -928,7 +1039,7 @@ impl Appearance {
             }
             WM_TIMER if wp == crate::picker::VALIDATE => {
                 a.picker.check(a);
-                if a.floating.is_visible() != (a.captions_button.text() == "Hide strip") {
+                if a.floating.is_visible() != (a.captions_button.text() == "Hide captions") {
                     a.caption_controls();
                 }
                 Some(0)

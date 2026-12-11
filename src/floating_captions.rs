@@ -39,6 +39,7 @@ struct State {
     drag: Cell<Option<(i32, i32)>>,
     confirmed: RefCell<String>,
     draft: RefCell<String>,
+    capture_status: Cell<Option<&'static str>>,
     position: Cell<Option<TranslationPosition>>,
     revision: Cell<u64>,
     translation: RefCell<String>,
@@ -229,6 +230,11 @@ impl FloatingCaptions {
         self.0.confirmed.borrow_mut().clear();
         self.invalidate_translation();
     }
+    pub fn set_capture_status(&self, status: Option<&'static str>) {
+        if self.0.capture_status.replace(status) != status {
+            self.0.refresh();
+        }
+    }
 }
 
 impl Drop for FloatingCaptions {
@@ -278,7 +284,13 @@ impl State {
         } else if !self.confirmed.borrow().is_empty() {
             ("Confirmed", self.confirmed.borrow().clone())
         } else {
-            ("Captions", "Waiting for speech…".into())
+            (
+                "Captions",
+                self.capture_status
+                    .get()
+                    .unwrap_or("Capture stopped")
+                    .into(),
+            )
         }
     }
     fn refresh(&self) {
@@ -455,7 +467,7 @@ mod tests {
         let next = c.draft("New sentence");
         c.clear();
         assert!(!c.apply_translation(next, "Frase nueva"));
-        assert_eq!(c.0.accessible_text(), "Captions: Waiting for speech…");
+        assert_eq!(c.0.accessible_text(), "Captions: Capture stopped");
         assert!(!c.is_visible());
     }
     #[test]

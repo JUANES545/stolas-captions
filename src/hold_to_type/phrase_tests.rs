@@ -80,6 +80,27 @@ fn clear_during_accumulation_rejects_late_packets_and_previous_prefixed_delivery
 }
 
 #[test]
+fn restarted_continuous_session_splices_only_its_own_audio() -> Result<()> {
+    let (s, t) = setup(true, true);
+    let old = tone(90, 160);
+    s.packet(t, &old);
+    assert_eq!(s.retained_phrase_bytes(), old.len());
+    s.continuous(false);
+    s.seal(false);
+    s.finished();
+    s.continuous(true);
+    s.ready();
+    let fresh = tone(33, 320);
+    let tail = tone(27, 160);
+    let start = s.timestamp() + FRAME;
+    s.packet(start.saturating_sub(SECOND), &old);
+    s.packet(start, &fresh);
+    let press = start + 320 * FRAME;
+    assert_eq!(finish(&s, press, press, &tail)?.pcm, [fresh, tail].concat());
+    Ok(())
+}
+
+#[test]
 fn delayed_packet_crossing_release_is_partitioned_between_two_holds() -> Result<()> {
     let (s, t) = setup(true, true);
     let tag = Clip::fixture(vec![]).tag;

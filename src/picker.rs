@@ -62,7 +62,7 @@ impl Picker {
                 .items
                 .borrow()
                 .get(self.page.get() * PER_PAGE + i)
-                .is_some_and(|other| other.hwnd() == t.hwnd() && other.pid == t.pid),
+                .is_some_and(|other| other.same_window(t)),
             _ => false,
         }
     }
@@ -79,7 +79,7 @@ impl Picker {
     }
     pub fn source_title(&self) -> String {
         match self.selected.borrow().as_ref() {
-            Some(AudioSource::Window(t)) => t.title().into(),
+            Some(AudioSource::Window(t)) => t.to_string(),
             Some(AudioSource::EntirePc) => "Entire PC audio".into(),
             None => "Choose source".into(),
         }
@@ -87,36 +87,81 @@ impl Picker {
     pub fn pages(&self) -> usize {
         self.items.borrow().len().div_ceil(PER_PAGE).max(1)
     }
+    pub fn has_previous(&self) -> bool {
+        self.page.get() > 0
+    }
+    pub fn has_next(&self) -> bool {
+        self.page.get() + 1 < self.pages()
+    }
     pub fn show(&self, a: &App) {
-        if a.active.borrow().is_some() {
+        if a.active.borrow().is_some() || a.settings_open.get() {
             return;
         }
         a.finish_edit(false);
+        self.page.set(0);
         self.open.set(true);
         self.reload(a);
         if self.rows() > 0 {
             a.card0.set_focus();
         } else {
-            a.back.set_focus();
+            a.entire_pc.set_focus();
         }
     }
-    pub fn reload(&self, a: &App) {
+    pub fn reload(&self, a: &App) -> bool {
+        if !self.open.get() || a.active.borrow().is_some() {
+            return false;
+        }
+        self.replace_items(a, targets::list())
+    }
+
+    fn replace_items(&self, a: &App, result: anyhow::Result<Vec<Target>>) -> bool {
+        let focused = a.cards().iter().position(|button| button.focus());
+        let old_page = self.items.borrow();
+        let old = &old_page[(self.page.get() * PER_PAGE).min(old_page.len())..];
+        let items = result.as_deref().unwrap_or(&[]);
+        let page = self
+            .page
+            .get()
+            .min(items.len().saturating_sub(1) / PER_PAGE);
+        let new = &items[page * PER_PAGE..];
+        let same_card = |i: usize| {
+            old.get(i)
+                .zip(new.get(i))
+                .is_some_and(|(a, b)| a.same_window(b))
+        };
+        let keep_focus = focused.is_none_or(same_card);
+        for (i, b) in a.cards().iter().enumerate() {
+            if old.get(i).is_some() && !same_card(i) {
+                unsafe {
+                    SendMessageW(hwnd(&b.handle), WM_CANCELMODE, 0, 0);
+                }
+            }
+        }
+        drop(old_page);
         self.clear_previews();
-        self.page.set(0);
-        match targets::list() {
+        let ok = result.is_ok();
+        match result {
             Ok(ts) => {
                 self.items.replace(ts);
+                self.page.set(page);
+                self.present(a);
             }
             Err(e) => {
                 self.items.borrow_mut().clear();
+                self.page.set(0);
                 a.picker_note.set_text(&format!("Cannot list windows: {e}"));
                 a.appearance.layout(a);
-                return;
             }
         }
-        self.present(a);
+        if !keep_focus && unsafe { GetForegroundWindow() == hwnd(&a.window.handle) } {
+            a.refresh_button.set_focus();
+        }
+        ok
     }
     pub fn navigate(&self, a: &App, delta: isize) {
+        if !self.open.get() {
+            return;
+        }
         let next = self
             .page
             .get()
@@ -124,6 +169,9 @@ impl Picker {
             .min(self.pages() - 1);
         if next != self.page.replace(next) {
             self.present(a);
+            if self.rows() > 0 {
+                a.card0.set_focus();
+            }
         }
     }
     fn present(&self, a: &App) {
@@ -131,11 +179,13 @@ impl Picker {
         let offset = self.page.get() * PER_PAGE;
         for (i, b) in a.cards().iter().enumerate() {
             if let Some(t) = items.get(offset + i) {
-                b.set_text(t.title());
+                b.set_text(&t.to_string());
             }
         }
         let pages = if items.is_empty() {
             "No app windows available.".to_owned()
+        } else if items.len() == 1 {
+            "1 window".into()
         } else if self.pages() == 1 {
             format!("{} windows", items.len())
         } else {
@@ -152,13 +202,11 @@ impl Picker {
             } else {
                 pages
             });
-        a.prev.set_enabled(offset != 0);
-        a.next.set_enabled(self.page.get() + 1 < self.pages());
         drop(items);
         a.appearance.layout(a);
     }
     pub fn choose(&self, a: &App, card: Option<usize>) {
-        if !self.open.get() {
+        if !self.open.get() || a.active.borrow().is_some() {
             return;
         }
         let source = match card {
@@ -173,9 +221,10 @@ impl Picker {
                     return;
                 };
                 if t.open().is_err() {
-                    self.reload(a);
-                    a.picker_note
-                        .set_text("That window closed. Choose another.");
+                    if self.reload(a) {
+                        a.picker_note
+                            .set_text("That window closed. Choose another.");
+                    }
                     return;
                 }
                 AudioSource::Window(t)
@@ -211,11 +260,14 @@ impl Picker {
         }
     }
     pub fn close(&self, a: &App) {
+        self.suspend();
+        a.appearance.layout(a);
+        a.targets.set_focus();
+    }
+    pub fn suspend(&self) {
         self.clear_previews();
         self.open.set(false);
         self.items.borrow_mut().clear();
-        a.appearance.layout(a);
-        a.targets.set_focus();
     }
     pub fn check(&self, a: &App) {
         if self.open.get() {
@@ -287,6 +339,28 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enumeration_error_keeps_source_and_offers_refresh() -> anyhow::Result<()> {
+        use crate::nwg::{self, NativeUi};
+        crate::backlog_ui_tests::private_desktop();
+        nwg::init()?;
+        let a = App::build_ui(Default::default())?;
+        a.picker.selected.replace(Some(AudioSource::EntirePc));
+        a.picker.open.set(true);
+        assert!(
+            !a.picker
+                .replace_items(&a, Err(anyhow::anyhow!("fixture enumeration failure")))
+        );
+        assert!(a.is_entire_pc() && a.picker.rows() == 0 && a.refresh_button.enabled());
+        assert_eq!(
+            a.picker_note.text(),
+            "Cannot list windows: fixture enumeration failure"
+        );
+        assert!(a.picker.replace_items(&a, Ok(Vec::new())));
+        assert!(a.picker_note.text().contains("No app windows") && a.is_entire_pc());
+        Ok(())
+    }
+
     #[test]
     fn preview_fits_wide_and_portrait_windows_without_cropping() {
         let r = RECT {

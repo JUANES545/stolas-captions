@@ -12,9 +12,9 @@ https://github.com/user-attachments/assets/7f428441-7580-40ff-8f07-39b90f81148f
 ## Get captions
 
 1. Select **Choose source** and pick the app playing the audio. Window capture includes its child processes; a browser window is not a single-tab filter. **Entire PC audio** can include notifications and other apps.
-2. Press **Start**, then play the audio. Open **Captions** for the floating strip. In **Settings**, enable **Translation**, select the target language and place the translation above or below the original.
+2. Press **Start**, then play the audio. **Show captions** opens the floating strip without starting capture. In **Settings**, enable **Translation**, select the target language and place the translation above or below the original.
 3. Click the copy icon beside the latest confirmed paragraph, or hover over an earlier paragraph to copy it. When you scroll back, the latest paragraph's button stays beside the transcript heading. With the transcript focused, move the caret to a paragraph and press **Ctrl+Shift+C**. **Copy selection** and **Copy all** still work as before.
-4. **Stop** finishes the remaining speech. **Clear transcript** clears the app immediately without changing the clipboard or interrupting capture.
+4. **Stop** finishes the remaining speech. Starting again keeps confirmed text and begins a new paragraph. **Clear transcript** clears the app immediately without changing the clipboard or interrupting capture.
 
 ## Dictate into another app
 

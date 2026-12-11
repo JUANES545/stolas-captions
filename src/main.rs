@@ -49,7 +49,7 @@ pub struct App {
     window: nwg::Window,
     #[nwg_control(text:"Stolas Captions")]
     brand: nwg::Label,
-    #[nwg_control(text:"Captions")]
+    #[nwg_control(text:"Show captions")]
     #[nwg_events(OnButtonClick:[App::toggle_captions])]
     captions_button: nwg::Button,
     #[nwg_control(text:"Settings")]
@@ -191,6 +191,8 @@ pub struct App {
     picker_title: nwg::Label,
     #[nwg_control(text:"")]
     picker_note: nwg::Label,
+    #[nwg_control(text:"PC: all apps and notifications. Window: app and child processes.")]
+    picker_hint: nwg::Label,
     #[nwg_control(text: "Refresh", position: (585, 40), size: (96, 27))]
     #[nwg_events(OnButtonClick: [App::refresh])]
     refresh_button: nwg::Button,
@@ -231,6 +233,7 @@ pub struct App {
     #[nwg_events(OnButtonClick:[App::clear_transcript])]
     clear_button: nwg::Button,
     transcript_boundary: Arc<AtomicU64>,
+    first_session_line: Cell<bool>,
     #[nwg_control(text: "Dictation shortcut")]
     hold_label: nwg::Label,
     #[nwg_control(position: (16, 561), size: (160, 26), readonly: true, placeholder_text: Some("Press shortcut"))]
@@ -268,6 +271,7 @@ pub struct App {
     display_failed: Cell<bool>,
     appearance: appearance::Appearance,
     settings_open: Cell<bool>,
+    settings_from_picker: Cell<bool>,
     style_page: Cell<bool>,
     caption_style: Cell<floating_captions::CaptionStyle>,
     opacity: Cell<u8>,
@@ -314,9 +318,11 @@ impl App {
     }
     fn caption_controls(&self) {
         let visible = self.floating.is_visible();
-        self.captions_button
-            .set_text(if visible { "Hide strip" } else { "Captions" });
-        self.captions_lock.set_enabled(visible);
+        self.captions_button.set_text(if visible {
+            "Hide captions"
+        } else {
+            "Show captions"
+        });
         self.captions_lock
             .set_text(if self.floating.is_click_through() {
                 "Unlock strip"
@@ -356,12 +362,16 @@ impl App {
             self.subtitle_settings();
             return;
         }
-        if self.picker.open.get() {
-            self.picker.close(self);
-        }
         self.finish_edit(false);
         let open = !self.settings_open.get();
         self.settings_open.set(open);
+        if open {
+            self.settings_from_picker.set(self.picker.open.get());
+            self.picker.suspend();
+        } else if self.settings_from_picker.take() && self.active.borrow().is_none() {
+            self.picker.open.set(true);
+            self.picker.reload(self);
+        }
         self.settings_button
             .set_text(if open { "Back" } else { "Settings" });
         self.appearance.layout(self);
@@ -466,6 +476,20 @@ impl App {
     fn back(&self) {
         self.picker.close(self)
     }
+    fn escape(&self) {
+        if self.editing.get() {
+            self.cancel_edit();
+        } else if self.placement_panel.borrow().is_some() {
+            self.cancel_placement();
+        } else if self.settings_open.get() {
+            self.settings_toggle();
+        } else if self.picker.open.get() {
+            self.back();
+        } else if self.appearance.reading() {
+            self.toggle_panel();
+            self.panel_button.set_focus();
+        }
+    }
     fn pick_pc(&self) {
         self.picker.choose(self, None)
     }
@@ -492,8 +516,10 @@ impl App {
         self.settings_title
             .set_text(if open { "Dictation" } else { "Settings" });
         self.appearance.layout(self);
-        if open {
+        if open && self.mode_button.enabled() {
             self.mode_button.set_focus()
+        } else if open {
+            self.settings_button.set_focus()
         } else {
             self.dictation_button.set_focus()
         }
@@ -705,11 +731,6 @@ impl App {
                         .delivery_status
                         .set_text(&format!("Cannot unregister shortcut: {e:#}")),
                 }
-            }
-            self.shortcut.set_enabled(true);
-            self.save_button.set_enabled(true);
-            if self.active.borrow().is_some() {
-                self.source_badge("Listening");
             }
         }
     }
@@ -967,14 +988,9 @@ impl App {
     }
 
     fn selection(&self) {
-        let available = self.picker.selected.borrow().is_some();
-        self.start_button
-            .set_enabled(available && self.active.borrow().is_none());
         if let Some(ctrl) = self.controller.borrow().as_ref() {
             ctrl.source().select(self.selected_source());
         }
-        self.sounds_button
-            .set_enabled(!self.editing.get() && self.controller.borrow().is_some());
         if self.active.borrow().is_none() {
             self.source_badge("Idle");
         }
@@ -995,23 +1011,11 @@ impl App {
         let (send, updates) = mpsc::channel();
         let notice = self.notice.sender();
         let stop = Arc::new(AtomicBool::new(false));
-        self.active.replace(Some(Session {
+        self.open_session(Session {
             stop: stop.clone(),
             updates,
             shortcut_only,
-        }));
-        self.start_button.set_enabled(false);
-        self.stop_button.set_enabled(true);
-        self.targets.set_enabled(false);
-        self.entire_pc.set_enabled(false);
-        self.refresh_button.set_enabled(false);
-        self.status.set_text(if self.is_entire_pc() {
-            "Opening entire PC audio..."
-        } else {
-            "Opening app audio..."
         });
-        self.source_badge("Starting");
-        self.appearance.layout(self);
         let source = self
             .controller
             .borrow()
@@ -1042,19 +1046,49 @@ impl App {
         });
     }
 
+    fn open_session(&self, session: Session) {
+        self.active.replace(Some(session));
+        self.clear_pair();
+        self.draft.clear();
+        self.transcript_label.set_text("Transcript");
+        self.first_session_line.set(true);
+        self.display_failed.set(false);
+        self.showing_backlog.set(false);
+        self.deferred_activity.take();
+        self.floating.set_capture_status(Some("Opening audio…"));
+        self.stop_button.set_enabled(true);
+        self.picker.suspend();
+        self.status.set_text(if self.is_entire_pc() {
+            "Opening entire PC audio..."
+        } else {
+            "Opening app audio..."
+        });
+        self.source_badge("Starting");
+        self.appearance.layout(self);
+    }
+
+    fn finishing(&self) {
+        if self.stop_button.enabled() {
+            self.stop_button.set_enabled(false);
+            self.clear_pair();
+            self.draft.clear();
+            self.floating
+                .set_capture_status(Some("Finishing buffered speech…"));
+            self.source_badge("Finishing");
+            self.status
+                .set_text("Stopping capture and finishing buffered speech...");
+        }
+    }
+
     fn stop(&self) {
         if let Some(c) = self.controller.borrow().as_ref() {
             c.source().continuous(false);
         }
-        self.clear_pair();
         self.disarm();
         self.sounds_button.set_enabled(false);
         if let Some(s) = &*self.active.borrow() {
             s.stop.store(true, Ordering::Release);
-            self.stop_button.set_enabled(false);
-            self.source_badge("Finishing");
-            self.status
-                .set_text("Stopping capture and finishing buffered speech...");
+            self.finishing();
         }
     }
 
@@ -1118,6 +1152,9 @@ impl App {
                     .transcript_label
                     .set_text(&format!("Transcript · {name}")),
                 Some(Update::Ready) => {
+                    if !self.stop_button.enabled() {
+                        continue;
+                    }
                     if self
                         .active
                         .borrow()
@@ -1125,20 +1162,17 @@ impl App {
                         .is_some_and(|s| s.shortcut_only)
                     {
                         self.source_badge("Dictating");
+                        self.floating
+                            .set_capture_status(Some("Dictating to a text field"));
                         self.status.set_text("");
                         continue;
                     }
-                    self.clear_pair();
-                    self.deferred_activity.take();
-                    self.display_failed.set(false);
-                    self.transcript_label.set_text("Transcript");
-                    self.clear_confirmed();
-                    self.draft.clear();
-                    if self.stop_button.enabled() {
-                        self.source_badge("Listening");
-                        self.status.set_text("Waiting for playback…");
-                    }
+                    self.source_badge("Listening");
+                    self.floating
+                        .set_capture_status(Some("Waiting for playback…"));
+                    self.status.set_text("Waiting for playback…");
                 }
+                Some(Update::Finishing) => self.finishing(),
                 Some(Update::Backlog(message)) => {
                     self.showing_backlog.set(!message.is_empty());
                     if self.stop_button.enabled() {
@@ -1153,6 +1187,7 @@ impl App {
                 }
                 Some(Update::Activity(message)) => {
                     if self.stop_button.enabled() {
+                        self.floating.set_capture_status(Some(message));
                         if self.showing_backlog.get() {
                             self.deferred_activity.set(Some(message));
                         } else {
@@ -1175,8 +1210,8 @@ impl App {
                             }
                         }
                     }
-                    self.draft.set_text(&line);
                     if self.stop_button.enabled() {
+                        self.draft.set_text(&line);
                         let revision = self.floating.draft(&line);
                         self.caption_draft
                             .replace((!line.trim().is_empty()).then_some((language, line)));
@@ -1221,6 +1256,7 @@ impl App {
                 }
                 Some(Update::Done(result)) => {
                     self.clear_pair();
+                    self.floating.set_capture_status(None);
                     self.showing_backlog.set(false);
                     self.deferred_activity.take();
                     let automatic = self
@@ -1236,14 +1272,12 @@ impl App {
                     if self.settings_open.get() {
                         self.appearance.layout(self);
                     }
-                    self.entire_pc.set_enabled(true);
-                    self.targets.set_enabled(true);
-                    self.refresh_button.set_enabled(!self.is_entire_pc());
                     self.stop_button.set_enabled(false);
                     self.selection();
                     self.register_shortcut();
                     match result {
                         Ok(()) if self.display_failed.get() => self.status.set_text("Stopped: the last text did not fit. Copy the transcript before restarting."),
+                        Ok(()) if self.picker.selected.borrow().is_none() => self.status.set_text("Stopped. Choose an audio source."),
                         Ok(()) => self
                             .status
                             .set_text("Stopped"),
@@ -1283,7 +1317,10 @@ impl App {
         if self.display_failed.get() {
             return false;
         }
-        if self.append_confirmed(line, paragraph) {
+        if self.append_confirmed(line, paragraph || self.first_session_line.get()) {
+            if !line.is_empty() {
+                self.first_session_line.set(false);
+            }
             return true;
         }
         self.display_failed.set(true);
@@ -1294,10 +1331,13 @@ impl App {
     }
 
     fn sync_transcript_actions(&self) {
-        self.clear_button.set_enabled(self.has_transcript());
-        self.all_button.set_enabled(self.confirmed_text_exists());
+        let visible = !self.picker.open.get() && !self.settings_open.get();
+        self.clear_button
+            .set_enabled(visible && self.has_transcript());
+        self.all_button
+            .set_enabled(visible && self.confirmed_text_exists());
         self.copy_button
-            .set_enabled(!self.text.selection().is_empty());
+            .set_enabled(visible && !self.text.selection().is_empty());
     }
     fn confirmed_text_exists(&self) -> bool {
         unsafe { GetWindowTextLengthW(appearance::hwnd(&self.text.handle)) > 0 }
@@ -1401,6 +1441,246 @@ fn main() {
 #[cfg(test)]
 mod backlog_ui_tests {
     use super::*;
+
+    fn synthetic_session(app: &App) -> mpsc::Sender<(Option<u64>, Update)> {
+        let (tx, updates) = mpsc::channel();
+        app.open_session(Session {
+            stop: Arc::new(AtomicBool::new(false)),
+            updates,
+            shortcut_only: false,
+        });
+        tx
+    }
+
+    #[test]
+    fn capture_navigation_retains_confirmed_text_across_sessions() {
+        private_desktop();
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        let first = synthetic_session(&app);
+        let en = engine::Language::English;
+        first.send((None, Update::Ready)).unwrap();
+        first.send((None, Update::Language("English"))).unwrap();
+        first
+            .send((None, Update::Text("First session.".into(), false, en)))
+            .unwrap();
+        first
+            .send((None, Update::Draft("Old draft".into(), en)))
+            .unwrap();
+        app.receive();
+        app.stop();
+        first.send((None, Update::Done(Ok(())))).unwrap();
+        app.receive();
+        let second = synthetic_session(&app);
+        assert!(first.send((None, Update::Language("English"))).is_err());
+        second.send((None, Update::Ready)).unwrap();
+        app.receive();
+        assert_eq!(app.text.text(), "First session.");
+        assert_eq!(app.draft.text(), "");
+        assert_eq!(app.transcript_label.text(), "Transcript");
+        assert!(app.caption_draft.borrow().is_none() && app.caption_final.borrow().is_none());
+        second
+            .send((
+                None,
+                Update::Text("Otra voz.".into(), false, engine::Language::Spanish),
+            ))
+            .unwrap();
+        second
+            .send((
+                None,
+                Update::Text("Sigue.".into(), false, engine::Language::Spanish),
+            ))
+            .unwrap();
+        app.receive();
+        assert_eq!(app.text.text(), "First session.\r\n\r\nOtra voz. Sigue.");
+        app.clear_transcript();
+        assert!(!app.has_transcript());
+    }
+
+    #[test]
+    fn capture_navigation_refresh_after_whole_pc_stop() {
+        private_desktop();
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        app.picker.selected.replace(Some(AudioSource::EntirePc));
+        let tx = synthetic_session(&app);
+        app.stop();
+        tx.send((None, Update::Done(Ok(())))).unwrap();
+        app.receive();
+        app.open_picker();
+        assert!(app.refresh_button.enabled() && app.is_entire_pc());
+    }
+
+    #[test]
+    #[ignore = "tools/private_ui.py supplies a non-input desktop, disposable profile and foreign fixture window"]
+    fn picker_refresh_reveals_new_window_after_stop() -> anyhow::Result<()> {
+        use windows_sys::Win32::System::{StationsAndDesktops::*, Threading::GetCurrentThreadId};
+        let expected = std::env::var("STOLAS_FIXTURE_DESKTOP")?;
+        assert!(expected.starts_with("StolasAudit"));
+        assert_eq!(
+            std::env::var("LOCALAPPDATA")?,
+            std::env::var("STOLAS_FIXTURE_ROOT")?
+        );
+        let new_window = std::env::var("STOLAS_FIXTURE_WINDOW")?.parse::<usize>()?
+            as windows_sys::Win32::Foundation::HWND;
+        let private = |tid| unsafe {
+            let mut name = [0; 128];
+            let mut used = 0;
+            assert_ne!(
+                GetUserObjectInformationW(
+                    GetThreadDesktop(tid),
+                    UOI_NAME,
+                    name.as_mut_ptr().cast(),
+                    256,
+                    &mut used
+                ),
+                0
+            );
+            assert_eq!(
+                String::from_utf16_lossy(&name[..(used as usize / 2) - 1]),
+                expected
+            );
+        };
+        private(unsafe { GetCurrentThreadId() });
+        private(unsafe { GetWindowThreadProcessId(new_window, std::ptr::null_mut()) });
+        assert_eq!(unsafe { IsWindowVisible(new_window) }, 0);
+        nwg::init()?;
+        let app = App::build_ui(Default::default())?;
+        unsafe {
+            ShowWindow(appearance::hwnd(&app.window.handle), SW_SHOWNOACTIVATE);
+        }
+        app.open_picker();
+        app.pick_pc();
+        assert!(app.is_entire_pc());
+        let tx = synthetic_session(&app);
+        tx.send((None, Update::Ready))?;
+        app.receive();
+        app.stop();
+        tx.send((None, Update::Done(Ok(()))))?;
+        app.receive();
+        app.open_picker();
+        assert!(app.refresh_button.enabled());
+        unsafe {
+            ShowWindow(new_window, SW_SHOWNOACTIVATE);
+            SendMessageW(appearance::hwnd(&app.refresh_button.handle), BM_CLICK, 0, 0);
+        }
+        let card = app
+            .cards()
+            .into_iter()
+            .find(|c| c.visible() && c.text() == "New playback fixture")
+            .unwrap();
+        unsafe {
+            SendMessageW(appearance::hwnd(&card.handle), BM_CLICK, 0, 0);
+        }
+        assert!(
+            matches!(app.selected_source(), Some(AudioSource::Window(t)) if t.hwnd() == new_window)
+        );
+        assert!(app.start_button.enabled() && app.active.borrow().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn capture_navigation_back_to_picker() {
+        private_desktop();
+        nwg::init().unwrap();
+        let app = App::build_ui(Default::default()).unwrap();
+        app.open_picker();
+        app.settings_toggle();
+        app.dictation_settings();
+        app.settings_toggle();
+        assert!(app.settings_open.get() && !app.dictation_page.get());
+        app.settings_toggle();
+        assert!(app.picker.open.get() && !app.settings_open.get());
+        assert!(app.settings_button.focus());
+    }
+
+    #[test]
+    fn capture_navigation_strip_tracks_the_stream_not_window_visibility() -> anyhow::Result<()> {
+        private_desktop();
+        nwg::init()?;
+        let app = App::build_ui(Default::default())?;
+        let class: Vec<_> = "StolasCaptions.FloatingCaptions\0".encode_utf16().collect();
+        app.toggle_captions();
+        let strip = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(strip, &mut pid);
+        }
+        assert_eq!(pid, std::process::id());
+        let title = || {
+            let mut buf = [0; 256];
+            let n = unsafe { GetWindowTextW(strip, buf.as_mut_ptr(), buf.len() as i32) };
+            String::from_utf16_lossy(&buf[..n as usize])
+        };
+        assert!(app.active.borrow().is_none());
+        assert_eq!(title(), "Captions: Capture stopped");
+        let tx = synthetic_session(&app);
+        assert_eq!(title(), "Captions: Opening audio…");
+        tx.send((None, Update::Ready))?;
+        app.receive();
+        assert_eq!(title(), "Captions: Waiting for playback…");
+        for activity in [
+            "Playback packets are silent or too quiet.",
+            "Voice detected; no words recognized.",
+        ] {
+            tx.send((None, Update::Activity(activity)))?;
+            app.receive();
+            assert_eq!(title(), format!("Captions: {activity}"));
+        }
+        tx.send((
+            None,
+            Update::Draft("Synthetic voice".into(), engine::Language::English),
+        ))?;
+        app.receive();
+        assert_eq!(title(), "Live draft: Synthetic voice");
+        tx.send((None, Update::Finishing))?;
+        tx.send((
+            None,
+            Update::Draft("Late".into(), engine::Language::English),
+        ))?;
+        app.receive();
+        assert_eq!(title(), "Captions: Finishing buffered speech…");
+        assert!(app.draft.text().is_empty());
+        tx.send((None, Update::Done(Ok(()))))?;
+        app.receive();
+        assert_eq!(title(), "Captions: Capture stopped");
+        Ok(())
+    }
+
+    #[test]
+    fn capture_navigation_reverse_tab_uses_a_visible_control() -> anyhow::Result<()> {
+        private_desktop();
+        nwg::init()?;
+        let app = App::build_ui(Default::default())?;
+        let root = appearance::hwnd(&app.window.handle);
+        unsafe {
+            ShowWindow(root, SW_SHOWNOACTIVATE);
+            SetActiveWindow(root);
+            assert_eq!(GetActiveWindow(), root);
+            app.settings_toggle();
+            let focus = GetFocus();
+            assert_eq!(focus, appearance::hwnd(&app.dictation_button.handle));
+            let expected = GetNextDlgTabItem(root, focus, 1);
+            let mut previous = [0; 256];
+            assert_ne!(GetKeyboardState(previous.as_mut_ptr()), 0);
+            let mut shift = previous;
+            shift[VK_SHIFT as usize] = 0x80;
+            assert_ne!(SetKeyboardState(shift.as_ptr()), 0);
+            let msg = MSG {
+                hwnd: focus,
+                message: WM_KEYDOWN,
+                wParam: VK_TAB as usize,
+                ..Default::default()
+            };
+            let handled = IsDialogMessageW(root, &msg);
+            SetKeyboardState(previous.as_ptr());
+            assert_ne!(handled, 0);
+            assert_eq!(GetFocus(), expected);
+            assert_ne!(IsWindowVisible(expected), 0);
+            assert_ne!(IsWindowEnabled(expected), 0);
+        }
+        Ok(())
+    }
 
     #[test]
     fn confirmed_text_follows_the_viewport_not_the_caret() -> anyhow::Result<()> {
@@ -2254,6 +2534,7 @@ fn launch_with(ready: impl FnOnce(&App)) -> anyhow::Result<()> {
         &app.source_state.handle,
         &app.picker_title.handle,
         &app.picker_note.handle,
+        &app.picker_hint.handle,
         &app.brand.handle,
         &app.settings_title.handle,
         &app.settings_version.handle,
@@ -2343,8 +2624,25 @@ fn launch_with(ready: impl FnOnce(&App)) -> anyhow::Result<()> {
         buttons.push(nwg::bind_raw_event_handler(
             h,
             0x10003,
-            move |h, m, w, _| {
+            move |h, m, w, l| {
                 let a = weak.upgrade()?;
+                if matches!(m, BM_CLICK | WM_SETFOCUS)
+                    && unsafe { IsWindowVisible(h.cast()) == 0 || IsWindowEnabled(h.cast()) == 0 }
+                {
+                    if m == WM_SETFOCUS {
+                        let previous = w as windows_sys::Win32::Foundation::HWND;
+                        if unsafe {
+                            GetParent(previous) == appearance::hwnd(&a.window.handle)
+                                && IsWindowVisible(previous) != 0
+                                && IsWindowEnabled(previous) != 0
+                        } {
+                            unsafe {
+                                SetFocus(previous);
+                            }
+                        }
+                    }
+                    return Some(0);
+                }
                 if m == WM_SETFOCUS {
                     a.contextual_help(h.cast());
                 }
@@ -2379,12 +2677,16 @@ fn launch_with(ready: impl FnOnce(&App)) -> anyhow::Result<()> {
                         }
                     }
                 }
-                if a.picker.open.get() && m == WM_GETDLGCODE && w == VK_ESCAPE as usize {
-                    return Some(4);
-                }
-                if a.picker.open.get() && m == WM_KEYDOWN && w == VK_ESCAPE as usize {
-                    a.back();
-                    return Some(0);
+                if w == VK_ESCAPE as usize {
+                    if m == WM_GETDLGCODE {
+                        return Some(4);
+                    }
+                    if m == WM_KEYDOWN {
+                        if l & (1 << 30) == 0 {
+                            a.escape();
+                        }
+                        return Some(0);
+                    }
                 }
                 a.appearance.button_message(&a, h.cast(), m, w)
             },
