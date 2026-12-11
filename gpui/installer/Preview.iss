@@ -81,8 +81,8 @@ begin
   Result := True;
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
 const PreviewKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{2435E9F1-B944-41E2-8CA3-FD241B8B8BAE}_is1';
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 var Expected, Path, Parent, Personal, PrevPath, PrevVersion, Uninstall, Exe, Hash: String; Attributes: Cardinal;
 begin
   Result := 'Installation requires the dedicated preview directory.';
