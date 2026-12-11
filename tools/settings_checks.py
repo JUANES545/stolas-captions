@@ -3,6 +3,7 @@ import time
 import win32con as W
 import win32gui as G
 import win32process
+import ctypes
 
 
 def verify(root, pid, children, label, click, shot, uia):
@@ -13,6 +14,10 @@ def verify(root, pid, children, label, click, shot, uia):
         h = button(name)
         assert uia.ElementFromHandle(h).CurrentIsEnabled == G.IsWindowEnabled(h)
         return bool(G.IsWindowEnabled(h))
+
+    def focused(name):
+        state=win32gui_thread_info(button(name))
+        assert state==button(name),f"Focus did not return to {name}"
 
     assert not checked("Reset to 100%")
     assert not checked("Target: ES")
@@ -36,9 +41,11 @@ def verify(root, pid, children, label, click, shot, uia):
     shot("placement")
     click("Cancel move")
     assert checked("Move indicator") and not checked("Automatic position")
+    focused("Move indicator")
     click("Move indicator")
     click("Save position")
     assert checked("Automatic position") and checked("Wave: on")
+    focused("Move indicator")
     click("Automatic position")
     assert not checked("Automatic position") and checked("Wave: on")
     click("Back")
@@ -62,3 +69,14 @@ def verify(root, pid, children, label, click, shot, uia):
     while G.IsWindow(dialog) and time.monotonic() < deadline:
         time.sleep(.025)
     assert not G.IsWindow(dialog) and not any(label(h) == "Review error" for h in children())
+
+
+def win32gui_thread_info(h):
+    from ctypes import wintypes as w
+    class ThreadInfo(ctypes.Structure):
+        _fields_=[('size',w.DWORD),('flags',w.DWORD),('active',w.HWND),('focus',w.HWND),
+                  ('capture',w.HWND),('menu',w.HWND),('move',w.HWND),('caret',w.HWND),('rect',w.RECT)]
+    state=ThreadInfo();state.size=ctypes.sizeof(state)
+    thread,_=win32process.GetWindowThreadProcessId(h)
+    assert ctypes.windll.user32.GetGUIThreadInfo(thread,ctypes.byref(state))
+    return state.focus
