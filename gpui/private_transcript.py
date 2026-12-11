@@ -335,7 +335,8 @@ def verify(exe, out, desktop):
                 assert not find(names[1])
                 find("Settings").SetFocus();key(W.VK_RETURN)
                 wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_ESCAPE);wait(lambda:find("ZZ Bravo"))
-                key(W.VK_RETURN);wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_RETURN);wait(lambda:find("ZZ Bravo"))
+                # The picker tree appears before its on_next_frame opener-focus restoration.
+                time.sleep(.15);key(W.VK_RETURN);wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_RETURN);wait(lambda:find("ZZ Bravo"))
                 data["settings_returned_to_picker_page"]=True
                 invoke("Previous");wait(lambda:find(names[1]))
                 data["paging"]=True
