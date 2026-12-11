@@ -18,20 +18,6 @@ pub(crate) enum ExitState {
     Approved,
 }
 
-// Standalone baseline adapter; the integrated Settings feedback methods take precedence.
-trait RecoveryFeedback {
-    fn feedback_error(&self, key: &'static str, text: &str);
-    fn feedback_success(&self, key: &'static str, text: &str);
-}
-impl RecoveryFeedback for App {
-    fn feedback_error(&self, _: &'static str, text: &str) {
-        self.settings_status.set_text(text);
-    }
-    fn feedback_success(&self, _: &'static str, text: &str) {
-        self.settings_status.set_text(text);
-    }
-}
-
 impl App {
     pub(crate) fn sync_recovery(&self, source: &Source) {
         let next = source.recovery_head();
