@@ -65,7 +65,7 @@
 4. **Independent review.** Review code paths and acceptance evidence separately. Mark each gate **passed**, **failed**, **blocked**, or **not run**, with revision, method and limits. Fix and rerun material failures. A document review does not certify the installed app.
 5. **Public release is separate.** No installer update, GitHub push, or publication is implied by completion of this document.
 
-### Verification ledger
+### Verification ledger at design review (before implementation)
 
 | Item | Status at drafting |
 |---|---|
@@ -85,3 +85,17 @@
 - **REC-01, high:** Cover both immediate native and deferred browser delivery. Separate rejection *before capture*, confirmed success, and *uncertain after an attempted write*. Only the latter is recoverable. Test A and B before the UI drains; full transcript, space freed, recover ID A twice, then B. Expect A then B exactly once and no clipboard use or external reinsertion. A protected field rejected at admission yields no recoverable text.
 - **NAV-01, high:** In a private fixture, traverse Picker → Settings → Dictation → edit shortcut. First Esc cancels the unsaved binding, not the page; Back returns through openers. Verify Win32 focus, UIA focus, and visible focus cue together. Test reverse Tab and a stale UIA reference from an inactive page: it must not mutate state.
 - **DPI-01, medium:** Window size, monitor DPI and Windows text scale are separate variables. Synthetic 96/192-DPI layout cannot establish cross-monitor behavior. With a long error and focused action, check clipped text, hit testing, focus and footer overlap after a real DPI transition and separately at 200% text scale in an authorized environment. Never change OS preferences or take focus from the user's session for this check.
+
+### Implementation evidence — local 0.18.0 candidate
+
+The SC identifiers below are aliases for the corresponding acceptance gates, not new requirements. Private-desktop fixtures do not use the operator's audio, input desktop or clipboard. A passed fixture does not establish hardware or assistive-technology conformance.
+
+| Gate | Result and evidence |
+|---|---|
+| P0-ICON / MIG-01 | Fixed identity and existence-only legacy precedence are inherited from `18065cd`. The historical five-profile comparison and limits are recorded above. |
+| P2-FEEDBACK / SC-09 | `9903cbe`: a corrupt fixture opacity setting remained untouched at startup; changing sounds and saving, cancelling or resetting placement did not erase its error. The real **Review error** dialog displayed the full message and explicit dismissal removed it. A private window test queued two unrelated errors ahead of a success and exercised resolution in order. |
+| SC-07 / P2-INPUT | `d1c0f3b`–`9903cbe`: separate **Save position**, **Cancel move**, **Automatic position** and **Wave** actions; cancelling keeps the saved position. Reset is disabled at the default; Test sound is disabled when muted. Translation choices remain visible and disabled while off. Phrase start and language have accessible descriptions plus focus help. The waveform has the generic window name “Dictation indicator” with no dictated content, in Hold and Toggle. |
+| Saved versus effective appearance | Private HWND test applies the high-contrast policy locally: 77% saved, 100% effective, opacity reset unavailable; system text color and no outline/shadow; returning to standard appearance restores 77%. This is not a change to the OS high-contrast setting. |
+| SC-10 / Copy and Clear | `6c51be2`: copy selection and all encode the original UTF-16 transcript without touching its caret. Exact emoji/combining-mark selection above offset 65,535 and injected clipboard refusal preserved selection and viewport. On an 84,459-unit transcript, explicit selection copy plus the in-memory rejecting sink took 11/14 μs median/p95 (31 samples); this is not continuous update cost or OS clipboard latency. Separate paragraph tests cover append during press and Clear before release. |
+| Performance and privacy | Wave fixture at `bf4a2f7`: 29 actual paints over 1.58 s including silence, 186 μs mean paint, zero scheduled paints while hidden/static. Long wrapped-transcript tests exercised follow, pause, selection and zoom. This run does not establish a performance gain over the release. |
+| DPI-01 / human checks | Native wide/narrow fixture and simulated 96/144/192 DPI geometry exercised. Physical monitor transition, system-wide 200% text scaling, live Narrator and live OS high contrast **not run** on the shared desktop. No claim of physical verification or blanket accessibility conformance. |
