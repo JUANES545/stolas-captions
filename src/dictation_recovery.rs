@@ -27,7 +27,6 @@ impl App {
         }
         self.recovered
             .replace(next.map(|head| (source.clone(), head)));
-        self.recover_button.set_enabled(next.is_some());
         if let Some(head) = next {
             self.recover_button
                 .set_text(&format!("Review dictation ({})", head.count));
@@ -36,9 +35,7 @@ impl App {
             }
         }
 
-        if self.settings_open.get() {
-            self.appearance.layout(self);
-        }
+        self.appearance.layout(self); // Keep hidden recovery controls disabled for stale UIA references.
     }
 
     pub(crate) fn recovery_warning(&self, message: &str) {
