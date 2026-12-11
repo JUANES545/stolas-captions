@@ -74,10 +74,10 @@ begin
           if (R.Attributes and $10) <> 0 then begin
             if not SafeTree(Dir + '\' + R.Name) then Exit;
           end else if not SingleFile(Dir + '\' + R.Name) then Exit;
-        end else Exit;
+        end;
       until not FindNext(R);
     finally FindClose(R); end;
-  end;
+  end else Exit;
   Result := True;
 end;
 
