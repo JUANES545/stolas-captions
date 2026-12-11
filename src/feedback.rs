@@ -16,6 +16,7 @@ pub(crate) enum Tone {
 pub(crate) struct Feedback {
     errors: Vec<(&'static str, String)>,
     notice: Option<(&'static str, Tone, String)>,
+    help: Option<&'static str>,
 }
 impl Feedback {
     fn set(&mut self, key: &'static str, tone: Tone, text: &str) {
@@ -39,6 +40,8 @@ impl Feedback {
     pub fn current(&self) -> (Tone, &str) {
         if let Some((_, text)) = self.errors.first() {
             (Tone::Error, text)
+        } else if let Some(help) = self.help {
+            (Tone::Info, help)
         } else if let Some((_, tone, text)) = &self.notice {
             (*tone, text)
         } else {
@@ -120,6 +123,12 @@ impl App {
         } else {
             return;
         };
-        self.feedback_info("help", text);
+        self.feedback.borrow_mut().help = Some(text);
+        self.render_feedback();
+    }
+    pub(crate) fn leave_contextual_help(&self) {
+        if self.feedback.borrow_mut().help.take().is_some() {
+            self.render_feedback();
+        }
     }
 }

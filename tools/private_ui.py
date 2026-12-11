@@ -35,6 +35,8 @@ def photograph(exe, out, desktop):
         precedence=os.environ.get('STOLAS_FIXTURE_PROFILE_CASE')
         profile = Path(tmp) / ('WindowTranscriber' if legacy_icon and not precedence else 'StolasCaptions')
         profile.mkdir()
+        if os.environ.get('STOLAS_FIXTURE_SETTINGS')=='1':
+            (profile/'main-opacity.txt').write_text('invalid synthetic setting')
         if precedence:
             assert precedence in ('disabled','custom','absent','legacy-only','current-off') and legacy_icon=='CORRUPT'
             legacy=Path(tmp)/'WindowTranscriber'
@@ -147,6 +149,9 @@ def photograph(exe, out, desktop):
             G.SendMessage(text,0xB1,0,17)  # EM_SETSEL on the fixture process only.
             shot('selection')
             click('Settings');shot('settings')
+            if os.environ.get('STOLAS_FIXTURE_SETTINGS')=='1':
+                from settings_checks import verify
+                verify(root,pid,children,label,click,shot,uia)
             if any(label(h)=='Dictation' for h in children()):
                 click('Dictation');shot('dictation')
                 if precedence:

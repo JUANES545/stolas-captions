@@ -380,7 +380,11 @@ impl App {
         }
     }
     fn adjust_opacity(&self) {
-        self.set_opacity(self.opacity_slider.pos() as u8);
+        let value = self.opacity_slider.pos() as u8;
+        // NWG can notify while creating or initializing the trackbar.
+        if self.opacity.get() != 0 && value != self.opacity.get() {
+            self.set_opacity(value);
+        }
     }
     fn reset_opacity(&self) {
         if self.appearance.high_contrast() || self.opacity.get() == 100 {
@@ -2288,7 +2292,7 @@ fn launch() -> anyhow::Result<()> {
                     ]
                     .contains(&h.cast())
                 {
-                    a.feedback_clear("help");
+                    a.leave_contextual_help();
                 }
                 if h.cast() == appearance::hwnd(&a.position_button.handle)
                     && let Some(panel) = a.placement_panel.borrow().as_ref()
