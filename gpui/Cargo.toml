@@ -1,6 +1,6 @@
 [package]
 name = "stolas-transcript"
-version = "0.18.0-preview.2"
+version = "0.18.0-preview.3"
 edition = "2024"
 publish = false
 

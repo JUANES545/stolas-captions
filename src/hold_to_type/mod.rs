@@ -178,11 +178,27 @@ impl Binding {
     }
 
     fn register(self) -> Result<()> {
-        ensure!(
-            unsafe { RegisterHotKey(null_mut(), 1, self.mods | MOD_NOREPEAT, self.key) } != 0,
-            "The shortcut is reserved or registered by another application."
-        );
+        if unsafe { RegisterHotKey(null_mut(), 1, self.mods | MOD_NOREPEAT, self.key) } == 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(1409) {
+                bail!(
+                    "{} is in use. Disarm it in the other app or choose another shortcut.",
+                    Self::shortcut_name(self.key, self.mods)?
+                );
+            }
+            bail!(
+                "Cannot register {}: {err}",
+                Self::shortcut_name(self.key, self.mods)?
+            )
+        }
         Ok(())
+    }
+    fn matches_message(self, m: &MSG) -> bool {
+        m.message == WM_HOTKEY
+            && m.wParam == 1
+            && m.hwnd.is_null()
+            && (m.lParam as u32 >> 16) == self.key
+            && (m.lParam as u32 & 0xffff & !MOD_NOREPEAT) == self.mods
     }
 
     fn held(self) -> bool {
@@ -832,8 +848,9 @@ impl Controller {
             "Disarm the shortcut before changing it."
         );
         #[cfg(feature = "fixtures")]
-        let fixture_probe = std::env::args().any(|a| a == "--fixture")
-            && std::env::var_os("STOLAS_FIXTURE_ARM").is_some();
+        let fixture_probe = (std::env::args().any(|a| a == "--fixture")
+            && std::env::var_os("STOLAS_FIXTURE_ARM").is_some())
+            || std::env::args().any(|a| a == "--fixture-monitor");
         #[cfg(not(feature = "fixtures"))]
         let fixture_probe = false;
         if let Some(b) = binding
@@ -879,8 +896,18 @@ impl Controller {
             let (flag, source) = (stop.clone(), self.source());
             let mode = self.mode.get();
             let handle = thread::spawn(move || {
+                #[cfg(feature = "fixtures")]
+                if std::env::args().any(|a| a == "--fixture-monitor") {
+                    if let Err(e) = fixture_queue(binding, mode, flag, &ready) {
+                        let _ = ready.send(Err(e));
+                    }
+                    return;
+                }
                 if let Err(e) = listen(binding, mode, &source, flag, &ready) {
-                    let _ = ready.send(Err(e));
+                    let message = format!("{e:#}");
+                    if ready.send(Err(e)).is_err() {
+                        source.note(format!("Shortcut monitor stopped: {message}"));
+                    }
                 }
             });
             result.recv()??;
@@ -995,6 +1022,64 @@ fn phase_for(ticket: &Weak<Ticket>, active: Option<&Tag>, same_focus: bool) -> O
         .then_some(Phase::Listening)
 }
 struct Com;
+#[cfg(feature = "fixtures")]
+fn fixture_queue(
+    binding: Binding,
+    mode: Mode,
+    stop: Arc<AtomicBool>,
+    ready: &mpsc::SyncSender<Result<()>>,
+) -> Result<()> {
+    use std::io::Write;
+    let dir = PathBuf::from(
+        std::env::var_os("STOLAS_FIXTURE_THREAD").context("Missing private fixture path")?,
+    );
+    let mut output = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join("events"))?;
+    let mut msg = MSG::default();
+    unsafe {
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+    }
+    let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    fs::write(dir.join("thread.tmp"), id.to_string())?;
+    fs::rename(dir.join("thread.tmp"), dir.join("thread"))?;
+    ready.send(Ok(()))?;
+    let (mut active, mut stamp, mut mods, mut main_down) = (false, None, 0u32, false);
+    while !stop.load(Ordering::Acquire) {
+        if unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
+            thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        let press = binding.matches_message(&msg);
+        if !press && msg.message != WM_APP + 77 {
+            continue;
+        }
+        if press && mode == Mode::Toggle && !distinct_tap(&mut stamp, msg.time) {
+            continue;
+        }
+        if !press {
+            mods = msg.wParam as u32;
+            main_down = msg.lParam != 0;
+        }
+        let down = binding.held_with(|v| match v as u16 {
+            VK_CONTROL => mods & MOD_CONTROL != 0,
+            VK_SHIFT => mods & MOD_SHIFT != 0,
+            VK_MENU => mods & MOD_ALT != 0,
+            _ => main_down,
+        });
+        let (keep, start) = mode.action(active, press, down);
+        if active && !keep {
+            active = false;
+            writeln!(output, "stop")?;
+        }
+        if start {
+            active = true;
+            writeln!(output, "start")?;
+        }
+    }
+    Ok(())
+}
 impl Drop for Com {
     fn drop(&mut self) {
         unsafe {
@@ -1088,7 +1173,7 @@ fn listen(
         let mut msg = MSG::default();
         let mut press = false;
         while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            if msg.message == WM_HOTKEY && msg.wParam == 1 {
+            if binding.matches_message(&msg) {
                 if mode == Mode::Toggle && !distinct_tap(&mut previous_tap, msg.time) {
                     continue;
                 }

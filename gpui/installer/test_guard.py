@@ -46,7 +46,7 @@ begin
  Result:=Registry and (Pos('2435E9F1',K)>0);
  if not Result then Exit;
  if N='InstallLocation' then V:={q(expected)}
- else if N='DisplayVersion' then V:='0.18.0-preview.1'
+ else if N='DisplayVersion' then begin if Mode='preview2' then V:='0.18.0-preview.2' else V:='0.18.0-preview.1'; end
  else if N='UninstallString' then V:={q(expected/'unins000.exe')} else Result:=False;
 end;
 """
@@ -54,6 +54,7 @@ end;
         code=code.replace("H := FirstEntry(Dir + '\\*', R);","H := FirstEntry(Dir + '\\*', R); SavedErr := DLLGetLastError;")
         code=code.replace("function SafeTree(",shim+"\nfunction SafeTree(")
         code=code.replace("48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2",hashlib.sha256(b"preview").hexdigest())
+        code=code.replace("fd1580b53e5bfa9b9bcd12f8d31b28c1c76d254b9f7b3e93a83cd0edef10312c",hashlib.sha256(b"second preview").hexdigest())
         code+=f"""
 procedure CheckCase(N:String; Allow:Boolean);
 var Restart:Boolean; Decision:String;
@@ -73,6 +74,10 @@ begin
  SaveStringToFile({q(expected/'unins000.dat')},'d',False);
  SaveStringToFile({q(expected/'StolasTranscript.exe')},'preview',False);
  CheckCase('registered prior identity and complete tree',True);
+ Mode:='preview2';CheckCase('wrong version hash pair',False);
+ SaveStringToFile({q(expected/'StolasTranscript.exe')},'second preview',False);
+ CheckCase('registered preview.2 with released hash',True);
+ SaveStringToFile({q(expected/'StolasTranscript.exe')},'preview',False);
  Mode:='partial';CheckCase('partial enumeration access denied',False);
  Mode:='ancestor';CheckCase('unreadable ancestor',False);
  Mode:='';SaveStringToFile({q(expected/'StolasTranscript.exe')},'foreign',False);
@@ -91,5 +96,5 @@ end;
         finally:
             win32job.TerminateJobObject(job,0);job.Close();desk.CloseDesktop()
         result=log.read_text().splitlines();print(result)
-        assert len(result)==6 and result[-1]=="wrong prior binary" and not (base/"unused").exists()
+        assert len(result)==8 and result[-1]=="wrong prior binary" and not (base/"unused").exists()
 if __name__=="__main__":main()

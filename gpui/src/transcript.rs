@@ -62,8 +62,12 @@ pub struct Transcript {
     reader: crate::native_reader::Reader,
     paragraphs: Vec<Range<usize>>,
     hovered: Option<usize>,
+    paragraph_focus: std::cell::RefCell<std::collections::BTreeMap<usize, FocusHandle>>,
+    copy_epoch: u64,
+    press: Option<(u64, usize, Range<usize>)>,
     field_origin: Option<gpui_kit::Point<Pixels>>,
     _watch: Subscription,
+    _focused_copy: Subscription,
     page: Page,
     choices: Vec<targets::Target>,
     picker_page: usize,
@@ -82,6 +86,7 @@ pub struct Transcript {
     status: String,
     fixture: bool,
     copied: String,
+    copy_feedback: Option<(Range<usize>, Task<()>)>,
     font_error: Option<String>,
 }
 
@@ -313,6 +318,62 @@ impl Transcript {
         font_error: Option<String>,
     ) -> Self {
         let edit = cx.new(|cx| TextareaState::new(window, cx));
+        let owner = cx.weak_entity();
+        let id = window.window_handle().window_id();
+        let focused_copy = cx.intercept_keystrokes(move |e, w, cx| {
+            let k = &e.keystroke;
+            #[cfg(feature = "fixtures")]
+            if fixture
+                && std::env::var_os("STOLAS_FIXTURE_COPY_BUSY").is_some()
+                && k.key == "f6"
+                && w.window_handle().window_id() == id
+            {
+                cx.stop_propagation();
+                w.defer(cx, |w, cx| {
+                    w.dispatch_keystroke(
+                        Keystroke::parse("ctrl-c").expect("fixture keystroke"),
+                        cx,
+                    );
+                });
+                return;
+            }
+            if w.window_handle().window_id() != id
+                || k.key != "c"
+                || !k.modifiers.control
+                || k.modifiers.alt
+                || k.modifiers.shift
+                || k.modifiers.platform
+            {
+                return;
+            }
+            let _ = owner.update(cx, |s: &mut Self, cx| {
+                if s.page != Page::Read {
+                    return;
+                }
+                let i = s
+                    .paragraph_focus
+                    .borrow()
+                    .iter()
+                    .find(|(_, f)| f.is_focused(w))
+                    .map(|(i, _)| *i);
+                let range = i.and_then(|i| s.paragraphs.get(i).cloned()).or_else(|| {
+                    s.edit
+                        .focus_handle(cx)
+                        .is_focused(w)
+                        .then(|| s.edit.read(cx).selected_range())
+                });
+                if let Some(range) = range {
+                    s.copy(range, w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+                #[cfg(feature = "fixtures")]
+                if s.fixture {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+            });
+        });
         let color = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
         use gpui_kit::component::slider::{SliderEvent, SliderState};
         let opacity = cx.new(|_| {
@@ -376,7 +437,7 @@ impl Transcript {
             let metrics = (
                 s.scroll_y_f64(),
                 s.input_bounds(),
-                s.selected_range().is_empty(),
+                s.selected_range(),
                 s.visible_row_range(),
             );
             if last.as_ref() != Some(&metrics) {
@@ -415,8 +476,12 @@ impl Transcript {
             reader: Default::default(),
             paragraphs: vec![],
             hovered: None,
+            paragraph_focus: Default::default(),
+            copy_epoch: 0,
+            press: None,
             field_origin: None,
             _watch: watch,
+            _focused_copy: focused_copy,
             page: Page::Read,
             choices: vec![],
             picker_page: 0,
@@ -432,6 +497,7 @@ impl Transcript {
             status: "No source selected".into(),
             fixture,
             copied: String::new(),
+            copy_feedback: None,
             font_error,
         };
         if !fixture {
@@ -667,6 +733,19 @@ impl Transcript {
                     Some(epoch),
                     Update::Text("Next stop: Central.".into(), true, Language::English),
                 );
+                #[cfg(feature = "fixtures")]
+                if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_APPEND") {
+                    let start = std::time::Instant::now();
+                    while !std::path::Path::new(&gate).exists()
+                        && start.elapsed() < Duration::from_secs(30)
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    emit(
+                        Some(epoch),
+                        Update::Text("Doors opening.".into(), false, Language::English),
+                    );
+                }
                 if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_TAIL") {
                     for i in 0..300 {
                         emit(
@@ -915,6 +994,8 @@ impl Transcript {
         }
         self.edit.update(cx, |s, cx| s.set_value("", window, cx));
         self.paragraphs.clear();
+        self.copy_feedback = None;
+        self.copy_epoch = self.copy_epoch.wrapping_add(1);
         self.hovered = None;
         self.draft.clear();
         self.copied.clear();
@@ -925,8 +1006,17 @@ impl Transcript {
         if range.is_empty() {
             return;
         }
-        let text = self.edit.read(cx).text().slice(range).to_string();
+        self.copy_feedback = None;
+        let text = self.edit.read(cx).text().slice(range.clone()).to_string();
         if self.fixture {
+            #[cfg(feature = "fixtures")]
+            if std::env::var_os("STOLAS_FIXTURE_COPY_BUSY")
+                .is_some_and(|p| std::path::Path::new(&p).is_file())
+            {
+                self.status = "Could not copy: clipboard busy".into();
+                cx.notify();
+                return;
+            }
             self.copied = text;
         } else {
             let result = (|| -> anyhow::Result<()> {
@@ -940,14 +1030,35 @@ impl Transcript {
             })();
             if let Err(e) = result {
                 self.status = format!("Could not copy: {e}");
+                cx.notify();
+                return;
             }
         }
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(850));
+        self.copy_feedback = Some((
+            range,
+            cx.spawn(async move |weak, cx| {
+                timer.await;
+                let _ = weak.update(cx, |s, cx| {
+                    s.copy_feedback = None;
+                    cx.notify();
+                });
+            }),
+        ));
         cx.notify();
     }
     fn check_source(&mut self) {
         if self.source.as_ref().is_some_and(|s| !s.window_present()) {
             self.source = None;
             self.status = "Window closed. Choose a source.".into();
+            if let Some(d) = &mut self.dictation {
+                d.source.select(None);
+                if let Err(e) = d.disarm() {
+                    self.status = format!("Source closed; shortcut cleanup failed: {e}");
+                }
+            }
         }
     }
     fn refresh(&mut self) {
@@ -982,16 +1093,26 @@ impl Transcript {
         cx.notify();
     }
     fn arm_for_source(&mut self) {
+        let inhibit = std::env::args().any(|a| a == "--no-shortcut");
+        #[cfg(feature = "fixtures")]
+        let inhibit = inhibit && !std::env::args().any(|a| a == "--fixture-monitor");
         if !self.fixture
             && self.source.as_ref().is_some_and(|s| s.window_present())
-            && !std::env::args().any(|a| a == "--no-shortcut")
+            && !inhibit
             && let Some(d) = &mut self.dictation
             && let Err(e) = d.try_saved()
         {
             self.status = format!("Shortcut unavailable: {e:#}. Capture controls still work.");
         }
     }
-    fn editor(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn caret_paragraph(&self, cx: &App) -> Option<usize> {
+        let at = self.edit.read(cx).selected_range().start;
+        // A caret in the separator still belongs to the preceding paragraph.
+        self.paragraphs
+            .partition_point(|r| r.start <= at)
+            .checked_sub(1)
+    }
+    fn editor(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mut field = div()
             .id("reading-field")
             .relative()
@@ -1035,42 +1156,135 @@ impl Transcript {
             );
         let latest = self.paragraphs.len().checked_sub(1);
         let mut measured = Vec::with_capacity(2);
-        for i in [latest, self.hovered.filter(|h| Some(*h) != latest)]
+        let focused = self
+            .paragraph_focus
+            .borrow()
+            .iter()
+            .find(|(_, f)| f.is_focused(window))
+            .map(|(i, _)| *i);
+        let caret = self
+            .edit
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            .then(|| self.caret_paragraph(cx))
+            .flatten();
+        let mut rows = Vec::new();
+        let held = self
+            .press
+            .as_ref()
+            .and_then(|(epoch, i, _)| (*epoch == self.copy_epoch).then_some(*i));
+        for i in [held, focused, self.hovered, caret, latest]
             .into_iter()
             .flatten()
         {
+            if i < self.paragraphs.len() && !rows.contains(&i) {
+                rows.push(i);
+            }
+        }
+        self.paragraph_focus
+            .borrow_mut()
+            .retain(|i, _| rows.contains(i));
+        let mut occupied = Vec::<Pixels>::new();
+        for i in rows {
             let state = self.edit.read(cx);
             let range = &self.paragraphs[i];
             let row_index = state.text().offset_to_point(range.start).row;
             let rect = state.row_bounds(row_index);
             measured.push((row_index, rect));
-            let Some(row) = rect else {
-                continue;
-            };
             let bounds = state.input_bounds();
-            if row.bottom() <= bounds.top() || row.top() >= bounds.bottom() {
-                continue;
+            let origin = self.field_origin.map_or(bounds.top(), |p| p.y);
+            let top_inside = state
+                .hit_test(point(bounds.left() + px(2.), bounds.top() + px(2.)))
+                .and_then(|hit| hit.row)
+                .is_some_and(|row| {
+                    row_index <= row
+                        && row
+                            <= state
+                                .text()
+                                .offset_to_point(range.end.saturating_sub(1))
+                                .row
+                });
+            let y = rect
+                .filter(|r| r.bottom() > bounds.top() && r.top() < bounds.bottom())
+                .map(|r| (r.top().max(bounds.top()) - origin - px(4.)).max(px(2.)))
+                .or_else(|| top_inside.then_some(px(2.)));
+            let max_y = (bounds.bottom() - origin - px(34.)).max(px(2.));
+            let mut y = y.map(|v| v.min(max_y));
+            if i == latest.unwrap()
+                && y.is_none_or(|v| occupied.iter().any(|a| (*a - v).abs() < px(34.)))
+            {
+                y = Some(max_y);
             }
+            if y.is_none() && focused == Some(i) {
+                y = Some(px(2.));
+            }
+            let Some(y) = y else { continue };
+            let overlap = occupied.iter().any(|a| (*a - y).abs() < px(34.));
+            occupied.push(y);
             let range = range.clone();
             let cut = self.boundary.clone();
             let stamp = cut.load(Ordering::Acquire);
-            let label = format!("Copy paragraph {}", i + 1);
+            let label = if latest == Some(i) {
+                format!("Copy latest paragraph {}", i + 1)
+            } else {
+                format!("Copy paragraph {}", i + 1)
+            };
+            let focus = self
+                .paragraph_focus
+                .borrow_mut()
+                .entry(i)
+                .or_insert_with(|| cx.focus_handle())
+                .clone();
+            let snap = range.clone();
+            let epoch = self.copy_epoch;
             field = field.child(
                 div()
                     .absolute()
-                    .right(px(3.))
-                    .top(
-                        (row.top() - self.field_origin.map_or(bounds.top(), |p| p.y) - px(4.))
-                            .max(px(2.))
-                            .min((bounds.size.height - px(32.)).max(px(2.))),
-                    )
+                    .right(if overlap { px(39.) } else { px(3.) })
+                    .top(y)
+                    .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, _, _| {
+                        if e.button == MouseButton::Left {
+                            s.press = Some((epoch, i, snap.clone()));
+                        }
+                    }))
+                    .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, _, _| {
+                        let k = &e.keystroke;
+                        if matches!(k.key.as_str(), "enter" | "space")
+                            && !e.is_held
+                            && let Some(r) = s.paragraphs.get(i).cloned()
+                        {
+                            s.press = Some((epoch, i, r));
+                        }
+                    }))
                     .child(
                         Button::new(("copy-row", i))
-                            .icon(gpui_kit::assets::IconName::Copy)
+                            .track_focus(&focus)
+                            .w(px(32.))
+                            .h(px(32.))
+                            .icon(
+                                if self.copy_feedback.as_ref().is_some_and(|(r, _)| {
+                                    r.start == range.start && r.end <= range.end
+                                }) {
+                                    gpui_kit::assets::IconName::Check
+                                } else {
+                                    gpui_kit::assets::IconName::Copy
+                                },
+                            )
                             .accessibility_label(label.clone())
                             .tooltip(label)
                             .on_click(cx.listener(move |s, _, w, cx| {
-                                if Arc::ptr_eq(&cut, &s.boundary)
+                                let range = match s.press.take() {
+                                    Some((generation, index, r))
+                                        if generation == epoch && index == i =>
+                                    {
+                                        r
+                                    }
+                                    Some(_) => return,
+                                    None => range.clone(),
+                                };
+                                if s.copy_epoch == epoch
+                                    && Arc::ptr_eq(&cut, &s.boundary)
                                     && cut.load(Ordering::Acquire) == stamp
                                     && s.paragraphs.get(i).is_some_and(|p| {
                                         p.start == range.start && p.end >= range.end
@@ -1119,6 +1333,7 @@ impl Transcript {
         rail: Hsla,
         narrow: bool,
         active: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let rail_controls = div()
@@ -1223,7 +1438,15 @@ impl Transcript {
             .min_w_0()
             .min_h_0()
             .gap_2()
-            .child(heading.child(toggle))
+            .child(
+                heading.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .children(self.reading.then(|| self.reader_button(cx)))
+                        .child(toggle),
+                ),
+            )
             .child(
                 div()
                     .id("draft")
@@ -1235,7 +1458,7 @@ impl Transcript {
                     .text_color(cx.theme().muted_foreground)
                     .child(self.draft.clone()),
             )
-            .child(self.editor(cx))
+            .child(self.editor(window, cx))
             .child(
                 div()
                     .flex()
@@ -1258,13 +1481,9 @@ impl Transcript {
                             .label("Copy paragraph")
                             .disabled(self.paragraphs.is_empty())
                             .on_click(cx.listener(|s, _, w, cx| {
-                                let at = s.edit.read(cx).selected_range();
-                                let r = if at.is_empty() {
-                                    s.paragraphs.last()
-                                } else {
-                                    s.paragraphs.iter().find(|r| r.contains(&at.start))
-                                };
-                                if let Some(r) = r.cloned() {
+                                if let Some(r) =
+                                    s.caret_paragraph(cx).map(|i| s.paragraphs[i].clone())
+                                {
                                     s.copy(r, w, cx);
                                 }
                             })),
@@ -1438,25 +1657,7 @@ impl Transcript {
                     .child(self.strip_controls(cx))
                     .child(self.translation_controls(cx)),
             );
-        settings = settings.child(
-            Button::new("reader")
-                .label("Open accessible transcript")
-                .on_click(cx.listener(|s, _, w, cx| {
-                    let result = (|| -> anyhow::Result<()> {
-                        let handle = raw_window_handle::HasWindowHandle::window_handle(&*w)
-                            .map_err(|e| anyhow::anyhow!("{e}"))?;
-                        let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else {
-                            anyhow::bail!("Windows reader unavailable")
-                        };
-                        s.reader
-                            .open(h.hwnd.get() as _, &s.edit.read(cx).text().to_string())
-                    })();
-                    if let Err(e) = result {
-                        s.status = e.to_string();
-                        cx.notify();
-                    }
-                })),
-        );
+        settings = settings.child(self.reader_button(cx));
         let lang = self.spoken.lock().expect("spoken language").label();
         settings = settings.child(
             Button::new("spoken")
@@ -1487,6 +1688,25 @@ impl Transcript {
                 ),
         );
         root
+    }
+    fn reader_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("reader")
+            .label("Open accessible transcript")
+            .on_click(cx.listener(|s, _, w, cx| {
+                let result = (|| -> anyhow::Result<()> {
+                    let handle = raw_window_handle::HasWindowHandle::window_handle(&*w)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else {
+                        anyhow::bail!("Windows reader unavailable")
+                    };
+                    s.reader
+                        .open(h.hwnd.get() as _, &s.edit.read(cx).text().to_string())
+                })();
+                if let Err(e) = result {
+                    s.status = e.to_string();
+                    cx.notify();
+                }
+            }))
     }
 }
 impl Render for Transcript {
@@ -1618,7 +1838,15 @@ impl Render for Transcript {
         let status = self.status.clone();
         match self.page {
             Page::Read => {
-                root = self.home_view(root, heading.take().unwrap(), rail, narrow, active, cx);
+                root = self.home_view(
+                    root,
+                    heading.take().unwrap(),
+                    rail,
+                    narrow,
+                    active,
+                    window,
+                    cx,
+                );
             }
             Page::Sources => {
                 root=root.child("Choose one window and its child processes, or all apps including notifications.");

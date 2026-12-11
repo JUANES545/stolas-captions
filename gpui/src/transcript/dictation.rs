@@ -213,6 +213,21 @@ impl Dictation {
         }
         Ok(())
     }
+    pub fn state_label(&self, source: bool) -> String {
+        let binding = self.controller.binding();
+        if binding.is_empty() {
+            return "Shortcut off".into();
+        }
+        if !source {
+            return format!("{binding} · Choose an audio source");
+        }
+        format!(
+            "{} · {} · {}",
+            binding,
+            self.controller.mode().label(),
+            if self.armed { "Armed" } else { "Disarmed" }
+        )
+    }
     fn remember_arm(&mut self, enabled: bool) -> Result<()> {
         self.auto_arm = enabled;
         crate::preferences::save_value(
@@ -397,6 +412,13 @@ impl Transcript {
             .flex_col()
             .gap_3()
             .child(
+                div()
+                    .id("binding-state")
+                    .role(accesskit::Role::Status)
+                    .aria_label(d.state_label(self.source.is_some()))
+                    .child(d.state_label(self.source.is_some())),
+            )
+            .child(
                 div().id("record-scope").track_focus(&d.record_focus).child(
                     div()
                         .flex()
@@ -492,8 +514,10 @@ impl Transcript {
                                 || cfg!(feature = "fixtures")
                                     && std::env::var_os("STOLAS_FIXTURE_ARM").is_some())
                                 && self.source.is_some()
+                                && !d.has_draft(cx)
+                                && !d.controller.binding().is_empty()
                                 && d.placing.is_none()),
-                        |s, _, _| {
+                        |s, _, cx| {
                             let source = s.source.clone();
                             if s.resume_arm {
                                 s.resume_arm = false;
@@ -503,6 +527,10 @@ impl Transcript {
                             if d.armed {
                                 d.disarm()?
                             } else {
+                                ensure!(
+                                    !d.has_draft(cx),
+                                    "Save or cancel the edited shortcut first."
+                                );
                                 ensure!(
                                     source.as_ref().is_some_and(|s| s.window_present()),
                                     "Choose an available audio source"

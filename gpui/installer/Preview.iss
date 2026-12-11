@@ -4,8 +4,8 @@
 [Setup]
 AppId={{2435E9F1-B944-41E2-8CA3-FD241B8B8BAE}
 AppName=Stolas Captions GPUI Preview
-AppVersion=0.18.0-preview.2
-VersionInfoVersion=0.18.0.2
+AppVersion=0.18.0-preview.3
+VersionInfoVersion=0.18.0.3
 VersionInfoProductName=Stolas Captions GPUI Preview
 SetupIconFile=..\..\assets\stolas\stolas.ico
 PrivilegesRequired=lowest
@@ -22,7 +22,7 @@ UsePreviousTasks=no
 CloseApplications=no
 RestartApplications=no
 OutputDir={#OutputPath}
-OutputBaseFilename=StolasCaptions-GPUI-0.18.0-preview.2-Setup
+OutputBaseFilename=StolasCaptions-GPUI-0.18.0-preview.3-Setup
 UninstallDisplayName=Stolas Captions GPUI Preview
 UninstallDisplayIcon={app}\StolasTranscript.exe
 Compression=lzma2/fast
@@ -154,7 +154,8 @@ begin
     Hash := GetSHA256OfFile(Exe);
     if not (((PrevVersion = '0.18.0-preview.1') and
              (CompareText(Hash, '48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2') = 0)) or
-            ((PrevVersion = '0.18.0-preview.2') and (CompareText(Hash, '{#PreviewExeHash}') = 0))) then Exit;
+            ((PrevVersion = '0.18.0-preview.2') and (CompareText(Hash, 'fd1580b53e5bfa9b9bcd12f8d31b28c1c76d254b9f7b3e93a83cd0edef10312c') = 0)) or
+            ((PrevVersion = '0.18.0-preview.3') and (CompareText(Hash, '{#PreviewExeHash}') = 0))) then Exit;
   end;
   Result := '';
 end;

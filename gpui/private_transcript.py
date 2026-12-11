@@ -45,10 +45,15 @@ def verify(exe, out, desktop):
             env["STOLAS_FIXTURE_PANIC"]=str(out/"panic.txt")
             review=os.environ.get("STOLAS_FIXTURE_VIEW")=="review"
             picker=os.environ.get("STOLAS_FIXTURE_VIEW")=="picker"
+            queue=os.environ.get("STOLAS_FIXTURE_VIEW")=="monitor-queue"
             asr=os.environ.get("STOLAS_FIXTURE_VIEW")=="pcm"
             parity=os.environ.get("STOLAS_FIXTURE_VIEW")=="parity"
             static=os.environ.get("STOLAS_FIXTURE_VIEW")=="static"
             wave=static or os.environ.get("STOLAS_FIXTURE_VIEW")=="wave"
+            copying=os.environ.get("STOLAS_FIXTURE_VIEW") in ("copy-race","copy-clear","reader-tail")
+            if copying:
+                env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
+                env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
             if static:
                 folder=Path(tmp)/"StolasCaptions-GPUI-preview";folder.mkdir()
                 (folder/"indicator.txt").write_text("false auto")
@@ -61,15 +66,16 @@ def verify(exe, out, desktop):
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
-            if not (review or picker or asr or wave or recovery or parity or arm_mode in ("recorder","record-save")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
-            if picker:
+            if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            if picker or queue:
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
                 for title in ("ZZ Alpha","ZZ Bravo"):
                     extra=gui.CreateWindowEx(0,"STATIC",title,W.WS_OVERLAPPEDWINDOW,20,20,180,120,0,0,0,None)
                     gui.ShowWindow(extra,W.SW_SHOWNOACTIVATE)
                 env["STOLAS_FIXTURE_DWM"]=str(out/"dwm.txt")
-            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker else "--fixture", "--cpu","--no-shortcut"], desktop, job,env)
+            if queue:env["STOLAS_FIXTURE_THREAD"]=tmp
+            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker or queue else "--fixture", "--cpu","--no-shortcut"]+(["--fixture-monitor"] if queue else []), desktop, job,env)
             def window():
                 roots = []
                 gui.EnumWindows(lambda h, _: roots.append(h) if win32process.GetWindowThreadProcessId(h)[1] == pid and gui.IsWindowVisible(h) and gui.GetWindowText(h) == "Stolas Captions" else None, None)
@@ -93,12 +99,104 @@ def verify(exe, out, desktop):
             def key(vk):
                 gui.PostMessage(hwnd,W.WM_KEYDOWN,vk,1)
                 gui.PostMessage(hwnd,W.WM_KEYUP,vk,0xc0000001)
+            if copying:
+                wait(lambda:find("Copy latest paragraph 2"))
+                def at(el):
+                    box=el.CurrentBoundingRectangle
+                    x,y=gui.ScreenToClient(hwnd,((box.left+box.right)//2,(box.top+box.bottom)//2))
+                    return (x&65535)|((y&65535)<<16)
+                if scenario=="reader-tail":
+                    find("Settings").SetFocus();key(W.VK_RETURN)
+                    wait(lambda:find("Open accessible transcript")).SetFocus();key(W.VK_RETURN)
+                    def native():
+                        hits=[]
+                        gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
+                        return hits[0] if hits else None
+                    h=wait(native);ed=gui.GetDlgItem(h,101)
+                    tp=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                    tp.DocumentRange.FindText("tren",False,False).Select()
+                    Path(tmp,"append").touch()
+                    wait(lambda:"Doors opening." in tp.DocumentRange.GetText(-1))
+                    assert tp.GetSelection().GetElement(0).GetText(-1)=="tren" and tp.GetVisibleRanges().Length
+                    gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
+                    data["native_reader"]="keyboard open; range selection and visible ranges retained across appended final; Escape closed"
+                    return
+                first="El tren llegó.";second="Next stop: Central."
+                def move(x,y):gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(x&65535)|((y&65535)<<16))
+                move(*editor_point(24,12));button_a=wait(lambda:find("Copy paragraph 1"))
+                bbutton=find("Copy latest paragraph 2")
+                button_a.SetFocus();invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: "+second))
+                bbutton.SetFocus();invoke("Copy paragraph 1");wait(lambda:find("Test buffer: "+first))
+                # F6 injects a GPUI ctrl-c event only in this sink-only fixture.
+                bbutton.SetFocus();move(*editor_point(24,12));key(W.VK_F6);wait(lambda:find("Test buffer: "+second))
+                move(*editor_point(26,12));wait(lambda:find("Copy paragraph 1")).SetFocus();key(W.VK_F6);wait(lambda:find("Test buffer: "+first))
+                Path(tmp,"busy").touch();invoke("Copy latest paragraph 2")
+                wait(lambda:find("Could not copy: clipboard busy"));assert find("Test buffer: "+first)
+                Path(tmp,"busy").unlink()
+                bpos=at(find("Copy latest paragraph 2"))
+                gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,bpos);gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,bpos)
+                time.sleep(.15)
+                if scenario=="copy-clear":
+                    invoke("Clear");Path(tmp,"append").touch();wait(lambda:find("Stopped"))
+                    gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos);time.sleep(.12)
+                    assert not find("Copy latest paragraph 2") and not find("Test buffer: "+second)
+                else:
+                    Path(tmp,"append").touch();wait(lambda:find("Stopped"))
+                    gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos)
+                    wait(lambda:find("Test buffer: "+second))
+                    invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: "+second+" Doors opening."))
+                    invoke("Copy paragraph");wait(lambda:find("Test buffer: "+first))
+                data["explicit_vs_focused"]=True;data["focused_ctrl_c"]=True;data["busy_kept_sink"]=True
+                data["concurrent"]=scenario
+                return
+            if queue:
+                # The product worker uses its real thread message queue, production binding matcher
+                # and state machine. Only key-down sampling and the destination/registration are synthetic.
+                threadfile=Path(tmp)/"thread";events=Path(tmp)/"events"
+                assert not threadfile.exists() and not find("Start").CurrentIsEnabled
+                invoke("Choose source");invoke(f"PID {os.getpid()} · #{twins[0]:X} · Station replay")
+                wait(threadfile.exists);tid=int(threadfile.read_text())
+                def send(t,m,w,l):assert ctypes.windll.user32.PostThreadMessageW(t,m,w,l)
+                def log():return events.read_text().splitlines()
+                def press(t,key,mods=0):send(t,0x312,1,(key<<16)|mods)
+                gui.ShowWindow(hwnd,W.SW_MINIMIZE);wait(lambda:gui.IsIconic(hwnd))
+                edit=gui.CreateWindowEx(0,"EDIT","Synthetic editor",W.WS_VISIBLE|W.WS_CHILD,0,0,120,40,twins[0],0,0,None)
+                gui.SetActiveWindow(twins[0]);gui.SetFocus(edit);assert gui.GetFocus()==edit
+                send(tid,W.WM_APP+77,0,1);press(tid,W.VK_F9);time.sleep(.07);assert log()==[]
+                press(tid,W.VK_F8);wait(lambda:log()==["start"]);send(tid,W.WM_APP+77,0,0);wait(lambda:log()==["start","stop"])
+                assert gui.IsIconic(hwnd) and gui.GetFocus()==edit
+                gui.ShowWindow(hwnd,W.SW_SHOWNOACTIVATE);invoke("Settings");invoke("Dictation")
+                invoke("Disarm shortcut")
+                # Reconfigure with the actual recorder, not by editing the preference file.
+                invoke("Record shortcut");wait(lambda:find("Press keys · Esc to cancel · Delete to clear"))
+                gui.PostMessage(hwnd,W.WM_KEYDOWN,W.VK_CONTROL,1);key(ord("J"));gui.PostMessage(hwnd,W.WM_KEYUP,W.VK_CONTROL,0xc0000001)
+                wait(lambda:find("Unsaved shortcut"))
+                assert not find("Arm shortcut").CurrentIsEnabled
+                invoke("Save shortcut");wait(lambda:find("Arm shortcut").CurrentIsEnabled);invoke("Arm shortcut")
+                wait(lambda:int(threadfile.read_text())!=tid);tid=int(threadfile.read_text())
+                gui.ShowWindow(hwnd,W.SW_MINIMIZE);wait(lambda:gui.IsIconic(hwnd))
+                gui.SetActiveWindow(twins[0]);gui.SetFocus(edit)
+                press(tid,W.VK_F8);time.sleep(.05);assert len(log())==2
+                send(tid,W.WM_APP+77,2,1);press(tid,ord("J"),2);wait(lambda:len(log())==3)
+                send(tid,W.WM_APP+77,0,1);wait(lambda:len(log())==4) # Ctrl released first.
+                send(tid,W.WM_APP+77,2,1);press(tid,ord("J"),2);wait(lambda:len(log())==5)
+                send(tid,W.WM_APP+77,2,0);wait(lambda:len(log())==6) # J released first.
+                gui.ShowWindow(hwnd,W.SW_SHOWNOACTIVATE);invoke("Disarm shortcut")
+                invoke("Mode: Hold");wait(lambda:find("Mode: Toggle"))
+                invoke("Arm shortcut");wait(lambda:int(threadfile.read_text())!=tid);tid=int(threadfile.read_text())
+                gui.ShowWindow(hwnd,W.SW_MINIMIZE);wait(lambda:gui.IsIconic(hwnd))
+                gui.SetActiveWindow(twins[0]);gui.SetFocus(edit)
+                press(tid,ord("J"),2);press(tid,ord("J"),2);wait(lambda:len(log())==7);time.sleep(.05);press(tid,ord("J"),2);wait(lambda:len(log())==8)
+                assert log()==["start","stop"]*4 and gui.IsIconic(hwnd) and gui.GetFocus()==edit
+                data["thread_queue"]="F8 Hold then Ctrl+J Toggle; minimized throughout both intervals; other process retained edit focus; stale bindings ignored"
+                data["limit"]="Directed WM_HOTKEY, simulated down state; no system registration, physical key or destination writes"
+                return
             if scenario in ("recorder","record-save"):
                 wait(lambda:find("Stopped"));log=Path(tmp)/"registration.log"
                 def calls():return log.read_text().splitlines() if log.exists() else []
                 find("Settings").SetFocus();key(W.VK_RETURN)
                 wait(lambda:find("Window opacity"));time.sleep(.12)
-                key(W.VK_RETURN);wait(lambda:find("Settings"))
+                key(W.VK_RETURN);wait(lambda:find("Settings"));time.sleep(.15)
                 key(W.VK_RETURN);wait(lambda:find("Window opacity"));key(W.VK_ESCAPE);wait(lambda:find("Settings"))
                 data["keyboard"]="Enter opens Settings, Enter activates Back, Enter reopens Settings; Escape returns"
                 invoke("Settings");invoke("Dictation")
@@ -370,9 +468,9 @@ def verify(exe, out, desktop):
                 image.save(out/"transcript-umbral.png")
                 tree=root.FindAll(4,uia.CreateTrueCondition())
                 data["names"]=[e.CurrentName for e in (tree.GetElement(i) for i in range(tree.Length)) if e.CurrentName]
-                wait(lambda:find("Copy paragraph 2"))
+                wait(lambda:find("Copy latest paragraph 2"))
                 data["review"]="Two synthetic paragraphs; idle Start and Stop; latest-paragraph icon"
-                invoke("Copy paragraph 2")
+                invoke("Copy latest paragraph 2")
                 wait(lambda:find("Test buffer: Next stop: Central."))
                 data["copied_latest_icon"]=True
                 x,y=editor_point(22,12)
@@ -500,6 +598,14 @@ def verify(exe, out, desktop):
             x,y=editor_point(24,16)
             area=(x,y,x+350,y+70)
             before_image=image_of(hwnd).crop(area)
+            latest=wait(lambda:find("Copy latest paragraph 302"))
+            rect=latest.CurrentBoundingRectangle
+            assert rect.right-rect.left>=32 and rect.bottom-rect.top>=32
+            invoke("Copy latest paragraph 302"); wait(lambda:find("Test buffer: 299. "+"Palabras de prueba. "*13))
+            assert selection()=="255. Palabras de prueba."
+            # The fixture sink's visible receipt can change overall layout. Set the
+            # viewport baseline after that fixture-only feedback has appeared.
+            time.sleep(.15);before_image=image_of(hwnd).crop(area)
             Path(tmp,"tail").touch()
             wait(lambda:find("Stopped"))
             assert text.DocumentRange.GetText(-1).endswith("Buffered final.")

@@ -1095,7 +1095,32 @@ mod tests {
                 );
                 return Ok("Two deferred writes lacked a receipt. Recovered both FIFO; the browser draft did not change.".into());
             }
-            insert("café").context("delivery")?;
+            if mode == "hold-release" {
+                use super::super::{BrowserBuffer, Clip, Mode};
+                let tag = Clip::fixture(Vec::new()).tag;
+                let mut pending = BrowserBuffer::default();
+                pending.push(&tag, source.stage("café", false)?)?;
+                ensure!(
+                    pending
+                        .take_ready(Mode::Hold, Some(&tag), || true)
+                        .is_none()
+                );
+                ensure!(pending.take_ready(Mode::Hold, None, || false).is_none());
+                ensure!(
+                    editor_parts(&uia, &el)? == parts,
+                    "Hold wrote before release"
+                );
+                let (_, fragment) = pending
+                    .take_ready(Mode::Hold, None, || true)
+                    .context("Held final did not release")?;
+                flush(fragment)?;
+                ensure!(
+                    pending.take_ready(Mode::Hold, None, || true).is_none(),
+                    "Duplicate Hold final"
+                );
+            } else {
+                insert("café").context("delivery")?;
+            }
             ensure!(source.recovery_head().is_none());
             if probe.is_some() {
                 insert(" aquí")?;
@@ -1122,6 +1147,9 @@ mod tests {
                 Ok(())
             };
             receipt("Verified synthetic insertion")?;
+            if mode == "hold-release" {
+                return Ok("Browser text unchanged during simulated hold and pending modifier; one DOM receipt after release, no Enter or duplicate.".into());
+            }
             if let Some((alt, key, scan)) = probe {
                 send(
                     focus.field,
