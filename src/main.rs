@@ -2229,7 +2229,13 @@ mod backlog_ui_tests {
                     dictation_recovery::Action::Append,
                 );
                 assert!(!visible(&app.recover_button.handle));
+                app.feedback_error("layout", &long);
                 app.appearance.layout_at_dpi(&app, dpi);
+                app.review_feedback.set_focus();
+                assert!(
+                    visible(&app.review_feedback.handle)
+                        && app.settings_status.text().contains(&long)
+                );
                 assert_eq!(
                     app.settings_version.text(),
                     format!("Version {}", env!("CARGO_PKG_VERSION"))
@@ -2245,6 +2251,13 @@ mod backlog_ui_tests {
                 ClientToScreen(root, &mut end);
                 assert!((px(16) - 2..=px(16) + 2).contains(&(end.x - footer.right)));
                 assert!((px(6) - 2..=px(6) + 2).contains(&(end.y - footer.bottom)));
+                let mut detail = RECT::default();
+                GetWindowRect(appearance::hwnd(&app.review_feedback.handle), &mut detail);
+                assert!(
+                    detail.right <= end.x
+                        && detail.bottom <= footer.top
+                        && detail.left < detail.right
+                );
                 for control in [
                     &app.settings_status.handle,
                     &app.recover_button.handle,
@@ -2262,6 +2275,7 @@ mod backlog_ui_tests {
                             || footer.bottom <= other.top
                     );
                 }
+                app.feedback_clear("layout");
             }
             app.settings_open.set(false);
             app.appearance.layout(&app);

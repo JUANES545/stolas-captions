@@ -886,7 +886,7 @@ impl Appearance {
             p(&a.translate_target.handle, left + 168, 309, 117, 36);
             p(&a.translate_position.handle, left + 291, 309, 110, 36);
             let footer_y = h - 28;
-            let last_row = 410.min(footer_y - 40);
+            let last_row = 410.min(footer_y - 87);
             p(&a.recover_button.handle, left + 14, last_row, 142, 34);
             let status_y = last_row + 39;
             let version_x = w - 16 - 128;
