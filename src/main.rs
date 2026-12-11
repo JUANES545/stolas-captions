@@ -1450,6 +1450,36 @@ mod backlog_ui_tests {
             assert!(app.append_final(&phrase, true));
             assert_eq!(app.text.selection(), 66000..66022);
             assert_eq!(top(), selected_top);
+            let end = GetWindowTextLengthW(edit) as u32;
+            let snippet = "🚆 Cafe\u{301} ¿Sí?";
+            assert!(app.append_final(snippet, false));
+            let utf16: Vec<_> = snippet.encode_utf16().chain([0]).collect();
+            let range = end + 1..end + utf16.len() as u32;
+            assert!(range.start > 65535);
+            app.text.set_selection(range.clone());
+            let line = top();
+            let mut times = Vec::new();
+            for _ in 0..31 {
+                let begin = std::time::Instant::now();
+                assert!(
+                    transcript_view::copy_text(&app.text, false, |_, data| {
+                        assert_eq!(data, utf16);
+                        anyhow::bail!("Synthetic clipboard busy")
+                    })
+                    .is_err()
+                );
+                times.push(begin.elapsed().as_micros());
+            }
+            times.sort_unstable();
+            eprintln!(
+                "Explicit selection copy incl. rejected in-memory sink: {} UTF-16 units, p50/p95 {} / {} us (n=31)",
+                GetWindowTextLengthW(edit),
+                times[15],
+                times[29]
+            );
+            assert_eq!(app.text.selection(), range);
+            assert_eq!(top(), line);
+            app.text.set_selection(66000..66022);
             let expected: Vec<_> = app.text.text().encode_utf16().chain([0]).collect();
             assert!(
                 transcript_view::copy_text(&app.text, true, |_, data| {
@@ -1811,6 +1841,16 @@ mod backlog_ui_tests {
             app.feedback_clear("translation");
             assert_eq!(app.settings_status.text(), "Error: Disk unavailable.");
             app.feedback_clear("opacity");
+            assert_eq!(app.settings_status.text(), "Done: Saved.");
+            app.contextual_help(appearance::hwnd(&app.phrase_button.handle));
+            assert_eq!(app.settings_status.text(), crate::feedback::PHRASE_HELP);
+            app.feedback_error("phrase", "Preferences unavailable.");
+            app.leave_contextual_help();
+            assert_eq!(
+                app.settings_status.text(),
+                "Error: Preferences unavailable."
+            );
+            app.feedback_clear("phrase");
             assert_eq!(app.settings_status.text(), "Done: Saved.");
             app.settings_open.set(true);
             let long = "Synthetic storage error: fixture could not write the setting. ".repeat(5);
