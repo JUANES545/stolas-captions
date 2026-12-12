@@ -1663,8 +1663,10 @@ impl Transcript {
                     } else {
                         cx.theme().primary
                     })
-                    .text_color(if !needs_source {
+                    .text_color(if active {
                         cx.theme().muted_foreground
+                    } else if !needs_source {
+                        cx.theme().foreground
                     } else {
                         cx.theme().primary_foreground
                     })
@@ -1729,7 +1731,7 @@ impl Transcript {
                     .flex_col()
                     .gap_1()
                     .child("Dictate to another editor")
-                    .child(d.state_label(self.source.is_some()))
+                    .child(d.state_label(self.source.is_some() || self.fixture))
             }));
         let footer = div()
                     .flex()
