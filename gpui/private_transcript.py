@@ -165,6 +165,90 @@ def verify(exe, out, desktop):
                 data["original_preserved"]=True
                 data["error_survived_stop"]=scenario=="issue-after"
                 return
+            if scenario in ("reading-before","reading-after","reading-unicode","reading-192","copy-history"):
+                wait(lambda:find("Waiting for tail"),25)
+                invoke("Select sample range")
+                editor=wait(lambda:find("Confirmed transcript"))
+                editor.SetFocus()
+                old=wait(lambda:find("Copy latest paragraph 302") or find("Copy latest"))
+                dpi=192 if scenario=="reading-192" else ctypes.windll.user32.GetDpiForWindow(hwnd)
+                factor=dpi/96
+                data["dpi_simulated" if scenario=="reading-192" else "dpi_native"]=dpi
+                assert old.CurrentBoundingRectangle.bottom-old.CurrentBoundingRectangle.top >= 32*factor
+                hover=None
+                area=editor.CurrentBoundingRectangle
+                for y in range(16, int((area.bottom-area.top)/factor)-4, 12):
+                    x1,y1=editor_point(round(30*factor),round(y*factor))
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(y1<<16)|x1)
+                    time.sleep(.04)
+                    if hover is None:
+                        for near in (257,259,256,260):
+                            if find("Copy paragraph "+str(near)):hover=near;break
+                    elif find("Copy paragraph "+str(hover)):
+                        # Same logical paragraph on its next wrapped line.
+                        break
+                    else:hover=None
+                time.sleep(.15)
+                image_of(hwnd).save(out/"copy-history.png")
+                data["latest_name"]=old.CurrentName
+                data["latest_in_editor"]=old.CurrentBoundingRectangle.top < editor.CurrentBoundingRectangle.bottom
+                expected=scenario!="reading-before"
+                assert data["latest_in_editor"] != expected
+                if scenario=="copy-history":
+                    assert hover is not None
+                    def receipt(s):wait(lambda:find("Test buffer: "+s))
+                    invoke("Copy paragraph "+str(hover));receipt(f"{hover-3:03}. "+"Palabras de prueba. "*13)
+                    invoke("Copy selection");receipt("255. Palabras de prueba.")
+                    invoke("Copy paragraph");receipt("255. "+"Palabras de prueba. "*13)
+                    r=find("Copy latest").CurrentBoundingRectangle
+                    x,y=gui.ScreenToClient(hwnd,((r.left+r.right)//2,(r.top+r.bottom)//2))
+                    pt=(y<<16)|(x&65535)
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,pt);gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,pt)
+                    time.sleep(.1);Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                    gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,pt);receipt("299. "+"Palabras de prueba. "*13)
+                    invoke("Copy latest");receipt("Buffered final.")
+                    data["targets"]="separate selection, caret, hovered paragraph, offscreen latest; press survives a new paragraph"
+                    return
+                def width(dips):
+                    l,t,r,b=gui.GetWindowRect(hwnd)
+                    w=round(dips*dpi/96)+r-l-gui.GetClientRect(hwnd)[2]
+                    gui.SetWindowPos(hwnd,0,0,0,w,b-t,W.SWP_NOZORDER|W.SWP_NOACTIVATE|W.SWP_NOMOVE)
+                    time.sleep(.25)
+                width(700); editor.SetFocus();width(699)
+                data["compact_has_editor"]=bool(find("Confirmed transcript"))
+                assert data["compact_has_editor"]==expected
+                image_of(hwnd).save(out/"reading-699.png")
+                width(700)
+                if not expected:return
+                editor=wait(lambda:find("Confirmed transcript"))
+                tp=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                chosen="255. Palabras de prueba."
+                assert tp.GetSelection().GetElement(0).GetText(-1)==chosen
+                if not find("Open accessible transcript"):invoke("Reading view")
+                opener=wait(lambda:find("Open accessible transcript"))
+                opener.SetFocus();key(W.VK_RETURN)
+                def native():
+                    hits=[]
+                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
+                    return hits[0] if hits else None
+                h=wait(native);ed=gui.GetDlgItem(h,101)
+                nt=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                assert nt.GetSelection().GetElement(0).GetText(-1)==chosen
+                if scenario=="reading-unicode":
+                    doc=nt.DocumentRange.GetText(-1).replace("\r\n","\r")
+                    cp=len(doc[:doc.index("Cafe\u0301 🚆")+3].encode("utf-16-le"))//2
+                    # Request a native range starting at the combining mark and ending inside the surrogate pair.
+                    gui.SendMessage(ed,0xb1,cp+1,cp+4)
+                    returned="e\u0301 🚆"
+                else:
+                    nt.DocumentRange.FindText("254. Palabras",False,False).Select()
+                    returned="254. Palabras"
+                Path(tmp,"tail").touch();wait(lambda:"Buffered final." in nt.DocumentRange.GetText(-1))
+                gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
+                wait(lambda:tp.GetSelection().GetElement(0).GetText(-1)==returned)
+                wait(lambda:find("Open accessible transcript").CurrentHasKeyboardFocus)
+                data["native_roundtrip"]="initial selection >65k, changed selection retained across final; Escape restored invoker"
+                return
             if copying:
                 wait(lambda:find("Copy latest paragraph 2"))
                 def at(el):
@@ -206,6 +290,12 @@ def verify(exe, out, desktop):
                     invoke("Clear");Path(tmp,"append").touch();wait(lambda:find("Stopped"))
                     gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos);time.sleep(.12)
                     assert not find("Copy latest paragraph 2") and not find("Test buffer: "+second)
+                    try:
+                        bbutton.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+                    except comtypes.COMError as error:
+                        assert error.hresult in (-2147220991,-2147467259),error
+                    time.sleep(.15)
+                    assert not find("Test buffer: Doors opening.")
                 else:
                     Path(tmp,"append").touch();wait(lambda:find("Stopped"))
                     gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos)
@@ -686,10 +776,10 @@ def verify(exe, out, desktop):
             x,y=editor_point(24,16)
             area=(x,y,x+350,y+70)
             before_image=image_of(hwnd).crop(area)
-            latest=wait(lambda:find("Copy latest paragraph 302"))
+            latest=wait(lambda:find("Copy latest"))
             rect=latest.CurrentBoundingRectangle
             assert rect.right-rect.left>=32 and rect.bottom-rect.top>=32
-            invoke("Copy latest paragraph 302"); wait(lambda:find("Test buffer: 299. "+"Palabras de prueba. "*13))
+            invoke("Copy latest"); wait(lambda:find("Test buffer: 299. "+"Palabras de prueba. "*13))
             assert selection()=="255. Palabras de prueba."
             # The fixture sink's visible receipt can change overall layout. Set the
             # viewport baseline after that fixture-only feedback has appeared.

@@ -39,10 +39,21 @@ enum Page {
     Recovery,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ParagraphAction {
+    Row,
+    Latest,
+    Caret,
+}
+
 pub struct Transcript {
     logo: Arc<Image>,
     backend: String,
     reading: bool,
+    auto_reading: bool,
+    narrow: bool,
+    reading_group: FocusHandle,
+    reader_focus: FocusHandle,
     zoom: i8,
     settings_from: Page,
     nav_focus: FocusHandle,
@@ -66,7 +77,7 @@ pub struct Transcript {
     hovered: Option<usize>,
     paragraph_focus: std::cell::RefCell<std::collections::BTreeMap<usize, FocusHandle>>,
     copy_epoch: u64,
-    press: Option<(u64, usize, Range<usize>)>,
+    press: Option<(u64, usize, Range<usize>, ParagraphAction)>,
     field_origin: Option<gpui_kit::Point<Pixels>>,
     _watch: Subscription,
     _focused_copy: Subscription,
@@ -494,6 +505,10 @@ impl Transcript {
                 include_bytes!("../../assets/stolas/stolas-margin.png").to_vec(),
             )),
             reading: false,
+            auto_reading: false,
+            narrow: f32::from(window.viewport_size().width) < 700.,
+            reading_group: cx.focus_handle(),
+            reader_focus: cx.focus_handle(),
             backend: "English / Spanish · Local".into(),
             zoom: 0,
             settings_from: Page::Read,
@@ -661,6 +676,28 @@ impl Transcript {
             .unwrap_or(false)
         });
         if fixture {
+            #[cfg(feature = "fixtures")]
+            if std::env::var("STOLAS_FIXTURE_VIEW").as_deref() == Ok("reading-192")
+                && let Ok(h) = crate::appearance_settings::hwnd(window)
+            {
+                use windows_sys::Win32::{
+                    Foundation::{HWND, RECT},
+                    UI::WindowsAndMessaging::*,
+                };
+                unsafe extern "system" fn scale(h: HWND, _: u32, timer: usize, _: u32) {
+                    unsafe {
+                        KillTimer(h, timer);
+                        let mut r = RECT::default();
+                        GetWindowRect(h, &mut r);
+                        r.right = r.left + 2 * (r.right - r.left);
+                        r.bottom = r.top + 2 * (r.bottom - r.top);
+                        SendMessageW(h, WM_DPICHANGED, 192 | (192 << 16), (&raw const r) as isize);
+                    }
+                }
+                unsafe {
+                    SetTimer(h, 0xC405, 100, Some(scale));
+                }
+            }
             this.start(window, cx);
         } else {
             this.arm_for_source();
@@ -823,10 +860,18 @@ impl Transcript {
                 }
                 if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_TAIL") {
                     for i in 0..300 {
+                        let ending = if i == 254
+                            && std::env::var("STOLAS_FIXTURE_VIEW").as_deref()
+                                == Ok("reading-unicode")
+                        {
+                            "Cafe\u{301} 🚆"
+                        } else {
+                            ""
+                        };
                         emit(
                             Some(epoch),
                             Update::Text(
-                                format!("{i:03}. {}", "Palabras de prueba. ".repeat(13)),
+                                format!("{i:03}. {}{ending}", "Palabras de prueba. ".repeat(13)),
                                 true,
                                 Language::Spanish,
                             ),
@@ -1080,6 +1125,7 @@ impl Transcript {
         self.paragraphs.clear();
         self.copy_feedback = None;
         self.copy_epoch = self.copy_epoch.wrapping_add(1);
+        self.paragraph_focus.borrow_mut().clear();
         self.hovered = None;
         self.draft.clear();
         self.copied.clear();
@@ -1191,13 +1237,73 @@ impl Transcript {
         }
     }
     fn caret_paragraph(&self, cx: &App) -> Option<usize> {
-        let at = self.edit.read(cx).selected_range().start;
+        let at = self.edit.read(cx).cursor();
         // A caret in the separator still belongs to the preceding paragraph.
         self.paragraphs
             .partition_point(|r| r.start <= at)
             .checked_sub(1)
     }
-    fn editor(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn paragraph_action(
+        &self,
+        i: usize,
+        kind: ParagraphAction,
+        button: Button,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let epoch = self.copy_epoch;
+        let cut = self.boundary.clone();
+        let stamp = cut.load(Ordering::Acquire);
+        let range = self.paragraphs[i].clone();
+        let snap = range.clone();
+        div()
+            .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, _, _| {
+                if e.button == MouseButton::Left {
+                    s.press = Some((epoch, i, snap.clone(), kind));
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |s, _, _, cx| {
+                    if s.press
+                        .as_ref()
+                        .is_some_and(|(g, n, _, k)| (*g, *n, *k) == (epoch, i, kind))
+                    {
+                        s.press = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, _, _| {
+                if matches!(e.keystroke.key.as_str(), "enter" | "space")
+                    && !e.is_held
+                    && let Some(r) = s.paragraphs.get(i)
+                {
+                    s.press = Some((epoch, i, r.clone(), kind));
+                }
+            }))
+            .child(button.on_click(cx.listener(move |s, _, w, cx| {
+                let selected = match s.press.take() {
+                    Some((g, index, r, k)) if (g, index, k) == (epoch, i, kind) => r,
+                    Some(_) => return,
+                    None => range.clone(),
+                };
+                if s.copy_epoch == epoch
+                    && Arc::ptr_eq(&cut, &s.boundary)
+                    && cut.load(Ordering::Acquire) == stamp
+                    && s.paragraphs
+                        .get(i)
+                        .is_some_and(|p| p.start == selected.start && p.end >= selected.end)
+                {
+                    s.copy(selected, w, cx);
+                }
+            })))
+    }
+
+    fn editor(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (impl IntoElement + use<>, Option<Div>) {
         let mut field = div()
             .id("reading-field")
             .relative()
@@ -1241,6 +1347,7 @@ impl Transcript {
             );
         let latest = self.paragraphs.len().checked_sub(1);
         let mut measured = Vec::with_capacity(2);
+        let mut latest_tool = None;
         let focused = self
             .paragraph_focus
             .borrow()
@@ -1255,10 +1362,14 @@ impl Transcript {
             .then(|| self.caret_paragraph(cx))
             .flatten();
         let mut rows = Vec::new();
-        let held = self
+        let press = self
             .press
             .as_ref()
-            .and_then(|(epoch, i, _)| (*epoch == self.copy_epoch).then_some(*i));
+            .filter(|(epoch, _, _, _)| *epoch == self.copy_epoch);
+        let held = press.map(|(_, i, _, _)| *i);
+        let held_tool = press
+            .filter(|(_, _, _, k)| *k == ParagraphAction::Latest)
+            .map(|(_, i, _, _)| *i);
         for i in [held, focused, self.hovered, caret, latest]
             .into_iter()
             .flatten()
@@ -1295,22 +1406,17 @@ impl Transcript {
                 .map(|r| (r.top().max(bounds.top()) - origin - px(4.)).max(px(2.)))
                 .or_else(|| top_inside.then_some(px(2.)));
             let max_y = (bounds.bottom() - origin - px(34.)).max(px(2.));
-            let mut y = y.map(|v| v.min(max_y));
-            if i == latest.unwrap()
-                && y.is_none_or(|v| occupied.iter().any(|a| (*a - v).abs() < px(34.)))
-            {
-                y = Some(max_y);
+            let y = y.map(|v| v.min(max_y));
+            let tool = held_tool == Some(i)
+                || (held_tool.is_none()
+                    && latest == Some(i)
+                    && y.is_none_or(|v| occupied.iter().any(|a| (*a - v).abs() < px(32.))));
+            if y.is_none() && !tool {
+                continue;
             }
-            if y.is_none() && focused == Some(i) {
-                y = Some(px(2.));
-            }
-            let Some(y) = y else { continue };
-            let overlap = occupied.iter().any(|a| (*a - y).abs() < px(34.));
-            occupied.push(y);
-            let range = range.clone();
-            let cut = self.boundary.clone();
-            let stamp = cut.load(Ordering::Acquire);
-            let label = if latest == Some(i) {
+            let label = if tool {
+                "Copy latest".into()
+            } else if latest == Some(i) {
                 format!("Copy latest paragraph {}", i + 1)
             } else {
                 format!("Copy paragraph {}", i + 1)
@@ -1321,92 +1427,70 @@ impl Transcript {
                 .entry(i)
                 .or_insert_with(|| cx.focus_handle())
                 .clone();
-            let snap = range.clone();
-            let epoch = self.copy_epoch;
-            field = field.child(
-                div()
-                    .absolute()
-                    .right(if overlap { px(39.) } else { px(3.) })
-                    .top(y)
-                    .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, _, _| {
-                        if e.button == MouseButton::Left {
-                            s.press = Some((epoch, i, snap.clone()));
-                        }
-                    }))
-                    .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, _, _| {
-                        let k = &e.keystroke;
-                        if matches!(k.key.as_str(), "enter" | "space")
-                            && !e.is_held
-                            && let Some(r) = s.paragraphs.get(i).cloned()
-                        {
-                            s.press = Some((epoch, i, r));
-                        }
-                    }))
-                    .child(
-                        Button::new(("copy-row", i))
-                            .track_focus(&focus)
-                            .w(px(32.))
-                            .h(px(32.))
-                            .icon(
-                                if self.copy_feedback.as_ref().is_some_and(|(r, _)| {
-                                    r.start == range.start && r.end <= range.end
-                                }) {
-                                    gpui_kit::assets::IconName::Check
-                                } else {
-                                    gpui_kit::assets::IconName::Copy
-                                },
-                            )
-                            .accessibility_label(label.clone())
-                            .tooltip(label)
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                let range = match s.press.take() {
-                                    Some((generation, index, r))
-                                        if generation == epoch && index == i =>
-                                    {
-                                        r
-                                    }
-                                    Some(_) => return,
-                                    None => range.clone(),
-                                };
-                                if s.copy_epoch == epoch
-                                    && Arc::ptr_eq(&cut, &s.boundary)
-                                    && cut.load(Ordering::Acquire) == stamp
-                                    && s.paragraphs.get(i).is_some_and(|p| {
-                                        p.start == range.start && p.end >= range.end
-                                    })
-                                {
-                                    s.copy(range.clone(), w, cx);
-                                }
-                            })),
-                    ),
-            );
+            let button = Button::new(format!("copy-{}-{i}", self.copy_epoch))
+                .track_focus(&focus)
+                .h(px(32.))
+                .icon(
+                    if self
+                        .copy_feedback
+                        .as_ref()
+                        .is_some_and(|(r, _)| r.start == range.start && r.end <= range.end)
+                    {
+                        gpui_kit::assets::IconName::Check
+                    } else {
+                        gpui_kit::assets::IconName::Copy
+                    },
+                )
+                .accessibility_label(label.clone())
+                .tooltip(label);
+            if tool {
+                latest_tool = Some(self.paragraph_action(
+                    i,
+                    ParagraphAction::Latest,
+                    button.label("Copy latest"),
+                    cx,
+                ));
+            } else if let Some(y) = y {
+                if occupied.iter().any(|a| (*a - y).abs() < px(32.)) {
+                    continue;
+                }
+                occupied.push(y);
+                field = field.child(
+                    self.paragraph_action(i, ParagraphAction::Row, button.w(px(32.)), cx)
+                        .absolute()
+                        .right(px(3.))
+                        .top(y),
+                );
+            }
         }
         let owner = cx.weak_entity();
-        field.child(
-            canvas(
-                |_, _, _| (),
-                move |field_bounds, (), _, cx| {
-                    // Textarea finalizes soft-wrap geometry during prepaint, after the parent rendered.
-                    cx.defer(move |cx| {
-                        let _ = owner.update(cx, |s, cx| {
-                            let moved = s.field_origin.replace(field_bounds.origin)
-                                != Some(field_bounds.origin);
-                            if moved
-                                || measured
-                                    .iter()
-                                    .any(|(row, old)| s.edit.read(cx).row_bounds(*row) != *old)
-                            {
-                                cx.notify();
-                            }
+        (field
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |field_bounds, (), _, cx| {
+                        // Textarea finalizes soft-wrap geometry during prepaint, after the parent rendered.
+                        cx.defer(move |cx| {
+                            let _ = owner.update(cx, |s, cx| {
+                                let moved = s.field_origin.replace(field_bounds.origin)
+                                    != Some(field_bounds.origin);
+                                if moved
+                                    || measured
+                                        .iter()
+                                        .any(|(row, old)| s.edit.read(cx).row_bounds(*row) != *old)
+                                {
+                                    cx.notify();
+                                }
+                            });
                         });
-                    });
-                },
+                    },
+                ),
+                latest_tool,
             )
             .absolute()
             .top_0()
             .left_0()
-            .size_0(),
-        )
+            .size_0(),)
     }
 }
 
@@ -1539,11 +1623,36 @@ impl Transcript {
                 "Reading view"
             })
             .on_click(cx.listener(|s, _, w, cx| {
+                s.auto_reading = false;
                 s.reading = !s.reading;
                 s.read_focus.focus(w, cx);
                 cx.notify();
             }));
+        let (editor, latest) = self.editor(window, cx);
+        let caret = if let Some((g, i, _, ParagraphAction::Caret)) = &self.press
+            && *g == self.copy_epoch
+        {
+            Some(*i)
+        } else {
+            self.caret_paragraph(cx)
+        };
+        let caret_button = if let Some(i) = caret {
+            self.paragraph_action(
+                i,
+                ParagraphAction::Caret,
+                Button::new(format!("copy-caret-{}-{i}", self.copy_epoch)).label("Copy paragraph"),
+                cx,
+            )
+        } else {
+            div().child(
+                Button::new("copy-paragraph")
+                    .label("Copy paragraph")
+                    .disabled(true),
+            )
+        };
         let read = div()
+            .id("transcript-task")
+            .track_focus(&self.reading_group)
             .flex()
             .flex_col()
             .flex_1()
@@ -1571,7 +1680,7 @@ impl Transcript {
                     .text_color(cx.theme().muted_foreground)
                     .child(self.draft.clone()),
             )
-            .child(self.editor(window, cx))
+            .child(editor)
             .child(
                 div()
                     .flex()
@@ -1589,18 +1698,8 @@ impl Transcript {
                                 s.copy(range, w, cx);
                             })),
                     )
-                    .child(
-                        Button::new("copy-paragraph")
-                            .label("Copy paragraph")
-                            .disabled(self.paragraphs.is_empty())
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                if let Some(r) =
-                                    s.caret_paragraph(cx).map(|i| s.paragraphs[i].clone())
-                                {
-                                    s.copy(r, w, cx);
-                                }
-                            })),
-                    )
+                    .child(caret_button)
+                    .children(latest)
                     .child(
                         Button::new("copy-all")
                             .label("Copy all")
@@ -1654,6 +1753,7 @@ impl Transcript {
                             .label("Reading view")
                             .track_focus(&self.read_focus)
                             .on_click(cx.listener(|s, _, w, cx| {
+                                s.auto_reading = false;
                                 s.reading = true;
                                 s.read_focus.focus(w, cx);
                                 cx.notify();
@@ -1825,22 +1925,95 @@ impl Transcript {
     }
     fn reader_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("reader")
+            .track_focus(&self.reader_focus)
             .label("Open accessible transcript")
             .on_click(cx.listener(|s, _, w, cx| {
                 let result = (|| -> anyhow::Result<()> {
-                    let handle = raw_window_handle::HasWindowHandle::window_handle(&*w)
-                        .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else {
-                        anyhow::bail!("Windows reader unavailable")
+                    use crate::native_reader::Position;
+                    let state = s.edit.read(cx);
+                    let text = state.text().to_string();
+                    let mut range = state.selected_range();
+                    let top = Self::top_byte(state).unwrap_or(range.start);
+                    if range.is_empty()
+                        && (range.start < top
+                            || state
+                                .range_to_bounds(&range)
+                                .is_none_or(|b| b.top() >= state.input_bounds().bottom()))
+                    {
+                        range = top..top;
+                    }
+                    let position = Position {
+                        start: range.start,
+                        end: range.end,
+                        top,
+                    }
+                    .convert(&text, true);
+                    let Some(exit) =
+                        s.reader
+                            .open(crate::appearance_settings::hwnd(w)?, &text, position)?
+                    else {
+                        return Ok(());
                     };
-                    s.reader
-                        .open(h.hwnd.get() as _, &s.edit.read(cx).text().to_string())
+                    let generation = s.copy_epoch;
+                    let owner = cx.weak_entity();
+                    w.spawn(cx, async move |cx| {
+                        let Ok((entered, left)) = exit.recv().await else {
+                            return;
+                        };
+                        let _ = cx.update(|w, cx| {
+                            let _ = owner.update(cx, |s, cx| {
+                                if s.copy_epoch != generation {
+                                    return;
+                                }
+                                if entered != left {
+                                    s.edit.update(cx, |state, cx| {
+                                        let target = left.convert(&state.text().to_string(), false);
+                                        let offset = state.scroll_offset();
+                                        if (entered.start, entered.end) != (left.start, left.end) {
+                                            state.set_selected_range(target.start..target.end, cx);
+                                        }
+                                        if entered.top != left.top {
+                                            Self::scroll_to_byte(state, target.top, cx);
+                                        } else {
+                                            state.set_scroll_offset(offset, cx);
+                                        }
+                                    });
+                                }
+                                if s.page == Page::Settings || s.page == Page::Read && s.reading {
+                                    s.reader_focus.focus(w, cx);
+                                } else if s.page == Page::Read {
+                                    s.read_focus.focus(w, cx);
+                                }
+                                cx.notify();
+                            });
+                        });
+                    })
+                    .detach();
+                    Ok(())
                 })();
                 if let Err(e) = result {
                     s.status = e.to_string();
                     cx.notify();
                 }
             }))
+    }
+    fn top_byte(state: &TextareaState) -> Option<usize> {
+        let b = state.input_bounds();
+        let hit = state.hit_test(point(b.left() + px(1.), b.top() + px(1.)))?;
+        if let gpui_kit::component::input::InputHitArea::Text { offset, .. } = hit.area {
+            Some(offset)
+        } else {
+            hit.row.map(|row| state.text().line_start_offset(row))
+        }
+    }
+
+    fn scroll_to_byte(state: &mut TextareaState, byte: usize, cx: &mut Context<TextareaState>) {
+        if let Some(height) = state.line_height() {
+            let row = state
+                .display_map()
+                .offset_to_display_row(byte.min(state.text().len()), false);
+            state.set_scroll_y_f64(-(row as f64) * f64::from(f32::from(height)), cx);
+        }
     }
 }
 impl Render for Transcript {
@@ -1850,6 +2023,24 @@ impl Render for Transcript {
         }
         let active = self.receiver.is_some();
         let narrow = f32::from(window.viewport_size().width) < 700.;
+        if self.narrow != narrow {
+            let reading_task =
+                self.page == Page::Read && self.reading_group.contains_focused(window, cx);
+            if reading_task && let Some(byte) = Self::top_byte(self.edit.read(cx)) {
+                let edit = self.edit.downgrade();
+                window.on_next_frame(move |_, cx| {
+                    let _ = edit.update(cx, |state, cx| Self::scroll_to_byte(state, byte, cx));
+                });
+            }
+            if narrow && self.page == Page::Read && !self.reading && reading_task {
+                self.auto_reading = true;
+                self.reading = true;
+            } else if !narrow && self.auto_reading {
+                self.reading = false;
+                self.auto_reading = false;
+            }
+            self.narrow = narrow;
+        }
         let rail: Hsla = if crate::appearance_settings::high_contrast() {
             cx.theme().background
         } else {

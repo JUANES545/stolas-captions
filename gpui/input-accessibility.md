@@ -14,4 +14,10 @@ The monitoring thread registers `RegisterHotKey(NULL, …, MOD_NOREPEAT, …)`, 
 
 Verification used only test-owned windows and synthetic local text/audio. Previous preview installers and the stable NWG application are separate; the installer guard accepts the published preview.1 and corrected preview.2 digest/version pairs, not the rejected preview.2 executable.
 
+## Reading and copying in the product
+
+The icon beside a paragraph copies that paragraph. When the latest paragraph is outside the viewport, **Copy latest** moves to the toolbar. **Copy paragraph** uses the editor caret; **Copy selection** uses the selected range. There is no separate paragraph shortcut. A paragraph action retains the range from the start of its gesture; clearing the transcript invalidates it.
+
+Crossing the 700-DIP breakpoint keeps the transcript open if focus was in the reading task. **Open accessible transcript** transfers the active selection and visible text anchor to the Windows RichEdit reader. Escape returns to the opener, or to the reading control if the opener is no longer visible. Moving the selection in RichEdit updates the GPUI selection on return, with endpoints aligned to graphemes. This handoff does not add `TextRange.Select` to GPUI's provider.
+
 Independent review of `acd7685d313d634efca76ff4a7f7f6422dc2c783` repeated the minimized queue, closed-source disarm/reselection, copy races, pointer selection under load and Tab/Enter access to RichEdit. If an assistive client invokes B while A's pointer gesture is still down, the pinned GPUI backend may replace that gesture with its own mouse-down/up. B is honored; two simultaneous writes are not promised. This review covers the local preview, not system-wide input arbitration, Narrator certification or a public release.

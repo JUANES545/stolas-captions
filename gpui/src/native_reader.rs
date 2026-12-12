@@ -5,8 +5,8 @@ use windows_sys::Win32::{
     Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject},
     UI::{
         Controls::{
-            EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINESCROLL, EM_REPLACESEL, EM_SETLIMITTEXT,
-            EM_SETSEL,
+            EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINESCROLL,
+            EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETSEL,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
@@ -19,6 +19,79 @@ const EDIT_ID: isize = 101;
 #[derive(Default)]
 pub struct Reader(Rc<Cell<HWND>>);
 
+// RichEdit counts UTF-16 units with one CR per paragraph break.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Position {
+    pub start: usize,
+    pub end: usize,
+    pub top: usize,
+}
+
+impl Position {
+    pub fn convert(self, text: &str, to_native: bool) -> Self {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut result = Self::default();
+        let (mut src, mut dst) = (0, 0);
+        for g in text.graphemes(true) {
+            let (bytes, units) = (
+                g.len(),
+                if g == "\r\n" {
+                    1
+                } else {
+                    g.encode_utf16().count()
+                },
+            );
+            let (a, b) = if to_native {
+                (bytes, units)
+            } else {
+                (units, bytes)
+            };
+            if src + a <= self.start {
+                result.start = dst + b;
+            }
+            if src < self.end {
+                result.end = dst + b;
+            }
+            if src + a <= self.top {
+                result.top = dst + b;
+            }
+            src += a;
+            dst += b;
+            if src > self.end.max(self.top) {
+                break;
+            }
+        }
+        if self.start == self.end {
+            result.end = result.start;
+        }
+        result
+    }
+
+    fn read(edit: HWND) -> Self {
+        unsafe {
+            let (mut start, mut end) = (0u32, 0u32);
+            SendMessageW(
+                edit,
+                EM_GETSEL,
+                (&raw mut start) as usize,
+                (&raw mut end) as isize,
+            );
+            let first = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+            let top = SendMessageW(edit, EM_LINEINDEX, first as usize, 0).max(0);
+            Self {
+                start: start as usize,
+                end: end as usize,
+                top: top as usize,
+            }
+        }
+    }
+}
+struct Session {
+    handle: Rc<Cell<HWND>>,
+    initial: Cell<Position>,
+    exit: async_channel::Sender<(Position, Position)>,
+}
+
 unsafe extern "system" fn host(
     h: HWND,
     m: u32,
@@ -30,6 +103,14 @@ unsafe extern "system" fn host(
     unsafe {
         let edit = GetDlgItem(h, EDIT_ID as i32);
         match m {
+            WM_CLOSE if !edit.is_null() => {
+                let session = &*(data as *const Session);
+                let _ = session
+                    .exit
+                    .try_send((session.initial.get(), Position::read(edit)));
+                DestroyWindow(h);
+                0
+            }
             WM_SIZE if !edit.is_null() => {
                 let mut rect = RECT::default();
                 GetClientRect(h, &mut rect);
@@ -41,8 +122,8 @@ unsafe extern "system" fn host(
                 0
             }
             WM_NCDESTROY => {
-                let state = Rc::from_raw(data as *const Cell<HWND>);
-                state.set(null_mut());
+                let state = Box::from_raw(data as *mut Session);
+                state.handle.set(null_mut());
                 RemoveWindowSubclass(h, Some(host), id);
                 DefSubclassProc(h, m, w, l)
             }
@@ -70,7 +151,12 @@ unsafe extern "system" fn edit_key(
     }
 }
 impl Reader {
-    pub fn open(&self, owner: HWND, text: &str) -> Result<()> {
+    pub fn open(
+        &self,
+        owner: HWND,
+        text: &str,
+        position: Position,
+    ) -> Result<Option<async_channel::Receiver<(Position, Position)>>> {
         unsafe {
             if !self.0.get().is_null() {
                 ShowWindow(self.0.get(), SW_SHOW);
@@ -78,7 +164,7 @@ impl Reader {
                     self.0.get(),
                     EDIT_ID as i32,
                 ));
-                return Ok(());
+                return Ok(None);
             }
             let instance = GetWindowLongPtrW(owner, GWLP_HINSTANCE) as _;
             use windows_sys::Win32::System::LibraryLoader::{
@@ -113,9 +199,14 @@ impl Reader {
                 "Cannot open accessible reader: {}",
                 std::io::Error::last_os_error()
             );
-            let ptr = Rc::into_raw(self.0.clone());
+            let (exit, closed) = async_channel::bounded(1);
+            let ptr = Box::into_raw(Box::new(Session {
+                handle: self.0.clone(),
+                initial: Cell::default(),
+                exit,
+            }));
             if SetWindowSubclass(h, Some(host), 1, ptr as usize) == 0 {
-                drop(Rc::from_raw(ptr));
+                drop(Box::from_raw(ptr));
                 DestroyWindow(h);
                 anyhow::bail!("Cannot bind accessible reader")
             }
@@ -151,7 +242,10 @@ impl Reader {
                     1,
                 );
                 ensure!(
-                    SetWindowTextW(edit, wide(&text.replace('\n', "\r\n")).as_ptr()) != 0,
+                    SetWindowTextW(
+                        edit,
+                        wide(&text.replace("\r\n", "\n").replace('\n', "\r")).as_ptr()
+                    ) != 0,
                     "Cannot set native transcript text"
                 );
                 let mut r = RECT::default();
@@ -159,12 +253,21 @@ impl Reader {
                 MoveWindow(edit, 0, 0, r.right, r.bottom, 1);
                 ShowWindow(h, SW_SHOW);
                 windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(edit);
+                SendMessageW(edit, EM_SETSEL, position.start, position.end as isize);
+                let top = SendMessageW(edit, EM_LINEFROMCHAR, position.top, 0);
+                SendMessageW(
+                    edit,
+                    EM_LINESCROLL,
+                    0,
+                    top - SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0),
+                );
+                (*ptr).initial.set(Position::read(edit));
                 Ok(())
             })();
             if result.is_err() {
                 DestroyWindow(h);
             }
-            result
+            result.map(|_| Some(closed))
         }
     }
     pub fn close(&self) {
@@ -180,14 +283,20 @@ impl Reader {
         }
         unsafe {
             let h = GetDlgItem(self.0.get(), EDIT_ID as i32);
-            use windows::Win32::UI::Controls::RichEdit::{EM_GETTEXTLENGTHEX,GETTEXTLENGTHEX,GTL_NUMCHARS,GTL_PRECISE};
-            let query=GETTEXTLENGTHEX{flags:GTL_NUMCHARS|GTL_PRECISE,codepage:1200};
-            let length=|| SendMessageW(h,EM_GETTEXTLENGTHEX,(&raw const query) as usize,0) as usize;
+            use windows::Win32::UI::Controls::RichEdit::{
+                EM_GETTEXTLENGTHEX, GETTEXTLENGTHEX, GTL_NUMCHARS, GTL_PRECISE,
+            };
+            let query = GETTEXTLENGTHEX {
+                flags: GTL_NUMCHARS | GTL_PRECISE,
+                codepage: 1200,
+            };
+            let length =
+                || SendMessageW(h, EM_GETTEXTLENGTHEX, (&raw const query) as usize, 0) as usize;
             let end = length();
             let (mut a, mut b) = (0u32, 0u32);
             SendMessageW(h, EM_GETSEL, (&raw mut a) as usize, (&raw mut b) as isize);
             let first = SendMessageW(h, EM_GETFIRSTVISIBLELINE, 0, 0);
-            let words = wide(&s.replace('\n', "\r"));
+            let words = wide(&s.replace("\r\n", "\n").replace('\n', "\r"));
             SendMessageW(h, EM_SETSEL, end, end as isize);
             SendMessageW(h, EM_REPLACESEL, 0, words.as_ptr() as isize);
             SendMessageW(h, EM_SETSEL, a as usize, b as isize);

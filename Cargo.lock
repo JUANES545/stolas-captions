@@ -5692,6 +5692,7 @@ dependencies = [
  "image",
  "libloading",
  "raw-window-handle",
+ "unicode-segmentation",
  "wasapi",
  "windows 0.62.2",
  "windows-sys 0.61.2",
