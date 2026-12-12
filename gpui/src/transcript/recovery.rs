@@ -4,6 +4,15 @@ use unicode_segmentation::UnicodeSegmentation;
 
 const PREVIEW_SIZE: usize = 180;
 
+fn review_label(
+    id: &'static str,
+    role: accesskit::Role,
+    text: impl Into<SharedString>,
+) -> impl IntoElement {
+    let text = text.into();
+    div().id(id).role(role).aria_label(text.clone()).child(text)
+}
+
 impl Transcript {
     pub(super) fn recovery_link(&self, cx: &mut Context<Self>) -> Option<Button> {
         let head = self.dictation.as_ref()?.source.recovery_head()?;
@@ -52,11 +61,19 @@ impl Transcript {
         };
         let Some(head) = d.review else {
             return root
-                .child("Pending dictation stays here until you add it to Transcript or discard it.")
+                .child(review_label(
+                    "exit-review-hint",
+                    accesskit::Role::Paragraph,
+                    "Pending dictation stays here until you add it to Transcript or discard it.",
+                ))
                 .child(div().flex().children(self.recovery_link(cx)));
         };
         let Some(words) = d.source.review_text(head.id) else {
-            return root.child("This fragment is no longer available.");
+            return root.child(review_label(
+                "missing-fragment",
+                accesskit::Role::Status,
+                "This fragment is no longer available.",
+            ));
         };
         let (kind, hint) = match head.kind {
             RecoveryKind::NotSent => (
@@ -88,8 +105,16 @@ impl Transcript {
             .max_w(px(760.))
             .w_full()
             .mx_auto()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(kind))
-            .child(hint)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(review_label(
+                "fragment-kind",
+                accesskit::Role::Heading,
+                kind,
+            )))
+            .child(review_label(
+                "fragment-explanation",
+                accesskit::Role::Paragraph,
+                hint,
+            ))
             .child(
                 div()
                     .id("fragment-preview")
@@ -108,7 +133,11 @@ impl Transcript {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(div().child(format!("Excerpt {}", page + 1)))
+                    .child(review_label(
+                        "excerpt-number",
+                        accesskit::Role::Paragraph,
+                        format!("Excerpt {}", page + 1),
+                    ))
                     .child(Self::action(
                         cx,
                         "earlier-excerpt",
@@ -141,9 +170,13 @@ impl Transcript {
         }
         let retry = d.unverified_append != Some(head.id);
         if !retry {
-            panel = panel.child("Append not confirmed. Inspect Transcript and clear it before retrying. Fragment kept.");
+            panel = panel.child(review_label("recovery-error", accesskit::Role::Status, "Append not confirmed. Inspect Transcript and clear it before retrying. Fragment kept."));
         } else if d.append_failed {
-            panel = panel.child("Transcript unchanged. Fragment kept.");
+            panel = panel.child(review_label(
+                "recovery-error",
+                accesskit::Role::Status,
+                "Transcript unchanged. Fragment kept.",
+            ));
         }
         panel = panel.child(
             div()

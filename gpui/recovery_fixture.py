@@ -14,10 +14,6 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
     def preview(value):
         return bool(find(value))
 
-    def focused(label):
-        element = find(label)
-        return bool(element and element.CurrentHasKeyboardFocus)
-
     def stale(button):
         import comtypes
         try:
@@ -33,7 +29,9 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
         invoke("Settings")
         invoke("Review dictation (1)")
         wait(lambda: preview(draft))
-        assert find("Partial draft") and not find("Add to Transcript")
+        wait(lambda: find("Add partial draft to Transcript"))
+        assert find("Partial draft"), "Partial draft classification missing from UIA"
+        assert not find("Add to Transcript")
         invoke("Add partial draft to Transcript")
         wait(lambda: find("Dictation"))
         invoke("Back")
@@ -43,13 +41,22 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
         data["partial"]="preview labeled; append retained partial prefix; returned to Settings"
         return
 
-    editor = wait(lambda: find("Confirmed transcript"))
-    editor.SetFocus()
+    opener = wait(lambda: find("Settings"))
+    opener.SetFocus()
+    key(W.VK_RETURN)
+    wait(lambda: find("Dictation"))
+    invoke("Back")
+    wait(lambda: find("Confirmed transcript"))
+    find("Settings").SetFocus()
     before = transcript()
     assert not find("Review dictation (2)")
     Path(tmp, "enqueue").touch()
     wait(lambda: find("Review dictation (2)"))
-    assert focused("Confirmed transcript") and not preview(a)
+    assert not preview(a)
+    key(W.VK_RETURN)
+    wait(lambda: find("Dictation"))  # Enqueuing did not steal keyboard operation.
+    invoke("Back")
+    wait(lambda: find("Confirmed transcript"))
     if scenario == "declined-append":
         invoke("Settings")
         invoke("Review dictation (2)")
@@ -99,7 +106,11 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
     wait(lambda: find("Excerpt 1"))
     key(W.VK_ESCAPE)
     wait(lambda: find("Review dictation (1)"))
-    assert focused("Review dictation (1)") and transcript() == before + "\n\n" + a
+    assert transcript() == before + "\n\n" + a
+    key(W.VK_RETURN)  # Esc restored the opener; no second SetFocus.
+    wait(lambda: find("Final text not sent"))
+    key(W.VK_ESCAPE)
+    wait(lambda: find("Confirmed transcript"))
     for width in (610, 1000):
         gui.SetWindowPos(hwnd, 0, 0, 0, width, 630, W.SWP_NOACTIVATE | W.SWP_NOZORDER | W.SWP_NOMOVE)
         wait(lambda: find("Review dictation (1)"))
