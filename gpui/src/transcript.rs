@@ -872,35 +872,13 @@ impl Transcript {
                     Update::Draft("El tren".into(), Language::Spanish),
                 );
                 std::thread::sleep(Duration::from_millis(450));
-                let replacement = std::env::var("STOLAS_FIXTURE_VIEW").as_deref()
-                    == Ok("copy-clear")
-                    && std::env::var_os("STOLAS_FIXTURE_APPEND")
-                        .is_some_and(|p| std::path::Path::new(&p).is_file());
                 emit(
                     Some(epoch),
-                    Update::Text(
-                        if replacement {
-                            "Replacement A."
-                        } else {
-                            "El tren llegó."
-                        }
-                        .into(),
-                        true,
-                        Language::Spanish,
-                    ),
+                    Update::Text("El tren llegó.".into(), true, Language::Spanish),
                 );
                 emit(
                     Some(epoch),
-                    Update::Text(
-                        if replacement {
-                            "Replacement B."
-                        } else {
-                            "Next stop: Central."
-                        }
-                        .into(),
-                        true,
-                        Language::English,
-                    ),
+                    Update::Text("Next stop: Central.".into(), true, Language::English),
                 );
                 #[cfg(feature = "fixtures")]
                 if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_APPEND")
@@ -915,6 +893,15 @@ impl Transcript {
                         Some(epoch),
                         Update::Text("Doors opening.".into(), false, Language::English),
                     );
+                    if std::env::var("STOLAS_FIXTURE_VIEW").as_deref() == Ok("copy-clear") {
+                        let new_epoch = boundary.load(Ordering::Acquire);
+                        for text in ["Replacement A.", "Replacement B."] {
+                            emit(
+                                Some(new_epoch),
+                                Update::Text(text.into(), true, Language::English),
+                            );
+                        }
+                    }
                 }
                 if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_TAIL") {
                     for i in 0..300 {
@@ -2159,7 +2146,7 @@ impl Render for Transcript {
                 self.auto_reading = true;
                 self.reading = true;
             } else if !narrow && self.auto_reading {
-                if self.reader_focus.is_focused(window) {
+                if self.page == Page::Read && self.reader_focus.is_focused(window) {
                     let focus = self.read_focus.clone();
                     window.on_next_frame(move |w, cx| focus.focus(w, cx));
                 }

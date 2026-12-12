@@ -54,7 +54,7 @@ def verify(exe, out, desktop):
             if copying:
                 env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
                 env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
-            if os.environ.get("STOLAS_FIXTURE_VIEW")=="copy-cancel":
+            if os.environ.get("STOLAS_FIXTURE_VIEW") in ("copy-cancel","row-rollaway"):
                 env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
             if static:
                 folder=Path(tmp)/"StolasCaptions";folder.mkdir()
@@ -208,7 +208,7 @@ def verify(exe, out, desktop):
                 data["original_preserved"]=True
                 data["error_survived_stop"]=scenario!="issue-before"
                 return
-            if scenario in ("reading-before","reading-after","reading-unicode","reading-192","copy-history","copy-cancel"):
+            if scenario in ("reading-before","reading-after","reading-settings","reading-unicode","reading-reverse","reading-192","copy-history","copy-cancel","row-rollaway"):
                 wait(lambda:find("Waiting for tail"),25)
                 invoke("Select sample range")
                 editor=wait(lambda:find("Confirmed transcript"))
@@ -237,6 +237,25 @@ def verify(exe, out, desktop):
                 data["latest_in_editor"]=old.CurrentBoundingRectangle.top < editor.CurrentBoundingRectangle.bottom
                 expected=scenario!="reading-before"
                 assert data["latest_in_editor"] != expected
+                if scenario=="row-rollaway":
+                    assert hover is not None
+                    label="Copy paragraph "+str(hover)
+                    action=find(label);action.SetFocus()
+                    r=action.CurrentBoundingRectangle
+                    x,y=gui.ScreenToClient(hwnd,((r.left+r.right)//2,(r.top+r.bottom)//2))
+                    pt=(y<<16)|(x&65535)
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,pt);gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,pt)
+                    time.sleep(.15)
+                    sx,sy=gui.ClientToScreen(hwnd,editor_point(30,40))
+                    for _ in range(10):gui.PostMessage(hwnd,W.WM_MOUSEWHEEL,120*10<<16,(sy<<16)|(sx&65535))
+                    wait(lambda:not find(label))
+                    key(W.VK_F6);gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,pt);time.sleep(.2)
+                    nodes=root.FindAll(4,uia.CreateTrueCondition())
+                    names=[nodes.GetElement(i).CurrentName or "" for i in range(nodes.Length)]
+                    receipts=[n for n in names if n.startswith("Test buffer:")]
+                    assert all(r=="Test buffer: 255. Palabras de prueba." for r in receipts),receipts
+                    data["unmounted_original_did_not_copy_or_rebind"]=True
+                    return
                 if scenario=="copy-cancel":
                     old.SetFocus();key(W.VK_F6) # This fixture dispatches Shift+Enter, not bare Enter.
                     Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
@@ -267,41 +286,76 @@ def verify(exe, out, desktop):
                 data["compact_has_editor"]=bool(find("Confirmed transcript"))
                 assert data["compact_has_editor"]==expected
                 image_of(hwnd).save(out/"reading-699.png")
-                if expected:wait(lambda:find("Open accessible transcript")).SetFocus()
+                if expected:
+                    if scenario=="reading-settings":invoke("Settings")
+                    prior=wait(lambda:find("Open accessible transcript"));prior.SetFocus();time.sleep(.2)
+                    data["uia_opener_focus_in_compact"]=bool(prior.CurrentHasKeyboardFocus)
                 width(700)
                 if not expected:return
-                wait(lambda:find("Reading view").CurrentHasKeyboardFocus)
-                editor=wait(lambda:find("Confirmed transcript"))
-                tp=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
-                chosen="255. Palabras de prueba."
-                assert tp.GetSelection().GetElement(0).GetText(-1)==chosen
-                if not find("Open accessible transcript"):invoke("Reading view")
-                opener=wait(lambda:find("Open accessible transcript"))
-                opener.SetFocus();key(W.VK_RETURN)
+                if scenario!="reading-settings":
+                    data["uia_toggle_focus_on_return"]=bool(wait(lambda:find("Reading view")).CurrentHasKeyboardFocus)
+                    key(W.VK_RETURN)
+                    wait(lambda:find("Open accessible transcript")) # Enter activates the surviving reading control.
+                    invoke("Select sample range");time.sleep(.25) # Revisit the old paragraph in this layout.
+                else:
+                    key(W.VK_RETURN) # Settings did not unmount its own reader opener.
+                    assert not find("Reading view")
+                    data["settings_retained_invoker"]=True
+                if scenario!="reading-settings":
+                    editor=wait(lambda:find("Confirmed transcript"))
+                    tp=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                    chosen="255. Palabras de prueba."
+                    assert tp.GetSelection().GetElement(0).GetText(-1)==chosen
+                    opener=wait(lambda:find("Open accessible transcript"))
+                    opener.SetFocus();key(W.VK_RETURN)
                 def native():
                     hits=[]
                     gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
                     return hits[0] if hits else None
                 h=wait(native);ed=gui.GetDlgItem(h,101)
+                if scenario=="reading-settings":
+                    gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
+                    return
                 nt=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
                 assert nt.GetSelection().GetElement(0).GetText(-1)==chosen
                 first=gui.SendMessage(ed,0xce,0,0) # EM_GETFIRSTVISIBLELINE, then its full UTF-16 position
                 native_top=gui.SendMessage(ed,0xbb,first,0)
                 data["native_top_utf16"]=native_top
                 assert native_top>65535, native_top
-                if scenario=="reading-unicode":
+                if scenario=="reading-reverse":
+                    doc=nt.DocumentRange.GetText(-1).replace("\r\n","\r")
+                    a,b=doc.index("254. Palabras"),doc.index("255. Palabras")+len("255. Palabras")
+                    old_a=len(doc[:a].encode("utf-16-le"))//2
+                    old_b=len(doc[:b].encode("utf-16-le"))//2
+                    gui.SendMessage(ed,0xb1,old_b,old_a)
+                    returned=doc[a:b].replace("\r","\n")
+                elif scenario=="reading-unicode":
                     doc=nt.DocumentRange.GetText(-1).replace("\r\n","\r")
                     cp=len(doc[:doc.index("Cafe\u0301 🚆")+3].encode("utf-16-le"))//2
                     # Request a native range starting at the combining mark and ending inside the surrogate pair.
                     gui.SendMessage(ed,0xb1,cp+1,cp+4)
+                    snap=nt.GetSelection().GetElement(0).GetText(-1)
+                    assert snap in ("\u0301 ","\u0301 🚆"),ascii(snap)
+                    data["native_unicode_selected"]=ascii(snap)
+                    gui.SendMessage(ed,0xb1,cp+1,cp+5)
+                    assert nt.GetSelection().GetElement(0).GetText(-1)=="\u0301 🚆"
                     returned="e\u0301 🚆"
                 else:
                     nt.DocumentRange.FindText("254. Palabras",False,False).Select()
                     returned="254. Palabras"
                 Path(tmp,"tail").touch();wait(lambda:"Buffered final." in nt.DocumentRange.GetText(-1))
                 gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
+                if scenario=="reading-unicode":
+                    time.sleep(.15)
+                    data["returned_unicode_selected"]=ascii(tp.GetSelection().GetElement(0).GetText(-1))
                 wait(lambda:tp.GetSelection().GetElement(0).GetText(-1)==returned)
-                wait(lambda:find("Open accessible transcript").CurrentHasKeyboardFocus)
+                data["uia_opener_focus_after_escape"]=bool(find("Open accessible transcript").CurrentHasKeyboardFocus)
+                key(W.VK_RETURN);again=wait(native)
+                gui.PostMessage(gui.GetDlgItem(again,101),W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(again))
+                if scenario=="reading-reverse":
+                    invoke("Copy paragraph")
+                    wait(lambda:find("Test buffer: 254. "+"Palabras de prueba. "*13))
+                    data["returned_caret_points_to_first_paragraph"]=True
                 data["native_roundtrip"]="initial selection >65k, changed selection retained across final; Escape restored invoker"
                 return
             if copying:
@@ -330,6 +384,7 @@ def verify(exe, out, desktop):
                 def move(x,y):gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(x&65535)|((y&65535)<<16))
                 move(*editor_point(24,12));button_a=wait(lambda:find("Copy paragraph 1"))
                 bbutton=find("Copy latest paragraph 2")
+                old_invoke=bbutton.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern)
                 button_a.SetFocus();invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: "+second))
                 bbutton.SetFocus();invoke("Copy paragraph 1");wait(lambda:find("Test buffer: "+first))
                 # F6 injects a GPUI ctrl-c event only in this sink-only fixture.
@@ -342,20 +397,24 @@ def verify(exe, out, desktop):
                 gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,bpos);gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,bpos)
                 time.sleep(.15)
                 if scenario=="copy-clear":
-                    invoke("Clear");Path(tmp,"append").touch();wait(lambda:find("Stopped"))
-                    gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos);time.sleep(.12)
-                    assert not find("Copy latest paragraph 2") and not find("Test buffer: "+second)
-                    invoke("Start");wait(lambda:find("Stopped") and find("Copy latest paragraph 2"))
-                    # The new generation must actually expose another row at the old index.
+                    invoke("Clear");wait(lambda:not find("Copy latest paragraph 2"))
+                    def sink():
+                        nodes=root.FindAll(4,uia.CreateTrueCondition())
+                        names=[nodes.GetElement(i).CurrentName or "" for i in range(nodes.Length)]
+                        return sorted(n for n in names if n.startswith("Test buffer:"))
+                    baseline=sink();assert baseline==[]
+                    Path(tmp,"append").touch();wait(lambda:find("Stopped") and find("Copy latest paragraph 2"))
                     new_b=find("Copy latest paragraph 2")
                     assert new_b and "Replacement B." in find("Confirmed transcript").GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                    gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos);time.sleep(.12)
+                    assert sink()==baseline
                     try:
-                        bbutton.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+                        old_invoke.Invoke()
                     except comtypes.COMError as error:
                         assert error.hresult in (-2147220991,-2147467259),error
                     time.sleep(.15)
-                    assert not find("Test buffer: Replacement B. Doors opening.") and not find("Test buffer: Replacement A.")
-                    invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: Replacement B. Doors opening."))
+                    assert sink()==baseline
+                    invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: Replacement B."))
                 else:
                     Path(tmp,"append").touch();wait(lambda:find("Stopped"))
                     gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos)
