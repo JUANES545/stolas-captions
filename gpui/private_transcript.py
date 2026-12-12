@@ -54,6 +54,8 @@ def verify(exe, out, desktop):
             if copying:
                 env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
                 env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
+            if os.environ.get("STOLAS_FIXTURE_VIEW")=="copy-cancel":
+                env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
             if static:
                 folder=Path(tmp)/"StolasCaptions";folder.mkdir()
                 (folder/"indicator.txt").write_text("false auto")
@@ -168,7 +170,7 @@ def verify(exe, out, desktop):
                 data["original_preserved"]=True
                 data["error_survived_stop"]=scenario=="issue-after"
                 return
-            if scenario in ("reading-before","reading-after","reading-unicode","reading-192","copy-history"):
+            if scenario in ("reading-before","reading-after","reading-unicode","reading-192","copy-history","copy-cancel"):
                 wait(lambda:find("Waiting for tail"),25)
                 invoke("Select sample range")
                 editor=wait(lambda:find("Confirmed transcript"))
@@ -197,6 +199,12 @@ def verify(exe, out, desktop):
                 data["latest_in_editor"]=old.CurrentBoundingRectangle.top < editor.CurrentBoundingRectangle.bottom
                 expected=scenario!="reading-before"
                 assert data["latest_in_editor"] != expected
+                if scenario=="copy-cancel":
+                    old.SetFocus();key(W.VK_F6) # This fixture dispatches Shift+Enter, not bare Enter.
+                    Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                    invoke("Copy latest");wait(lambda:find("Test buffer: Buffered final."))
+                    data["modified_gesture_did_not_pin_old_latest"]=True
+                    return
                 if scenario=="copy-history":
                     assert hover is not None
                     def receipt(s):wait(lambda:find("Test buffer: "+s))
@@ -221,8 +229,10 @@ def verify(exe, out, desktop):
                 data["compact_has_editor"]=bool(find("Confirmed transcript"))
                 assert data["compact_has_editor"]==expected
                 image_of(hwnd).save(out/"reading-699.png")
+                if expected:wait(lambda:find("Open accessible transcript")).SetFocus()
                 width(700)
                 if not expected:return
+                wait(lambda:find("Reading view").CurrentHasKeyboardFocus)
                 editor=wait(lambda:find("Confirmed transcript"))
                 tp=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
                 chosen="255. Palabras de prueba."
@@ -237,6 +247,10 @@ def verify(exe, out, desktop):
                 h=wait(native);ed=gui.GetDlgItem(h,101)
                 nt=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
                 assert nt.GetSelection().GetElement(0).GetText(-1)==chosen
+                first=gui.SendMessage(ed,0xce,0,0) # EM_GETFIRSTVISIBLELINE, then its full UTF-16 position
+                native_top=gui.SendMessage(ed,0xbb,first,0)
+                data["native_top_utf16"]=native_top
+                assert native_top>65535, native_top
                 if scenario=="reading-unicode":
                     doc=nt.DocumentRange.GetText(-1).replace("\r\n","\r")
                     cp=len(doc[:doc.index("Cafe\u0301 🚆")+3].encode("utf-16-le"))//2
@@ -293,12 +307,17 @@ def verify(exe, out, desktop):
                     invoke("Clear");Path(tmp,"append").touch();wait(lambda:find("Stopped"))
                     gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos);time.sleep(.12)
                     assert not find("Copy latest paragraph 2") and not find("Test buffer: "+second)
+                    invoke("Start");wait(lambda:find("Stopped") and find("Copy latest paragraph 2"))
+                    # The new generation must actually expose another row at the old index.
+                    new_b=find("Copy latest paragraph 2")
+                    assert new_b and "Replacement B." in find("Confirmed transcript").GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
                     try:
                         bbutton.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
                     except comtypes.COMError as error:
                         assert error.hresult in (-2147220991,-2147467259),error
                     time.sleep(.15)
-                    assert not find("Test buffer: Doors opening.")
+                    assert not find("Test buffer: Replacement B. Doors opening.") and not find("Test buffer: Replacement A.")
+                    invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: Replacement B. Doors opening."))
                 else:
                     Path(tmp,"append").touch();wait(lambda:find("Stopped"))
                     gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos)

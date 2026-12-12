@@ -1,12 +1,19 @@
 use anyhow::{Result, ensure};
 use std::{cell::Cell, ptr::null_mut, rc::Rc};
+use windows::{
+    Win32::UI::{
+        Accessibility::AccessibleObjectFromWindow,
+        Controls::RichEdit::{EM_EXLINEFROMCHAR, ITextDocument, tomSelStartActive},
+    },
+    core::Interface,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject},
     UI::{
         Controls::{
-            EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINEFROMCHAR, EM_LINEINDEX, EM_LINESCROLL,
-            EM_REPLACESEL, EM_SETLIMITTEXT, EM_SETSEL,
+            EM_GETFIRSTVISIBLELINE, EM_GETSEL, EM_LINEINDEX, EM_LINESCROLL, EM_REPLACESEL,
+            EM_SETLIMITTEXT, EM_SETSEL,
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
@@ -25,6 +32,7 @@ pub struct Position {
     pub start: usize,
     pub end: usize,
     pub top: usize,
+    pub reversed: bool,
 }
 
 impl Position {
@@ -64,7 +72,19 @@ impl Position {
         if self.start == self.end {
             result.end = result.start;
         }
+        result.reversed = self.reversed && result.start != result.end;
         result
+    }
+
+    fn select(&self, edit: HWND) {
+        let (anchor, active) = if self.reversed {
+            (self.end, self.start)
+        } else {
+            (self.start, self.end)
+        };
+        unsafe {
+            SendMessageW(edit, EM_SETSEL, anchor, active as isize);
+        }
     }
 
     fn read(edit: HWND) -> Self {
@@ -78,10 +98,26 @@ impl Position {
             );
             let first = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
             let top = SendMessageW(edit, EM_LINEINDEX, first as usize, 0).max(0);
+            // EM_GETSEL sorts the range. Ask this reader's own TOM selection which end is active.
+            let mut raw = null_mut();
+            let reversed = start != end
+                && AccessibleObjectFromWindow(
+                    windows::Win32::Foundation::HWND(edit),
+                    0xfffffff0,
+                    &ITextDocument::IID,
+                    &mut raw,
+                )
+                .is_ok()
+                && !raw.is_null()
+                && ITextDocument::from_raw(raw)
+                    .GetSelection()
+                    .and_then(|sel| sel.GetFlags())
+                    .is_ok_and(|flags| flags & tomSelStartActive.0 != 0);
             Self {
                 start: start as usize,
                 end: end as usize,
                 top: top as usize,
+                reversed,
             }
         }
     }
@@ -253,8 +289,8 @@ impl Reader {
                 MoveWindow(edit, 0, 0, r.right, r.bottom, 1);
                 ShowWindow(h, SW_SHOW);
                 windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus(edit);
-                SendMessageW(edit, EM_SETSEL, position.start, position.end as isize);
-                let top = SendMessageW(edit, EM_LINEFROMCHAR, position.top, 0);
+                position.select(edit);
+                let top = SendMessageW(edit, EM_EXLINEFROMCHAR, 0, position.top as isize);
                 SendMessageW(
                     edit,
                     EM_LINESCROLL,
@@ -293,13 +329,12 @@ impl Reader {
             let length =
                 || SendMessageW(h, EM_GETTEXTLENGTHEX, (&raw const query) as usize, 0) as usize;
             let end = length();
-            let (mut a, mut b) = (0u32, 0u32);
-            SendMessageW(h, EM_GETSEL, (&raw mut a) as usize, (&raw mut b) as isize);
+            let selection = Position::read(h);
             let first = SendMessageW(h, EM_GETFIRSTVISIBLELINE, 0, 0);
             let words = wide(&s.replace("\r\n", "\n").replace('\n', "\r"));
             SendMessageW(h, EM_SETSEL, end, end as isize);
             SendMessageW(h, EM_REPLACESEL, 0, words.as_ptr() as isize);
-            SendMessageW(h, EM_SETSEL, a as usize, b as isize);
+            selection.select(h);
             SendMessageW(
                 h,
                 EM_LINESCROLL,

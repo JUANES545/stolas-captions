@@ -81,6 +81,8 @@ pub struct Transcript {
     paragraph_focus: std::cell::RefCell<std::collections::BTreeMap<usize, FocusHandle>>,
     copy_epoch: u64,
     press: Option<(u64, usize, Range<usize>, ParagraphAction)>,
+    press_focus: Option<FocusHandle>,
+    press_was_active: bool,
     field_origin: Option<gpui_kit::Point<Pixels>>,
     _watch: Subscription,
     _focused_copy: Subscription,
@@ -398,7 +400,15 @@ impl Transcript {
                 cx.stop_propagation();
                 w.defer(cx, |w, cx| {
                     w.dispatch_keystroke(
-                        Keystroke::parse("ctrl-c").expect("fixture keystroke"),
+                        Keystroke::parse(
+                            if std::env::var("STOLAS_FIXTURE_VIEW").as_deref() == Ok("copy-cancel")
+                            {
+                                "shift-enter"
+                            } else {
+                                "ctrl-c"
+                            },
+                        )
+                        .expect("fixture keystroke"),
                         cx,
                     );
                 });
@@ -414,7 +424,7 @@ impl Transcript {
                 return;
             }
             let _ = owner.update(cx, |s: &mut Self, cx| {
-                if s.page != Page::Read {
+                if s.page != Page::Read || s.narrow && !s.reading {
                     return;
                 }
                 let i = s
@@ -549,6 +559,8 @@ impl Transcript {
             paragraph_focus: Default::default(),
             copy_epoch: 0,
             press: None,
+            press_focus: None,
+            press_was_active: false,
             field_origin: None,
             _watch: watch,
             _focused_copy: focused_copy,
@@ -856,13 +868,35 @@ impl Transcript {
                     Update::Draft("El tren".into(), Language::Spanish),
                 );
                 std::thread::sleep(Duration::from_millis(450));
+                let replacement = std::env::var("STOLAS_FIXTURE_VIEW").as_deref()
+                    == Ok("copy-clear")
+                    && std::env::var_os("STOLAS_FIXTURE_APPEND")
+                        .is_some_and(|p| std::path::Path::new(&p).is_file());
                 emit(
                     Some(epoch),
-                    Update::Text("El tren llegó.".into(), true, Language::Spanish),
+                    Update::Text(
+                        if replacement {
+                            "Replacement A."
+                        } else {
+                            "El tren llegó."
+                        }
+                        .into(),
+                        true,
+                        Language::Spanish,
+                    ),
                 );
                 emit(
                     Some(epoch),
-                    Update::Text("Next stop: Central.".into(), true, Language::English),
+                    Update::Text(
+                        if replacement {
+                            "Replacement B."
+                        } else {
+                            "Next stop: Central."
+                        }
+                        .into(),
+                        true,
+                        Language::English,
+                    ),
                 );
                 #[cfg(feature = "fixtures")]
                 if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_APPEND") {
@@ -1307,9 +1341,11 @@ impl Transcript {
         let range = self.paragraphs[i].clone();
         let snap = range.clone();
         div()
-            .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, _, _| {
+            .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                 if e.button == MouseButton::Left {
                     s.press = Some((epoch, i, snap.clone(), kind));
+                    s.press_focus = w.focused(cx);
+                    s.press_was_active = w.is_window_active();
                 }
             }))
             .on_mouse_up_out(
@@ -1324,19 +1360,37 @@ impl Transcript {
                     }
                 }),
             )
-            .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, _, _| {
-                if matches!(e.keystroke.key.as_str(), "enter" | "space")
-                    && !e.is_held
+            .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
+                if e.keystroke.modifiers.modified()
+                    || !matches!(e.keystroke.key.as_str(), "enter" | "space")
+                {
+                    if s.press.take().is_some() {
+                        cx.notify();
+                    }
+                } else if !e.is_held
                     && let Some(r) = s.paragraphs.get(i)
                 {
                     s.press = Some((epoch, i, r.clone(), kind));
+                    s.press_focus = w.focused(cx);
+                    s.press_was_active = w.is_window_active();
+                }
+            }))
+            .capture_key_up(cx.listener(move |s, e: &KeyUpEvent, _, cx| {
+                if (e.keystroke.modifiers.modified()
+                    || !matches!(e.keystroke.key.as_str(), "enter" | "space"))
+                    && s.press.take().is_some()
+                {
+                    cx.notify();
                 }
             }))
             .child(button.on_click(cx.listener(move |s, _, w, cx| {
                 let selected = match s.press.take() {
-                    Some((g, index, r, k)) if (g, index, k) == (epoch, i, kind) => r,
-                    Some(_) => return,
-                    None => range.clone(),
+                    Some((g, index, r, k))
+                        if (g, index, k) == (epoch, i, kind) && s.press_focus == w.focused(cx) =>
+                    {
+                        r
+                    }
+                    _ => return,
                 };
                 if s.copy_epoch == epoch
                     && Arc::ptr_eq(&cut, &s.boundary)
@@ -1351,7 +1405,7 @@ impl Transcript {
     }
 
     fn editor(
-        &self,
+        &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> (impl IntoElement + use<>, Option<Div>) {
@@ -1429,9 +1483,7 @@ impl Transcript {
                 rows.push(i);
             }
         }
-        self.paragraph_focus
-            .borrow_mut()
-            .retain(|i, _| rows.contains(i));
+        let mut rendered = Vec::new();
         let mut occupied = Vec::<Pixels>::new();
         for i in rows {
             let state = self.edit.read(cx);
@@ -1462,9 +1514,17 @@ impl Transcript {
                 || (held_tool.is_none()
                     && latest == Some(i)
                     && y.is_none_or(|v| occupied.iter().any(|a| (*a - v).abs() < px(32.))));
-            if y.is_none() && !tool {
+            if !tool && y.is_none_or(|v| occupied.iter().any(|a| (*a - v).abs() < px(32.))) {
                 continue;
             }
+            rendered.push((
+                i,
+                if tool {
+                    ParagraphAction::Latest
+                } else {
+                    ParagraphAction::Row
+                },
+            ));
             let label = if tool {
                 "Copy latest".into()
             } else if latest == Some(i) {
@@ -1502,9 +1562,6 @@ impl Transcript {
                     cx,
                 ));
             } else if let Some(y) = y {
-                if occupied.iter().any(|a| (*a - y).abs() < px(32.)) {
-                    continue;
-                }
                 occupied.push(y);
                 field = field.child(
                     self.paragraph_action(i, ParagraphAction::Row, button.w(px(32.)), cx)
@@ -1514,40 +1571,45 @@ impl Transcript {
                 );
             }
         }
+        self.paragraph_focus
+            .borrow_mut()
+            .retain(|i, _| rendered.iter().any(|(n, _)| i == n));
+        if self.press.as_ref().is_some_and(|(_, i, _, kind)| {
+            *kind != ParagraphAction::Caret && !rendered.contains(&(*i, *kind))
+        }) {
+            self.press = None;
+        }
         let owner = cx.weak_entity();
-        (field
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |field_bounds, (), _, cx| {
-                        // Textarea finalizes soft-wrap geometry during prepaint, after the parent rendered.
-                        cx.defer(move |cx| {
-                            let _ = owner.update(cx, |s, cx| {
-                                let moved = s.field_origin.replace(field_bounds.origin)
-                                    != Some(field_bounds.origin);
-                                if moved
-                                    || measured
-                                        .iter()
-                                        .any(|(row, old)| s.edit.read(cx).row_bounds(*row) != *old)
-                                {
-                                    cx.notify();
-                                }
-                            });
-                        });
-                    },
-                ),
-                latest_tool,
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_0(),)
+        let geometry = canvas(
+            |_, _, _| (),
+            move |field_bounds, (), _, cx| {
+                // Textarea finalizes soft-wrap geometry during prepaint, after the parent rendered.
+                cx.defer(move |cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        let moved = s.field_origin.replace(field_bounds.origin)
+                            != Some(field_bounds.origin);
+                        if moved
+                            || measured
+                                .iter()
+                                .any(|(row, old)| s.edit.read(cx).row_bounds(*row) != *old)
+                        {
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0();
+        (field.child(geometry), latest_tool)
     }
 }
 
 impl Transcript {
     fn home_view(
-        &self,
+        &mut self,
         mut root: Div,
         heading: Div,
         rail: Hsla,
@@ -1977,6 +2039,7 @@ impl Transcript {
                         start: range.start,
                         end: range.end,
                         top,
+                        reversed: state.is_selection_reversed(),
                     }
                     .convert(&text, true);
                     let Some(exit) =
@@ -2000,8 +2063,14 @@ impl Transcript {
                                     s.edit.update(cx, |state, cx| {
                                         let target = left.convert(&state.text().to_string(), false);
                                         let offset = state.scroll_offset();
-                                        if (entered.start, entered.end) != (left.start, left.end) {
-                                            state.set_selected_range(target.start..target.end, cx);
+                                        if (entered.start, entered.end, entered.reversed)
+                                            != (left.start, left.end, left.reversed)
+                                        {
+                                            state.set_selected_range_with_direction(
+                                                target.start..target.end,
+                                                target.reversed,
+                                                cx,
+                                            );
                                         }
                                         if entered.top != left.top {
                                             Self::scroll_to_byte(state, target.top, cx);
@@ -2054,6 +2123,14 @@ impl Render for Transcript {
         }
         let active = self.receiver.is_some();
         let narrow = f32::from(window.viewport_size().width) < 700.;
+        if self.press.is_some()
+            && (self.page != Page::Read
+                || self.press_focus != window.focused(cx)
+                || self.press_was_active && !window.is_window_active()
+                || narrow && !self.reading && self.narrow == narrow)
+        {
+            self.press = None;
+        }
         if self.narrow != narrow {
             let reading_task =
                 self.page == Page::Read && self.reading_group.contains_focused(window, cx);
@@ -2067,6 +2144,10 @@ impl Render for Transcript {
                 self.auto_reading = true;
                 self.reading = true;
             } else if !narrow && self.auto_reading {
+                if self.reader_focus.is_focused(window) {
+                    let focus = self.read_focus.clone();
+                    window.on_next_frame(move |w, cx| focus.focus(w, cx));
+                }
                 self.reading = false;
                 self.auto_reading = false;
             }
