@@ -50,8 +50,13 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
     find("Settings").SetFocus()
     before = transcript()
     assert not find("Review dictation (2)")
+    def transport_positions():
+        return [(find(name).CurrentBoundingRectangle.left, find(name).CurrentBoundingRectangle.top)
+                for name in ("Start", "Stop")]
+    positions = transport_positions()
     Path(tmp, "enqueue").touch()
     wait(lambda: find("Review dictation (2)"))
+    assert transport_positions() == positions, "Pending review moved Start or Stop"
     assert not preview(a)
     key(W.VK_RETURN)
     wait(lambda: find("Dictation"))  # Enqueuing did not steal keyboard operation.
@@ -114,6 +119,14 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
     for width in (610, 1000):
         gui.SetWindowPos(hwnd, 0, 0, 0, width, 630, W.SWP_NOACTIVATE | W.SWP_NOZORDER | W.SWP_NOMOVE)
         wait(lambda: find("Review dictation (1)"))
+        if width == 610:
+            if not find("Capture controls"):
+                wait(lambda: find("Reading view"))
+                invoke("Reading view")
+            wait(lambda: find("Capture controls") and find("Confirmed transcript"))
+            assert find("Review dictation (1)")
+            image_of(hwnd).save(out/"reading-compact-pending.png")
+            invoke("Capture controls")
     invoke("Review dictation (1)")
     wait(lambda: find("Final text not sent"))
     invoke("Discard fragment")

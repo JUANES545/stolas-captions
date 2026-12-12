@@ -1737,6 +1737,7 @@ impl Transcript {
                     .items_end()
                     .child(img(self.logo.clone()).size(px(50.)))
                     .child(format!("Version {}", env!("CARGO_PKG_VERSION")));
+        let rail_controls = rail_controls.children((!self.reading).then(|| self.recovery_link(cx)).flatten());
         let toggle = Button::new("reading")
             .track_focus(&self.read_focus)
             .label(if self.reading {
@@ -1840,6 +1841,7 @@ impl Transcript {
                             )
                             .on_click(cx.listener(|s, _, w, cx| s.clear(w, cx))),
                     )
+                    .children(self.reading.then(|| self.recovery_link(cx)).flatten())
                     .child(div().flex_1())
                     .child(Self::action(
                         cx,
@@ -2292,9 +2294,6 @@ impl Render for Transcript {
         let status = self.status.clone();
         match self.page {
             Page::Read => {
-                if let Some(button) = self.recovery_link(cx) {
-                    root = root.child(div().flex().justify_end().child(button));
-                }
                 root = self.home_view(
                     root,
                     heading.take().unwrap(),
