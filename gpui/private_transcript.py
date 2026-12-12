@@ -119,15 +119,18 @@ def verify(exe, out, desktop):
                 saved=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
                 wait(saved.is_file);wait(lambda:find("Start"))
                 before=saved.read_bytes()
-                invoke("Station replay");tile=wait(lambda:find("Entire PC audio"));invoke("Start synthetic dictation")
+                invoke("Station replay");tile=wait(lambda:find("Entire PC audio"))
+                stale=tile.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern)
+                invoke("Start synthetic dictation")
                 wait(lambda:find("Dictation input open"))
                 assert not tile.CurrentIsEnabled and not find("Station replay").CurrentIsEnabled
-                try:tile.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+                try:stale.Invoke()
                 except comtypes.COMError as err:
-                    if err.hresult!=-2147220992:raise
+                    if err.hresult not in (-2147220992,-2147220991):raise
                 invoke("Dispatch stale selection");time.sleep(.15)
                 assert find("Dictation input open") and find("Entire PC audio") and saved.read_bytes()==before
-                invoke("Back");assert find("Station replay") and find("Stop").CurrentIsEnabled
+                invoke("Back");wait(lambda:find("Stop") and find("Stop").CurrentIsEnabled)
+                assert find("Station replay")
                 (Path(tmp)/"append").touch();wait(lambda:find("Stopped"))
                 data["stale_source"]="dedicated fixture start in picker; stale UIA and direct dispatch did not change saved scope or transport"
                 return

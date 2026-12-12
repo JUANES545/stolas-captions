@@ -989,6 +989,27 @@ mod tests {
                 )
             };
             let insert = |chunk: &str| flush(source.stage(chunk, false)?);
+            if mode == "other-editor" {
+                let fragment = source.stage("Do not write here", false)?;
+                let original = editor_ranges(&uia, &el)?.0;
+                let before = original.GetText(-1)?;
+                let root = uia.ElementFromHandle(windows::Win32::Foundation::HWND(focus.top))?;
+                let nodes = root.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
+                let other = (0..nodes.Length()?).filter_map(|i| nodes.GetElement(i).ok())
+                    .find(|e| e.CurrentName().is_ok_and(|s| s.to_string()=="Other editor"))
+                    .context("Missing second synthetic editor")?;
+                let value: IUIAutomationValuePattern = other.GetCurrentPatternAs(UIA_ValuePatternId)?;
+                other.SetFocus()?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while !other.CurrentHasKeyboardFocus()?.as_bool() {
+                    ensure!(std::time::Instant::now()<until, "Second editor did not receive focus");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                ensure!(flush(fragment).unwrap_err().to_string()==super::super::UNSENT);
+                ensure!(original.GetText(-1)?==before && value.CurrentValue()?.to_string()=="Keep C");
+                ensure!(source.recovery_head().is_some_and(|h|h.kind==super::super::RecoveryKind::NotSent));
+                return Ok("Focus moved from B to C; B and C remained unchanged, final retained as not sent.".into());
+            }
             if mode == "live-toggle" {
                 let edge = |down| {
                     send(
