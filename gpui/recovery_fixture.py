@@ -27,6 +27,7 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
         wait(lambda: find("Review dictation (1)"))
         assert not preview(draft)
         invoke("Settings")
+        wait(lambda: find("Dictation"))
         invoke("Review dictation (1)")
         wait(lambda: preview(draft))
         wait(lambda: find("Add partial draft to Transcript"))
@@ -64,6 +65,7 @@ def verify(scenario, tmp, out, hwnd, find, wait, invoke, key, mod, gui, W, image
     wait(lambda: find("Confirmed transcript"))
     if scenario == "declined-append":
         invoke("Settings")
+        wait(lambda: find("Dictation"))
         invoke("Review dictation (2)")
         Path(tmp, "refuse-append").touch()
         invoke("Add to Transcript")
