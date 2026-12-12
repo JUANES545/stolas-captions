@@ -153,6 +153,12 @@ impl Appearance {
             self.worker = Some((
                 pair,
                 Worker::new(path, pair, move || {
+                    #[cfg(feature = "fixtures")]
+                    if std::env::args().any(|a| a == "--fixture")
+                        && let Some(file)=std::env::var_os("STOLAS_FIXTURE_DELAY_TRANSLATION_NOTICE") {
+                        std::fs::write(file,b"queued").expect("private worker receipt");
+                        return;
+                    }
                     let _ = wake.try_send(());
                 })?,
             ));

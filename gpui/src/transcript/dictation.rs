@@ -156,8 +156,8 @@ impl Dictation {
                             };
                             let (requested, notes) = d.source.events();
                             let run = requested && d.armed && s.receiver.is_none();
-                            if let Some(note) = notes.last() {
-                                s.record_dictation_issue(note);
+                            for note in notes {
+                                s.record_dictation_issue(&note);
                             }
                             if run {
                                 s.start_mode(true, window, cx);

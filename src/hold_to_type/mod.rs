@@ -497,7 +497,7 @@ impl Source {
     pub(crate) fn report_confirmed_delivery(&self) {
         self.0.lock().unwrap().report_confirmed_delivery = true;
     }
-    fn note(&self, message: String) {
+    pub(crate) fn note(&self, message: String) {
         let mut s = self.0.lock().unwrap();
         s.notes.push(message);
         if let Some(n) = &s.notify {
@@ -635,7 +635,8 @@ impl Source {
         });
         s.level = level;
         let notify = if fed { s.level_listener.clone() } else { None };
-        let notes = std::mem::take(&mut s.notes);
+        // The GPUI observer consumes notes in receipt order, not through the audio mailbox.
+        let notes = if s.report_confirmed_delivery { Vec::new() } else { std::mem::take(&mut s.notes) };
         drop(s);
         if let Some(notify) = notify {
             notify(level);

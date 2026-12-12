@@ -23,6 +23,7 @@ use std::{
 use {crate::engine::Language, std::time::Duration};
 
 type Message = (Option<u64>, Update);
+const MAILBOX_FULL: &str = "Transcript updates backed up. Capture stopped after draining buffered audio.";
 mod dictation;
 mod mailbox;
 mod record_key;
@@ -105,6 +106,7 @@ pub struct Transcript {
     transport: Transport,
     translation_issue: bool,
     dictation_issue: Option<&'static str>,
+    dismissed_fragment: Option<u64>,
     fixture: bool,
     copied: String,
     copy_feedback: Option<(Range<usize>, Task<()>)>,
@@ -363,10 +365,7 @@ impl Transcript {
         self.dictation_issue = Some(match note {
             DRAFT_STOPPED => DRAFT_STOPPED,
             DRAFT_WRITTEN => DRAFT_WRITTEN,
-            PARTIAL => PARTIAL,
-            RECOVERY_FULL => RECOVERY_FULL,
-            UNCERTAIN => UNCERTAIN,
-            UNSENT => UNSENT,
+            PARTIAL | RECOVERY_FULL | UNCERTAIN | UNSENT => return,
             message if message.ends_with("Protected editor; nothing captured.") => {
                 "Protected editor. Choose an editable, non-password field."
             }
@@ -580,6 +579,7 @@ impl Transcript {
             transport: Transport::Idle,
             translation_issue: false,
             dictation_issue: None,
+            dismissed_fragment: None,
             fixture,
             copied: String::new(),
             copy_feedback: None,
@@ -621,6 +621,10 @@ impl Transcript {
                                 }
                             }
                             source.fixture_uncertain("Review marker A");
+                            if std::env::var("STOLAS_FIXTURE_VIEW").as_deref()==Ok("notice-order") {
+                                source.note(crate::hold_to_type::DELIVERY_CONFIRMED.into());
+                                return;
+                            }
                             source.fixture_unsent(&format!("{}Review marker B", "Bilingual text 👩‍💻. ".repeat(18))).expect("fixture B");
                         });
                     }
@@ -842,7 +846,7 @@ impl Transcript {
                         }
                     }
                     let result = if stop.load(Ordering::Acquire) {
-                        Err(anyhow::anyhow!("UI saturation stopped capture"))
+                        Err(anyhow::anyhow!(MAILBOX_FULL))
                     } else {
                         Ok(())
                     };
@@ -899,7 +903,8 @@ impl Transcript {
                     ),
                 );
                 #[cfg(feature = "fixtures")]
-                if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_APPEND") {
+                if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_APPEND")
+                    && (dedicated || std::env::var("STOLAS_FIXTURE_VIEW").as_deref()!=Ok("source-race")) {
                     let start = std::time::Instant::now();
                     while !std::path::Path::new(&gate).exists()
                         && start.elapsed() < Duration::from_secs(30)
@@ -957,7 +962,10 @@ impl Transcript {
                     stop.clone(),
                     input.clone(),
                     spoken,
-                    &emit,
+                    &|epoch, event| match event {
+                        Update::Delivery(note) => input.note(note),
+                        event => emit(epoch, event),
+                    },
                 );
                 input.seal(result.is_err());
                 result
@@ -965,7 +973,7 @@ impl Transcript {
             let result = result.and_then(|_| {
                 anyhow::ensure!(
                     !saturated.load(Ordering::Acquire),
-                    "Transcript updates backed up. Capture stopped after draining buffered audio."
+                    MAILBOX_FULL
                 );
                 Ok(())
             });
@@ -1079,8 +1087,7 @@ impl Transcript {
                     self.status = if error
                         .to_string()
                         .starts_with("Capture stopped at the buffer limit")
-                        || error.to_string() == "Transcript updates backed up. Capture stopped after draining buffered audio."
-                        || error.to_string() == "UI saturation stopped capture"
+                        || error.to_string() == MAILBOX_FULL
                     {
                         "Capture stopped at the buffer limit. Buffered audio was processed."
                     } else {
@@ -1091,7 +1098,9 @@ impl Transcript {
                 if self.closing {
                     if self.dictation.as_ref().and_then(|d| d.source.recovery_head()).is_some()
                     {
-                        self.pending_exit();
+                        if self.page != Page::Recovery || self.dictation.as_ref().is_none_or(|d| d.review.is_none()) {
+                            self.pending_exit();
+                        }
                     } else {
                         window.remove_window();
                     }
@@ -1291,6 +1300,9 @@ impl Transcript {
             .min(self.choices.len().saturating_sub(1) / 3);
     }
     fn choose(&mut self, source: AudioSource, cx: &mut Context<Self>) {
+        if self.receiver.is_some() || self.page != Page::Sources {
+            return;
+        }
         if !source.window_present() {
             self.refresh();
             self.status = "Window closed. Choose a source.".into();
@@ -1718,16 +1730,13 @@ impl Transcript {
                     .gap_1()
                     .child("Dictate to another editor")
                     .child(d.state_label(self.source.is_some()))
-            }))
-            .child(div().flex_1())
-            .child(
-                div()
+            }));
+        let footer = || div()
                     .flex()
                     .gap_2()
                     .items_end()
                     .child(img(self.logo.clone()).size(px(50.)))
-                    .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
-            );
+                    .child(format!("Version {}", env!("CARGO_PKG_VERSION")));
         let toggle = Button::new("reading")
             .track_focus(&self.read_focus)
             .label(if self.reading {
@@ -1872,7 +1881,8 @@ impl Transcript {
                                 s.read_focus.focus(w, cx);
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .child(footer()),
             );
         } else {
             root = root.child(
@@ -1883,6 +1893,7 @@ impl Transcript {
                     .gap_4()
                     .child(
                         rail_controls
+                            .child(div().flex_1()).child(footer())
                             .w(px(228.))
                             .id("source-controls")
                             .min_h_0()
@@ -2168,6 +2179,11 @@ impl Render for Transcript {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
         root = root.on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+            #[cfg(feature = "fixtures")]
+            if s.fixture && s.page == Page::Sources && std::env::var("STOLAS_FIXTURE_VIEW").as_deref()==Ok("source-race") {
+                if e.keystroke.key=="f9" { s.start_mode(true,w,cx); }
+                if e.keystroke.key=="f10" { s.choose(AudioSource::EntirePc,cx); }
+            }
             if e.keystroke.key == "escape" && s.page != Page::Read {
                 if s.page == Page::Dictation
                     && let Some(d) = &mut s.dictation
@@ -2300,6 +2316,7 @@ impl Render for Transcript {
                     ))
                     .child(
                         Button::new("pc")
+                            .disabled(active)
                             .label("Entire PC audio")
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.choose(AudioSource::EntirePc, cx);
@@ -2324,6 +2341,7 @@ impl Render for Transcript {
                             .child(crate::previews::card(t.clone(), self.thumbnails[i].clone()))
                             .child(
                                 Button::new(("source", t.hwnd() as usize))
+                                    .disabled(active)
                                     .label(t.to_string())
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         let source = AudioSource::Window(t.clone());
@@ -2596,15 +2614,16 @@ impl Render for Transcript {
                     .child(label),
             );
         }
+        use gpui_kit::component::live_region::LiveRegion;
         if self.translation_issue {
             root = root.child(div().flex().items_center().gap_2()
-                .child("Translation unavailable. Check the local language models, then retry in Settings.")
+                .child(LiveRegion::new("translation-problem","Translation unavailable. Check the local language models, then retry in Settings."))
                 .child(Self::action(cx,"dismiss-translation","Dismiss translation issue",true,|s,_,_| {
                     s.translation_issue=false; Ok(())
                 })));
         }
         if let Some(message) = self.dictation_issue {
-            root = root.child(div().flex().items_center().gap_2().child(message).child(
+            root = root.child(div().flex().items_center().gap_2().child(LiveRegion::new("dictation-problem",message)).child(
                 Self::action(
                     cx,
                     "dismiss-dictation",
@@ -2616,6 +2635,14 @@ impl Render for Transcript {
                     },
                 ),
             ));
+        }
+        if let Some(head) = self.dictation.as_ref().and_then(|d| d.source.recovery_head())
+            && self.dismissed_fragment != Some(head.id) && self.page != Page::Recovery {
+            root = root.child(div().flex().items_center().gap_2()
+                .child(LiveRegion::new("recovery-problem",head.warning()))
+                .child(Self::action(cx,"dismiss-recovery","Dismiss recovery notice",true,move |s,_,_| {
+                    s.dismissed_fragment=Some(head.id); Ok(())
+                })));
         }
         if !status.is_empty() {
             root = root.child(

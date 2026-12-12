@@ -62,6 +62,11 @@ def verify(exe, out, desktop):
             recovery=os.environ.get("STOLAS_FIXTURE_VIEW") in ("recovery","declined-append","partial-review")
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
             if arm_mode=="transport":env["STOLAS_FIXTURE_TRANSPORT"]=str(Path(tmp)/"transport")
+            if arm_mode=="source-race":env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
+            if arm_mode=="queued-error":env["STOLAS_FIXTURE_DELAY_TRANSLATION_NOTICE"]=str(Path(tmp)/"queued")
+            if arm_mode=="notice-order":
+                env["STOLAS_FIXTURE_RECOVERY"]="1"
+                env["STOLAS_FIXTURE_ENQUEUE"]=str(Path(tmp)/"enqueue")
             if arm_mode in ("record-save","recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
             if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
             if arm_mode in ("burst","high-water"):env["STOLAS_FIXTURE_BURST"]="1"
@@ -72,8 +77,8 @@ def verify(exe, out, desktop):
             if recovery and arm_mode!="partial-review":env["STOLAS_FIXTURE_ENQUEUE"]=str(Path(tmp)/"enqueue")
             if arm_mode=="partial-review":env["STOLAS_FIXTURE_PARTIAL"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
-            if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save","languages")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
-            if picker or queue:
+            if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save","languages","source-race")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            if picker or queue or arm_mode=="source-race":
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
                 for title in ("ZZ Alpha","ZZ Bravo"):
@@ -109,6 +114,33 @@ def verify(exe, out, desktop):
             def key(vk):
                 gui.PostMessage(hwnd,W.WM_KEYDOWN,vk,1)
                 gui.PostMessage(hwnd,W.WM_KEYUP,vk,0xc0000001)
+            if scenario=="source-race":
+                wait(lambda:find("Stopped"));invoke("Sample playback");invoke("Station replay")
+                saved=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
+                before=saved.read_bytes()
+                invoke("Station replay");tile=wait(lambda:find("Entire PC audio"));key(W.VK_F9)
+                wait(lambda:find("Dictation input open"))
+                assert not tile.CurrentIsEnabled and not find("Station replay").CurrentIsEnabled
+                try:tile.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
+                except comtypes.COMError as err:
+                    if err.hresult!=-2147220992:raise
+                key(W.VK_F10);time.sleep(.15)
+                assert find("Dictation input open") and find("Entire PC audio") and saved.read_bytes()==before
+                invoke("Back");assert find("Station replay") and find("Stop").CurrentIsEnabled
+                (Path(tmp)/"append").touch();wait(lambda:find("Stopped"))
+                data["stale_source"]="dedicated fixture start in picker; stale UIA and direct dispatch did not change saved scope or transport"
+                return
+            if scenario=="notice-order":
+                wait(lambda:find("Waiting for tail"))
+                Path(tmp,"enqueue").touch()
+                wait(lambda:find("Review dictation (1)") and find("Dismiss recovery notice"))
+                invoke("Review dictation (1)");wait(lambda:find("Review marker A"))
+                Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                assert find("Review marker A")
+                invoke("Discard fragment");wait(lambda:find("Settings"))
+                assert not find("Review dictation (1)") and not find("Dismiss recovery notice")
+                data["receipt_order"]="later confirmed final did not dismiss A; Done preserved open review; resolving A removed its notice"
+                return
             if scenario=="languages":
                 import _winapi
                 wait(lambda:find("Stopped"));invoke("Settings")
@@ -127,8 +159,9 @@ def verify(exe, out, desktop):
                 invoke("Text: #FFFFFF");invoke("Gold");invoke("Apply color");wait(lambda:find("Text: #FFD166"))
                 cfg=Path(tmp)/"StolasCaptions"/"caption-style.txt"
                 prior=cfg.read_bytes();invoke("Text: #FFD166")
-                field=find("Hex color");field.SetFocus()
-                gui.PostMessage(hwnd,W.WM_CHAR,ord("!"),1)
+                field=find("Hex color")
+                val=field.GetCurrentPattern(mod.UIA_ValuePatternId).QueryInterface(mod.IUIAutomationValuePattern)
+                val.SetValue("#invalid");wait(lambda:val.CurrentValue=="#invalid")
                 invoke("Apply color");wait(lambda:find("Enter six hexadecimal digits."))
                 assert cfg.read_bytes()==prior
                 invoke("Cancel color");wait(lambda:find("Text: #FFD166"))
@@ -150,25 +183,29 @@ def verify(exe, out, desktop):
                 invoke("Dismiss dictation issue");wait(lambda:not find("Dismiss dictation issue"))
                 data["transport"]="production update types, synthetic event sequence, original preserved"
                 return
-            if scenario in ("issue-before","issue-after"):
+            if scenario in ("issue-before","issue-after","queued-error"):
                 wait(lambda:find("Waiting for tail"),25)
                 invoke("Settings");invoke("Translation: off")
                 def translation_error():
                     tree=root.FindAll(4,uia.CreateTrueCondition())
                     return next((e.CurrentName for e in (tree.GetElement(i) for i in range(tree.Length))
                         if e.CurrentName and e.CurrentName.startswith(("Translation off:","Translation unavailable."))), None)
-                wait(translation_error);invoke("Back");wait(lambda:find("Stop"))
+                if scenario=="queued-error":
+                    wait(lambda:(Path(tmp)/"queued").is_file())
+                    assert not find("Dismiss translation issue")
+                else: wait(translation_error)
+                invoke("Back");wait(lambda:find("Stop"))
                 image_of(hwnd).save(out/"translation-error.png")
                 invoke("Stop");Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
-                assert bool(translation_error())==(scenario=="issue-after")
+                assert bool(translation_error())==(scenario!="issue-before")
                 editor=wait(lambda:find("Confirmed transcript"))
                 text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
                 assert text.endswith("Buffered final.")
                 image_of(hwnd).save(out/"error-after-stop.png")
-                if scenario=="issue-after":
+                if scenario!="issue-before":
                     invoke("Dismiss translation issue");wait(lambda:not translation_error())
                 data["original_preserved"]=True
-                data["error_survived_stop"]=scenario=="issue-after"
+                data["error_survived_stop"]=scenario!="issue-before"
                 return
             if scenario in ("reading-before","reading-after","reading-unicode","reading-192","copy-history","copy-cancel"):
                 wait(lambda:find("Waiting for tail"),25)
