@@ -79,7 +79,7 @@ def verify(exe, out, desktop):
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
             if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save","languages","source-race")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker or queue or arm_mode=="source-race":
-                twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
+                twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(1 if arm_mode=="source-race" else 2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
                 for title in ("ZZ Alpha","ZZ Bravo"):
                     extra=gui.CreateWindowEx(0,"STATIC",title,W.WS_OVERLAPPEDWINDOW,20,20,180,120,0,0,0,None)
@@ -90,7 +90,7 @@ def verify(exe, out, desktop):
                 private_exe=Path(tmp)/"languages.exe"
                 os.link(exe,private_exe)
                 exe=private_exe
-            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker or queue else "--fixture", "--cpu","--no-shortcut"]+(["--fixture-monitor"] if queue else []), desktop, job,env)
+            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker or queue else "--fixture", "--cpu","--no-shortcut"]+(["--fixture-monitor"] if queue else [])+([f"--window-pid={os.getpid()}"] if arm_mode=="source-race" else []), desktop, job,env)
             def window():
                 roots = []
                 gui.EnumWindows(lambda h, _: roots.append(h) if win32process.GetWindowThreadProcessId(h)[1] == pid and gui.IsWindowVisible(h) and gui.GetWindowText(h) == "Stolas Captions" else None, None)
@@ -117,14 +117,15 @@ def verify(exe, out, desktop):
             if scenario=="source-race":
                 wait(lambda:find("Stopped"));invoke("Sample playback");invoke("Station replay")
                 saved=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
+                wait(saved.is_file);wait(lambda:find("Start"))
                 before=saved.read_bytes()
-                invoke("Station replay");tile=wait(lambda:find("Entire PC audio"));key(W.VK_F9)
+                invoke("Station replay");tile=wait(lambda:find("Entire PC audio"));invoke("Start synthetic dictation")
                 wait(lambda:find("Dictation input open"))
                 assert not tile.CurrentIsEnabled and not find("Station replay").CurrentIsEnabled
                 try:tile.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
                 except comtypes.COMError as err:
                     if err.hresult!=-2147220992:raise
-                key(W.VK_F10);time.sleep(.15)
+                invoke("Dispatch stale selection");time.sleep(.15)
                 assert find("Dictation input open") and find("Entire PC audio") and saved.read_bytes()==before
                 invoke("Back");assert find("Station replay") and find("Stop").CurrentIsEnabled
                 (Path(tmp)/"append").touch();wait(lambda:find("Stopped"))
@@ -858,7 +859,11 @@ def verify(exe, out, desktop):
             assert not text.DocumentRange.GetText(-1)
             data["clear_after_stop"]=True
         finally:
-            win32job.TerminateJobObject(job,0);job.Close()
+            win32job.TerminateJobObject(job,0)
+            if "proc" in locals():
+                import win32event
+                assert win32event.WaitForSingleObject(proc,5000)==0
+            job.Close()
             (out/"transcript-evidence.json").write_text(json.dumps(data,indent=2),encoding="utf-8")
 
 if __name__=="__main__":

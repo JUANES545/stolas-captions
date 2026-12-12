@@ -2181,11 +2181,6 @@ impl Render for Transcript {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
         root = root.on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
-            #[cfg(feature = "fixtures")]
-            if s.fixture && s.page == Page::Sources && std::env::var("STOLAS_FIXTURE_VIEW").as_deref()==Ok("source-race") {
-                if e.keystroke.key=="f9" { s.start_mode(true,w,cx); }
-                if e.keystroke.key=="f10" { s.choose(AudioSource::EntirePc,cx); }
-            }
             if e.keystroke.key == "escape" && s.page != Page::Read {
                 if s.page == Page::Dictation
                     && let Some(d) = &mut s.dictation
@@ -2305,6 +2300,14 @@ impl Render for Transcript {
                 );
             }
             Page::Sources => {
+                #[cfg(feature = "fixtures")]
+                if self.fixture && std::env::var("STOLAS_FIXTURE_VIEW").as_deref()==Ok("source-race") {
+                    root=root.child(Self::action(cx,"race-start","Start synthetic dictation",!active,|s,w,cx| {
+                        s.start_mode(true,w,cx);Ok(())
+                    })).child(Self::action(cx,"race-stale","Dispatch stale selection",active,|s,_,cx|{
+                        s.choose(AudioSource::EntirePc,cx);Ok(())
+                    }));
+                }
                 root=root.child("Choose one window and its child processes, or all apps including notifications.");
                 root =
                     root.child(Button::new("refresh").label("Refresh windows").on_click(
