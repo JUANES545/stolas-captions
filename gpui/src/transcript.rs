@@ -1111,6 +1111,10 @@ impl Transcript {
                 && (self.page != Page::Recovery || state.text().try_slice(..end).is_ok_and(|prefix| prefix == before.slice(..)));
             if !wrote && state.text() != &before {
                 state.set_value(before.to_string(), window, cx);
+                if state.text() != &before && self.page == Page::Recovery
+                    && let Some(d) = &mut self.dictation {
+                    d.unverified_append = d.review.map(|h| h.id);
+                }
             }
             state.set_selections(selections, cx);
             if live && wrote {
@@ -1163,6 +1167,9 @@ impl Transcript {
             self.boundary.store(cut, Ordering::Release);
         }
         self.edit.update(cx, |s, cx| s.set_value("", window, cx));
+        if self.edit.read(cx).text().len() == 0 && let Some(d) = &mut self.dictation {
+            d.unverified_append = None;
+        }
         self.paragraphs.clear();
         self.copy_feedback = None;
         self.copy_epoch = self.copy_epoch.wrapping_add(1);
@@ -1757,7 +1764,8 @@ impl Transcript {
                         Button::new("clear")
                             .label("Clear")
                             .disabled(
-                                !active && self.paragraphs.is_empty() && self.draft.is_empty(),
+                                !active && self.paragraphs.is_empty() && self.draft.is_empty()
+                                    && self.dictation.as_ref().is_none_or(|d| d.unverified_append.is_none()),
                             )
                             .on_click(cx.listener(|s, _, w, cx| s.clear(w, cx))),
                     )

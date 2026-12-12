@@ -31,6 +31,7 @@ pub(super) struct Dictation {
     pub review: Option<RecoveryHead>,
     pub preview_page: usize,
     pub append_failed: bool,
+    pub unverified_append: Option<u64>,
     _notifications: Task<()>,
 }
 impl Dictation {
@@ -199,6 +200,7 @@ impl Dictation {
             review: None,
             preview_page: 0,
             append_failed: false,
+            unverified_append: None,
             _notifications: notifications,
         })
     }

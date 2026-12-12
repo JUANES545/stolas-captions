@@ -139,7 +139,10 @@ impl Transcript {
                     )),
             );
         }
-        if d.append_failed {
+        let retry = d.unverified_append != Some(head.id);
+        if !retry {
+            panel = panel.child("Append not confirmed. Inspect Transcript and clear it before retrying. Fragment kept.");
+        } else if d.append_failed {
             panel = panel.child("Transcript unchanged. Fragment kept.");
         }
         panel = panel.child(
@@ -155,7 +158,7 @@ impl Transcript {
                     } else {
                         "Add to Transcript"
                     },
-                    true,
+                    retry,
                     move |s, w, cx| s.resolve_fragment(head, true, w, cx),
                 ))
                 .child(Self::action(
@@ -180,7 +183,10 @@ impl Transcript {
         let Some(d) = &self.dictation else {
             return Ok(());
         };
-        if self.page != Page::Recovery || d.review.is_none_or(|r| r.id != head.id) {
+        if self.page != Page::Recovery
+            || d.review.is_none_or(|r| r.id != head.id)
+            || (append && d.unverified_append == Some(head.id))
+        {
             return Ok(());
         }
         let src = d.source.clone();
@@ -197,6 +203,7 @@ impl Transcript {
             Some(false) => d.append_failed = true,
             Some(true) => {
                 d.review = src.recovery_head();
+                d.unverified_append = None;
                 d.preview_page = 0;
                 d.append_failed = false;
                 if d.review.is_none() {
