@@ -1002,3 +1002,28 @@ fn recovery_preserves_both_sides_of_buffer_overflow_without_writing() -> Result<
     assert!(source.recovery_head().is_none());
     Ok(())
 }
+#[test]
+fn ui_delivery_feedback_requires_a_confirmed_nonempty_final() {
+    let source = Source::default();
+    source.report_confirmed_delivery();
+    for (provisional, receipt, text, ok) in [
+        (true, Receipt::Confirmed, "draft", true),
+        (false, Receipt::Confirmed, " ", true),
+        (false, Receipt::Attempted, "uncertain", false),
+        (false, Receipt::Confirmed, "final", true),
+    ] {
+        let result = source
+            .stage(text, provisional)
+            .unwrap()
+            .write(false, |_, r| {
+                r.set(receipt);
+                anyhow::ensure!(ok, "Synthetic rejection");
+                Ok(())
+            });
+        assert_eq!(result.is_ok(), ok);
+        assert_eq!(
+            source.events().1.contains(&DELIVERY_CONFIRMED.to_string()),
+            text == "final"
+        );
+    }
+}

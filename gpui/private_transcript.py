@@ -59,6 +59,7 @@ def verify(exe, out, desktop):
                 (folder/"indicator.txt").write_text("false auto")
             recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
+            if arm_mode=="transport":env["STOLAS_FIXTURE_TRANSPORT"]=str(Path(tmp)/"transport")
             if arm_mode in ("record-save","recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
             if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
             if arm_mode in ("burst","high-water"):env["STOLAS_FIXTURE_BURST"]="1"
@@ -66,7 +67,7 @@ def verify(exe, out, desktop):
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
-            if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save","languages")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker or queue:
                 twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
@@ -75,6 +76,10 @@ def verify(exe, out, desktop):
                     gui.ShowWindow(extra,W.SW_SHOWNOACTIVATE)
                 env["STOLAS_FIXTURE_DWM"]=str(out/"dwm.txt")
             if queue:env["STOLAS_FIXTURE_THREAD"]=tmp
+            if arm_mode=="languages":
+                private_exe=Path(tmp)/"languages.exe"
+                os.link(exe,private_exe)
+                exe=private_exe
             proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker or queue else "--fixture", "--cpu","--no-shortcut"]+(["--fixture-monitor"] if queue else []), desktop, job,env)
             def window():
                 roots = []
@@ -99,6 +104,67 @@ def verify(exe, out, desktop):
             def key(vk):
                 gui.PostMessage(hwnd,W.WM_KEYDOWN,vk,1)
                 gui.PostMessage(hwnd,W.WM_KEYUP,vk,0xc0000001)
+            if scenario=="languages":
+                import _winapi
+                wait(lambda:find("Stopped"));invoke("Settings")
+                invoke("Spoken language: Auto");wait(lambda:find("Spoken language: Spanish"))
+                assert not find("Target: ES").CurrentIsEnabled and not find("Below").CurrentIsEnabled
+                invoke("Translation: off");wait(lambda:find("Retry translation"))
+                runtime=Path(os.environ["STOLAS_TEST_TRANSLATION"]).resolve(strict=True)
+                _winapi.CreateJunction(str(runtime),str(Path(tmp)/"translation"))
+                invoke("Retry translation");wait(lambda:find("Translation: active"),25)
+                assert not find("Dismiss translation issue")
+                invoke("Target: ES");wait(lambda:find("Target: EN"))
+                assert find("Translation: same language") and find("Spoken language: Spanish")
+                invoke("Subtitle style");invoke("Text: #FFFFFF")
+                find("Gold").SetFocus();key(W.VK_RETURN);wait(lambda:find("Gold (selected)"))
+                key(W.VK_ESCAPE);wait(lambda:find("Text: #FFFFFF"))
+                invoke("Text: #FFFFFF");invoke("Gold");invoke("Apply color");wait(lambda:find("Text: #FFD166"))
+                cfg=Path(tmp)/"StolasCaptions"/"caption-style.txt"
+                prior=cfg.read_bytes();invoke("Text: #FFD166")
+                field=find("Hex color");field.SetFocus()
+                gui.PostMessage(hwnd,W.WM_CHAR,ord("!"),1)
+                invoke("Apply color");wait(lambda:find("Enter six hexadecimal digits."))
+                assert cfg.read_bytes()==prior
+                invoke("Cancel color");wait(lambda:find("Text: #FFD166"))
+                data["languages"]="real worker startup failure and successful retry; EN→EN skipped, spoken ES unchanged"
+                data["swatches"]="Enter, Esc, selection, apply and invalid hex checked against saved bytes"
+                return
+            if scenario=="transport":
+                def step(n,label):
+                    (Path(tmp)/"transport").write_text(str(n)); wait(lambda:find(label))
+                wait(lambda:find("Waiting for audio"))
+                step(1,"Audio is silent or too quiet")
+                step(2,"Processing buffered audio")
+                invoke("Reading view");wait(lambda:find("Processing buffered audio"))
+                step(3,"Processing buffered audio");step(4,"Audio received")
+                step(5,"Dismiss dictation issue");step(6,"Copy all")
+                step(7,"Finishing buffered speech…");step(8,"Stopped")
+                text=find("Confirmed transcript").GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                assert text=="Original confirmed." and find("Dismiss dictation issue") and not find("Processing buffered audio")
+                invoke("Dismiss dictation issue");wait(lambda:not find("Dismiss dictation issue"))
+                data["transport"]="production update types, synthetic event sequence, original preserved"
+                return
+            if scenario in ("issue-before","issue-after"):
+                wait(lambda:find("Waiting for tail"),25)
+                invoke("Settings");invoke("Translation: off")
+                def translation_error():
+                    tree=root.FindAll(4,uia.CreateTrueCondition())
+                    return next((e.CurrentName for e in (tree.GetElement(i) for i in range(tree.Length))
+                        if e.CurrentName and e.CurrentName.startswith(("Translation off:","Translation unavailable."))), None)
+                wait(translation_error);invoke("Back");wait(lambda:find("Stop"))
+                image_of(hwnd).save(out/"translation-error.png")
+                invoke("Stop");Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                assert bool(translation_error())==(scenario=="issue-after")
+                editor=wait(lambda:find("Confirmed transcript"))
+                text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                assert text.endswith("Buffered final.")
+                image_of(hwnd).save(out/"error-after-stop.png")
+                if scenario=="issue-after":
+                    invoke("Dismiss translation issue");wait(lambda:not translation_error())
+                data["original_preserved"]=True
+                data["error_survived_stop"]=scenario=="issue-after"
+                return
             if copying:
                 wait(lambda:find("Copy latest paragraph 2"))
                 def at(el):
@@ -288,7 +354,7 @@ def verify(exe, out, desktop):
                 return
             if scenario in ("burst","high-water"):
                 high=scenario=="high-water"
-                wait(lambda:find("UI saturation stopped capture" if high else "Stopped"))
+                wait(lambda:find("Capture stopped at the buffer limit. Buffered audio was processed." if high else "Stopped"))
                 editor=wait(lambda:find("Confirmed transcript"))
                 text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
                 count=1200 if high else 400

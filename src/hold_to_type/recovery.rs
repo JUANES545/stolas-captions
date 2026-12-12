@@ -152,6 +152,14 @@ impl Fragment {
                 DRAFT_STOPPED
             });
         }
+        if result.is_ok()
+            && !self.provisional
+            && receipt.get() == Receipt::Confirmed
+            && !self.words.trim().is_empty()
+            && self.source.0.lock().unwrap().report_confirmed_delivery
+        {
+            self.source.note(super::DELIVERY_CONFIRMED.into());
+        }
         result
     }
 }

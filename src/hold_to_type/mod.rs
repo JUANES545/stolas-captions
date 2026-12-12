@@ -48,6 +48,7 @@ use windows_sys::Win32::{
 const FRAME: u64 = 625; // 100 ns units per 16 kHz sample
 const SECOND: u64 = 10_000_000;
 const DEFAULT_SHORTCUT: &str = "F8";
+pub(crate) const DELIVERY_CONFIRMED: &str = "Final dictation delivery confirmed.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -248,6 +249,7 @@ struct State {
     recovery: recovery::Recovery,
     holds: VecDeque<Hold>,
     notes: Vec<String>,
+    report_confirmed_delivery: bool,
     output: Option<mpsc::Sender<Delivery>>,
     selected: Option<crate::targets::AudioSource>,
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -491,6 +493,9 @@ impl Source {
                     .any(|h| !h.closed && h.tag.valid.load(Ordering::Acquire)),
             std::mem::take(&mut s.notes),
         )
+    }
+    pub(crate) fn report_confirmed_delivery(&self) {
+        self.0.lock().unwrap().report_confirmed_delivery = true;
     }
     fn note(&self, message: String) {
         let mut s = self.0.lock().unwrap();

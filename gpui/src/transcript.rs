@@ -26,6 +26,8 @@ type Message = (Option<u64>, Update);
 mod dictation;
 mod mailbox;
 mod record_key;
+mod transport;
+use transport::Transport;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Read,
@@ -84,6 +86,9 @@ pub struct Transcript {
     first: bool,
     draft: String,
     status: String,
+    transport: Transport,
+    translation_issue: bool,
+    dictation_issue: Option<&'static str>,
     fixture: bool,
     copied: String,
     copy_feedback: Option<(Range<usize>, Task<()>)>,
@@ -274,15 +279,16 @@ impl Transcript {
             .child(Self::action(
                 cx,
                 "translate",
-                if a.translating {
-                    "Translation: on"
+                if self.translation_issue && !a.translating {
+                    "Retry translation"
                 } else {
-                    "Translation: off"
+                    a.translation_label()
                 },
                 true,
                 |s, _, _| {
                     s.appearance.translating = !s.appearance.translating;
-                    s.appearance.settings_changed()
+                    s.change_translation();
+                    Ok(())
                 },
             ))
             .child(Self::action(
@@ -296,7 +302,8 @@ impl Transcript {
                 a.translating,
                 |s, _, _| {
                     s.appearance.english = !s.appearance.english;
-                    s.appearance.settings_changed()
+                    s.change_translation();
+                    Ok(())
                 },
             ))
             .child(Self::action(
@@ -310,6 +317,40 @@ impl Transcript {
                     Ok(())
                 },
             ))
+    }
+    fn change_translation(&mut self) {
+        if self.appearance.settings_changed().is_err() {
+            self.appearance.disable_after_error();
+            self.translation_issue = true;
+        }
+    }
+    fn record_dictation_issue(&mut self, note: &str) {
+        if note == crate::hold_to_type::DELIVERY_CONFIRMED {
+            self.dictation_issue = None;
+            return;
+        }
+        use crate::hold_to_type::{
+            DRAFT_STOPPED, DRAFT_WRITTEN, PARTIAL, RECOVERY_FULL, UNCERTAIN, UNSENT,
+        };
+        self.dictation_issue = Some(match note {
+            DRAFT_STOPPED => DRAFT_STOPPED,
+            DRAFT_WRITTEN => DRAFT_WRITTEN,
+            PARTIAL => PARTIAL,
+            RECOVERY_FULL => RECOVERY_FULL,
+            UNCERTAIN => UNCERTAIN,
+            UNSENT => UNSENT,
+            message if message.ends_with("Protected editor; nothing captured.") => {
+                "Protected editor. Choose an editable, non-password field."
+            }
+            "Incomplete speech text; nothing typed." => "Speech was incomplete. Nothing was typed.",
+            "Focus changed; pending delivery cancelled." => {
+                "Focus changed. Check the original editor before retrying."
+            }
+            "Choose an audio source" => "Choose an audio source before using the shortcut.",
+            _ => {
+                "Dictation needs attention. Check the target editor and Dictation settings before retrying."
+            }
+        });
     }
     pub fn new(
         window: &mut Window,
@@ -412,9 +453,11 @@ impl Transcript {
                 loop {
                     if weak
                         .update(cx, |s, cx| {
-                            if let Err(e) = s.appearance.receive() {
+                            if s.appearance.receive().is_err() {
                                 s.appearance.disable_after_error();
-                                s.status = format!("Translation off: {e:#}");
+                                s.translation_issue = true;
+                            } else if s.appearance.translated {
+                                s.translation_issue = false;
                             }
                             cx.notify();
                         })
@@ -494,7 +537,10 @@ impl Transcript {
             boundary: Default::default(),
             first: true,
             draft: String::new(),
-            status: "No source selected".into(),
+            status: String::new(),
+            transport: Transport::Idle,
+            translation_issue: false,
+            dictation_issue: None,
             fixture,
             copied: String::new(),
             copy_feedback: None,
@@ -505,9 +551,6 @@ impl Transcript {
                 (Ok(spoken), Ok(source)) => {
                     this.spoken = Arc::new(Mutex::new(spoken));
                     this.source = source;
-                    if this.source.is_some() {
-                        this.status = "Ready".into();
-                    }
                 }
                 (Err(e), _) | (_, Err(e)) => {
                     this.status = format!("Could not restore settings: {e}")
@@ -643,7 +686,8 @@ impl Transcript {
         self.first = true;
         self.stopping = false;
         self.draft.clear();
-        self.status = "Opening audio…".into();
+        self.status.clear();
+        self.transport = Transport::Opening;
         let (tx, rx) = async_channel::bounded::<()>(1);
         let mailbox = Arc::new(mailbox::Mailbox::default());
         let producer = mailbox.clone();
@@ -676,6 +720,38 @@ impl Transcript {
             if fixture {
                 let epoch = boundary.load(Ordering::Acquire);
                 emit(None, Update::Ready);
+                if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_TRANSPORT") {
+                    for (step, event) in [
+                        Update::Activity("Playback packets are silent or too quiet."),
+                        Update::Backlog(
+                            "Catching up. Confirmed audio is buffered; drafts may pause.",
+                        ),
+                        Update::Activity("Receiving playback audio..."),
+                        Update::Backlog(""),
+                        Update::Delivery("Focus changed; pending delivery cancelled.".into()),
+                        Update::Text("Original confirmed.".into(), true, Language::English),
+                        Update::Finishing,
+                        Update::Done(Ok(())),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                        while std::fs::read_to_string(&gate)
+                            .ok()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(0)
+                            <= step
+                        {
+                            if std::time::Instant::now() >= deadline {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        emit(None, event);
+                    }
+                    return;
+                }
                 if std::env::var_os("STOLAS_FIXTURE_BURST").is_some() {
                     let count = if std::env::var_os("STOLAS_FIXTURE_HIGH_WATER").is_some() {
                         1200
@@ -860,14 +936,14 @@ impl Transcript {
                 }
                 _ => Ok(()),
             };
-            if let Err(e) = result {
+            if result.is_err() {
                 self.appearance.disable_after_error();
-                self.status = format!("Translation off: {e:#}");
+                self.translation_issue = true;
             }
         }
         match event {
             Update::Backend(name) => self.backend = format!("Local · {name}"),
-            Update::Ready if !self.stopping => self.status = "Listening".into(),
+            Update::Ready if !self.stopping => self.transport.ready(self.dedicated),
             Update::Text(text, paragraph, _)
             | Update::Incomplete(text, audio::CaptionStage::Final(paragraph)) => {
                 self.draft.clear();
@@ -878,16 +954,13 @@ impl Transcript {
             {
                 self.draft = text
             }
-            Update::Activity(text) | Update::Backlog(text)
-                if !self.stopping && !text.is_empty() =>
-            {
-                self.status = text.into()
-            }
+            Update::Activity(text) => self.transport.activity(text),
+            Update::Backlog(text) => self.transport.backlog(text),
             Update::Finishing => {
                 self.appearance.clear();
                 self.stopping = true;
                 self.draft.clear();
-                self.status = "Finishing buffered speech…".into();
+                self.transport = Transport::Finishing;
             }
             Update::Done(result) => {
                 if result.is_err() || !self.fixture {
@@ -900,7 +973,19 @@ impl Transcript {
                 self.receiver.take();
                 self.stopping = false;
                 self.draft.clear();
-                self.status = result.map_or_else(|e| format!("{e:#}"), |_| "Stopped".into());
+                self.transport = Transport::Stopped;
+                if let Err(error) = result {
+                    self.status = if error
+                        .to_string()
+                        .starts_with("Capture stopped at the buffer limit")
+                        || error.to_string() == "UI saturation stopped capture"
+                    {
+                        "Capture stopped at the buffer limit. Buffered audio was processed."
+                    } else {
+                        "Capture ended early. Check the source and local speech engine."
+                    }
+                    .into();
+                }
                 if self.closing {
                     if let Some(d) = &mut self.dictation
                         && let Some(h) = d.source.recovery_head()
@@ -915,7 +1000,7 @@ impl Transcript {
                     self.restore_arm(cx);
                 }
             }
-            Update::Delivery(text) => self.status = text,
+            Update::Delivery(text) => self.record_dictation_issue(&text),
             _ => {}
         }
     }
@@ -971,7 +1056,7 @@ impl Transcript {
         self.stop.store(true, Ordering::Release);
         self.stopping = true;
         self.draft.clear();
-        self.status = "Finishing buffered speech…".into();
+        self.transport = Transport::Finishing;
         if let Some(d) = &mut self.dictation {
             self.resume_arm |= d.armed;
             d.source.continuous(false);
@@ -1086,7 +1171,8 @@ impl Transcript {
                 d.source.select(self.source.clone());
             }
             self.page = Page::Read;
-            self.status = "Ready".into();
+            self.status.clear();
+            self.transport = Transport::Idle;
             self.arm_for_source();
         }
         cx.notify();
@@ -1335,6 +1421,15 @@ impl Transcript {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let operational = self.transport.label(self.source.is_some() || self.fixture);
+        let operational_label = || {
+            div()
+                .id("transport-status")
+                .role(accesskit::Role::Status)
+                .aria_label(operational)
+                .child(operational)
+        };
+        let needs_source = !self.fixture && self.source.is_none();
         let rail_controls = div()
             .flex()
             .flex_col()
@@ -1354,12 +1449,12 @@ impl Transcript {
                         "../../.ai-refs/gpui-kit/crates/assets/assets/icons/monitor.svg"
                     )))
                     .primary()
-                    .bg(if active {
+                    .bg(if !needs_source {
                         cx.theme().muted
                     } else {
                         cx.theme().primary
                     })
-                    .text_color(if active {
+                    .text_color(if !needs_source {
                         cx.theme().muted_foreground
                     } else {
                         cx.theme().primary_foreground
@@ -1388,9 +1483,11 @@ impl Transcript {
                     .child(match self.source {
                         Some(AudioSource::EntirePc) => "All apps, including notifications",
                         Some(AudioSource::Window(_)) => "Window and child processes",
+                        None if self.fixture => "Synthetic playback",
                         None => "Choose what to transcribe",
                     }),
             )
+            .child("Read in this window")
             .child(
                 div()
                     .flex()
@@ -1410,14 +1507,30 @@ impl Transcript {
                             .on_click(cx.listener(|s, _, _, cx| s.stop(cx))),
                     ),
             )
+            .child(operational_label())
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(self.backend.clone()),
             )
+            .children(self.dictation.as_ref().map(|d| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("Dictate to another editor")
+                    .child(d.state_label(self.source.is_some()))
+            }))
             .child(div().flex_1())
-            .child(img(self.logo.clone()).size(px(80.)));
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_end()
+                    .child(img(self.logo.clone()).size(px(50.)))
+                    .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+            );
         let toggle = Button::new("reading")
             .track_focus(&self.read_focus)
             .label(if self.reading {
@@ -1446,6 +1559,7 @@ impl Transcript {
                         .child(toggle),
                 ),
             )
+            .children(self.reading.then(operational_label))
             .child(
                 div()
                     .id("draft")
@@ -1530,16 +1644,21 @@ impl Transcript {
             root = root.child(read);
         } else if narrow {
             root = root.child(
-                rail_controls.flex_1().child(
-                    Button::new("open-reading")
-                        .label("Reading view")
-                        .track_focus(&self.read_focus)
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.reading = true;
-                            s.read_focus.focus(w, cx);
-                            cx.notify();
-                        })),
-                ),
+                rail_controls
+                    .flex_1()
+                    .id("compact-source-controls")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        Button::new("open-reading")
+                            .label("Reading view")
+                            .track_focus(&self.read_focus)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.reading = true;
+                                s.read_focus.focus(w, cx);
+                                cx.notify();
+                            })),
+                    ),
             );
         } else {
             root = root.child(
@@ -1548,7 +1667,13 @@ impl Transcript {
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .child(rail_controls.w(px(228.)))
+                    .child(
+                        rail_controls
+                            .w(px(228.))
+                            .id("source-controls")
+                            .min_h_0()
+                            .overflow_y_scroll(),
+                    )
                     .child(read),
             );
         }
@@ -1572,42 +1697,66 @@ impl Transcript {
             .dictation
             .as_ref()
             .and_then(|d| d.source.recovery_head());
-        settings = settings.child(
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    Self::action(
-                        cx,
-                        "dictation",
-                        "Dictation",
-                        self.dictation.is_some(),
-                        |s, _, _| {
-                            s.page = Page::Dictation;
-                            Ok(())
-                        },
+        let lang = self.spoken.lock().expect("spoken language").label();
+        settings = settings
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("spoken")
+                            .label(format!("Spoken language: {lang}"))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                let mut spoken = s.spoken.lock().expect("spoken language");
+                                let next = spoken.next();
+                                if let Err(e) = next.save() {
+                                    s.status = format!("Could not save language: {e}");
+                                } else {
+                                    *spoken = next;
+                                }
+                                cx.notify();
+                            })),
                     )
-                    .track_focus(&self.dict_focus),
-                )
-                .children(head.map(|_| {
-                    Self::action(
-                        cx,
-                        "recovery",
-                        head.map_or_else(
-                            || "Review dictation".to_owned(),
-                            |h| format!("Review dictation ({})", h.count),
-                        ),
-                        head.is_some(),
-                        move |s, _, _| {
-                            if let Some(d) = &mut s.dictation {
-                                d.review = head;
-                                s.page = Page::Recovery;
-                            }
-                            Ok(())
-                        },
+                    .child("Used for speech recognition."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Self::action(
+                            cx,
+                            "dictation",
+                            "Dictation",
+                            self.dictation.is_some(),
+                            |s, _, _| {
+                                s.page = Page::Dictation;
+                                Ok(())
+                            },
+                        )
+                        .track_focus(&self.dict_focus),
                     )
-                })),
-        );
+                    .children(head.map(|_| {
+                        Self::action(
+                            cx,
+                            "recovery",
+                            head.map_or_else(
+                                || "Review dictation".to_owned(),
+                                |h| format!("Review dictation ({})", h.count),
+                            ),
+                            head.is_some(),
+                            move |s, _, _| {
+                                if let Some(d) = &mut s.dictation {
+                                    d.review = head;
+                                    s.page = Page::Recovery;
+                                }
+                                Ok(())
+                            },
+                        )
+                    })),
+            );
         let hc = crate::appearance_settings::high_contrast();
         settings = settings
             .child(
@@ -1654,24 +1803,10 @@ impl Transcript {
                             .child("Floating captions"),
                     )
                     .child(self.strip_controls(cx))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Translation"))
                     .child(self.translation_controls(cx)),
             );
         settings = settings.child(self.reader_button(cx));
-        let lang = self.spoken.lock().expect("spoken language").label();
-        settings = settings.child(
-            Button::new("spoken")
-                .label(format!("Spoken language: {lang}"))
-                .on_click(cx.listener(|s, _, _, cx| {
-                    let mut spoken = s.spoken.lock().expect("spoken language");
-                    let next = spoken.next();
-                    if let Err(e) = next.save() {
-                        s.status = format!("Could not save language: {e}");
-                    } else {
-                        *spoken = next;
-                    }
-                    cx.notify();
-                })),
-        );
 
         root = root.child(settings).child(
             div()
@@ -1949,7 +2084,42 @@ impl Render for Transcript {
                 }
             }
             Page::Color(outline) => {
+                let draft = self.color.read(cx).value();
+                let selected = u32::from_str_radix(draft.trim().trim_start_matches('#'), 16).ok();
+                let mut colors = div().flex().flex_wrap().gap_2();
+                for (id, name, rgb) in [
+                    ("chalk", "Chalk", 0xFFFFFF),
+                    ("ink", "Ink", 0x000000),
+                    ("gold", "Gold", 0xFFD166),
+                    ("sky", "Sky", 0x8ED8FF),
+                ] {
+                    colors = colors.child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .child(div().size(px(14.)).bg(gpui_kit::rgb(rgb)))
+                            .child(Self::action(
+                                cx,
+                                id,
+                                if selected == Some(rgb) {
+                                    format!("{name} (selected)")
+                                } else {
+                                    name.into()
+                                },
+                                !crate::appearance_settings::high_contrast(),
+                                move |s, w, cx| {
+                                    s.color.update(cx, |v, cx| {
+                                        v.set_value(format!("#{rgb:06X}"), w, cx)
+                                    });
+                                    Ok(())
+                                },
+                            )),
+                    );
+                }
                 root = root
+                    .child(colors)
+                    .child("Custom hex color")
                     .child(
                         gpui_kit::component::input::Input::new(&self.color).aria_label("Hex color"),
                     )
@@ -1962,9 +2132,9 @@ impl Render for Transcript {
                                 "apply-color",
                                 "Apply color",
                                 !crate::appearance_settings::high_contrast(),
-                                move |s, _, cx| {
+                                move |s, w, cx| {
                                     let v = s.color.read(cx).value();
-                                    let hex = v.trim().trim_start_matches('#');
+                                    let hex = v.trim().strip_prefix('#').unwrap_or(v.trim());
                                     anyhow::ensure!(
                                         hex.len() == 6
                                             && hex.bytes().all(|v| v.is_ascii_hexdigit()),
@@ -1978,7 +2148,7 @@ impl Render for Transcript {
                                             style.text_rgb = rgb
                                         }
                                     })?;
-                                    s.page = Page::Style;
+                                    s.back(w, cx);
                                     Ok(())
                                 },
                             ))
@@ -1987,8 +2157,8 @@ impl Render for Transcript {
                                 "cancel-color",
                                 "Cancel color",
                                 true,
-                                |s, _, _| {
-                                    s.page = Page::Style;
+                                |s, w, cx| {
+                                    s.back(w, cx);
                                     Ok(())
                                 },
                             )),
@@ -1998,6 +2168,11 @@ impl Render for Transcript {
                 use crate::floating_captions::{CaptionShadow, CaptionStyle};
                 let style = self.appearance.style;
                 let custom = !crate::appearance_settings::high_contrast();
+                if !custom {
+                    root = root.child(
+                        "System contrast colors are in use. Your saved colors are unchanged.",
+                    );
+                }
                 root = root.child(match self.appearance.preview(window, cx) {
                     Ok(image) => div()
                         .w_full()
@@ -2124,14 +2299,47 @@ impl Render for Transcript {
                 root = self.settings_view(root, cx);
             }
         }
-        root = root.child(
-            div()
-                .id("status")
-                .role(accesskit::Role::Status)
-                .aria_label(status.clone())
-                .text_color(cx.theme().muted_foreground)
-                .child(status),
-        );
+        if self.page != Page::Read {
+            let label = self.transport.label(self.source.is_some() || self.fixture);
+            root = root.child(
+                div()
+                    .id("transport-status")
+                    .role(accesskit::Role::Status)
+                    .aria_label(label)
+                    .child(label),
+            );
+        }
+        if self.translation_issue {
+            root = root.child(div().flex().items_center().gap_2()
+                .child("Translation unavailable. Check the local language models, then retry in Settings.")
+                .child(Self::action(cx,"dismiss-translation","Dismiss translation issue",true,|s,_,_| {
+                    s.translation_issue=false; Ok(())
+                })));
+        }
+        if let Some(message) = self.dictation_issue {
+            root = root.child(div().flex().items_center().gap_2().child(message).child(
+                Self::action(
+                    cx,
+                    "dismiss-dictation",
+                    "Dismiss dictation issue",
+                    true,
+                    |s, _, _| {
+                        s.dictation_issue = None;
+                        Ok(())
+                    },
+                ),
+            ));
+        }
+        if !status.is_empty() {
+            root = root.child(
+                div()
+                    .id("status")
+                    .role(accesskit::Role::Status)
+                    .aria_label(status.clone())
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status),
+            );
+        }
         #[cfg(feature = "fixtures")]
         if self.fixture && self.page == Page::Read && self.paragraphs.len() >= 302 {
             root = root.child(

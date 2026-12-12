@@ -73,6 +73,7 @@ impl Dictation {
         };
         let controller = Controller::open()?; // Opening does not register a binding.
         let source = controller.source();
+        source.report_confirmed_delivery();
         let sound = crate::preferences::sound_enabled()?;
         let phrase = crate::preferences::phrase_start()?;
         let panel = Options::load()?;
@@ -152,10 +153,8 @@ impl Dictation {
                             };
                             let (requested, notes) = d.source.events();
                             let run = requested && d.armed && s.receiver.is_none();
-                            if let Some(head) = d.source.recovery_head() {
-                                s.status = head.warning().into();
-                            } else if let Some(note) = notes.last() {
-                                s.status = note.clone();
+                            if let Some(note) = notes.last() {
+                                s.record_dictation_issue(note);
                             }
                             if run {
                                 s.start_mode(true, window, cx);
