@@ -1731,7 +1731,7 @@ impl Transcript {
                     .child("Dictate to another editor")
                     .child(d.state_label(self.source.is_some()))
             }));
-        let footer = || div()
+        let footer = div()
                     .flex()
                     .gap_2()
                     .items_end()
@@ -1882,7 +1882,7 @@ impl Transcript {
                                 cx.notify();
                             })),
                     )
-                    .child(footer()),
+                    .child(footer),
             );
         } else {
             root = root.child(
@@ -1893,7 +1893,7 @@ impl Transcript {
                     .gap_4()
                     .child(
                         rail_controls
-                            .child(div().flex_1()).child(footer())
+                            .child(div().flex_1()).child(footer)
                             .w(px(228.))
                             .id("source-controls")
                             .min_h_0()
