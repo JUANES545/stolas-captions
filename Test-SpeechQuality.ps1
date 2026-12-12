@@ -56,7 +56,7 @@ for name in ['tone','silence','noise']:
     $env:Path = "$(rustc --print sysroot)\lib\rustlib\x86_64-pc-windows-gnu\bin;$env:LOCALAPPDATA\StolasCaptions\build-tools;$env:Path"
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = '-C dlltool=llvm-dlltool.exe -C linker=rust-lld.exe -C linker-flavor=ld.lld'
     # Use Cargo's actual release artifacts, not arbitrary DLLs from PATH.
-    $log = cargo build --release --locked --message-format=json
+    $log = cargo build -p stolas-captions-nwg --release --locked --message-format=json
     if($LASTEXITCODE){throw 'Build failed'}
     $deps = $log|ForEach-Object { $_ | ConvertFrom-Json }|Where-Object reason -eq 'compiler-artifact'
     $ext = foreach($lib in 'anyhow','libloading') {

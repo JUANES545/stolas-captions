@@ -1,11 +1,17 @@
+[workspace]
+members = ["gpui"]
+default-members = ["gpui"]
+exclude = [".ai-refs", "experiments/gpui-pilot"]
+resolver = "3"
+
 [package]
-name = "stolas-captions"
+name = "stolas-captions-nwg"
 version = "0.18.0"
 edition = "2024"
 publish = false
 
 [[bin]]
-name = "StolasCaptions"
+name = "StolasCaptionsLegacy"
 path = "src/main.rs"
 
 [dependencies]

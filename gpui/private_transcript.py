@@ -55,7 +55,7 @@ def verify(exe, out, desktop):
                 env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
                 env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
             if static:
-                folder=Path(tmp)/"StolasCaptions-GPUI-preview";folder.mkdir()
+                folder=Path(tmp)/"StolasCaptions";folder.mkdir()
                 (folder/"indicator.txt").write_text("false auto")
             recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
@@ -229,7 +229,7 @@ def verify(exe, out, desktop):
                     wait(lambda:calls()[n:]==["false","true"])
                 n=len(calls());begin();find("Mode: Hold").SetFocus();wait(lambda:calls()[n:]==["false","true"])
                 begin();chord(0xbd);wait(lambda:find("Unsaved shortcut"));invoke("Save shortcut")
-                saved=Path(tmp)/"StolasCaptions-GPUI-preview"/"hold-shortcut.txt"
+                saved=Path(tmp)/"StolasCaptions"/"hold-shortcut.txt"
                 wait(lambda:saved.exists() and saved.read_text().strip()=="Ctrl+Shift+-")
                 if scenario=="record-save":
                     old=saved.read_bytes()
@@ -452,7 +452,7 @@ def verify(exe, out, desktop):
                 invoke("Previous");wait(lambda:find(names[1]))
                 data["paging"]=True
                 invoke(names[1]); wait(lambda:find(names[1]))
-                path=Path(tmp)/"StolasCaptions-GPUI-preview"/"shortcut-source.txt"
+                path=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
                 wait(path.is_file)
                 saved=path.read_text().split()
                 assert saved[:2]==["window",str(os.getpid())] and int(saved[3])==twins[1]
@@ -508,11 +508,11 @@ def verify(exe, out, desktop):
                 gui.PostMessage(edit,W.WM_KEYDOWN,W.VK_ESCAPE,1)
                 wait(lambda:not gui.IsWindow(reader));data["native_reader_reversible"]=True
                 slider=wait(lambda:find("Window opacity")).GetCurrentPattern(mod.UIA_RangeValuePatternId).QueryInterface(mod.IUIAutomationRangeValuePattern)
-                slider.SetValue(85);wait(lambda:(Path(tmp)/"StolasCaptions-GPUI-preview"/"main-opacity.txt").is_file())
-                assert (Path(tmp)/"StolasCaptions-GPUI-preview"/"main-opacity.txt").read_text().strip()=="85"
+                slider.SetValue(85);wait(lambda:(Path(tmp)/"StolasCaptions"/"main-opacity.txt").is_file())
+                assert (Path(tmp)/"StolasCaptions"/"main-opacity.txt").read_text().strip()=="85"
                 invoke("Reset to 100%");wait(lambda:slider.CurrentValue==100)
                 data["opacity"]="85 -> 100"
-                invoke("Subtitle style");invoke("Larger");wait(lambda:(Path(tmp)/"StolasCaptions-GPUI-preview"/"caption-style.txt").is_file())
+                invoke("Subtitle style");invoke("Larger");wait(lambda:(Path(tmp)/"StolasCaptions"/"caption-style.txt").is_file())
                 invoke("Restore defaults");invoke("Back")
                 prior_foreground=gui.GetForegroundWindow()
                 invoke("Show captions")

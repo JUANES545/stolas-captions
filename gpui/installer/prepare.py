@@ -15,14 +15,15 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("runtime",type=Path,help="verified 0.18.0 portable-streaming directory")
     parser.add_argument("--compile",action="store_true",help="only after approval of the integrated revision")
+    parser.add_argument("--portable-notices",action="store_true",help="also collect frontend notices in the portable output")
     args=parser.parse_args()
     here=Path(__file__).resolve().parent
     root=here.parents[1]
     runtime=args.runtime.resolve(strict=True)
-    exe=root/".ai-refs/probe/target/release/StolasTranscript.exe"
-    if not exe.is_file():raise ValueError("Build the release preview first")
+    exe=root/".ai-refs/probe/target/release/StolasCaptions.exe"
+    if not exe.is_file():raise ValueError("Build Stolas Captions first")
     pinned=json.loads((here/"runtime-sha256.json").read_text())
-    build=Path(tempfile.mkdtemp(prefix="preview-",dir=root/".ai-refs"))
+    build=Path(tempfile.mkdtemp(prefix="stolas-setup-",dir=root/".ai-refs"))
     sources={}
     for name,want in pinned.items():
         file=(runtime/name).resolve(strict=True)
@@ -30,7 +31,13 @@ def main():
         sources[name]=file
     count=collect(root,build/"GpuiNotices")
     for file in (build/"GpuiNotices").iterdir():sources["licenses/GPUI/"+file.name]=file
-    sources.update({"StolasTranscript.exe":exe,"Preview-README.md":root/"gpui/README.md","Input-and-accessibility.md":root/"gpui/input-accessibility.md","licenses/Stolas-third-party.md":root/"docs/third-party.md"})
+    sources.update({"StolasCaptions.exe":exe,"README.md":root/"README.md","docs/install.md":root/"docs/install.md","docs/technical.md":root/"docs/technical.md","docs/input-and-accessibility.md":root/"gpui/input-accessibility.md","licenses/third-party.md":root/"docs/third-party.md","licenses/SiriWave-MIT.txt":root/"assets/SiriWave-MIT.txt"})
+    if args.portable_notices:
+        import shutil
+        for name,path in sources.items():
+            if name.startswith(("licenses/","docs/")) and path.resolve()!=(runtime/name).resolve():
+                (runtime/name).parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(path,runtime/name)
     # Compile a closed, exact list; never include *.dll or a recursive input tree.
     checks={name:digest(path) for name,path in sorted(sources.items())}
     checks_file=build/"payload-sha256.json"
@@ -46,8 +53,9 @@ def main():
     if args.compile:
         compiler=Path(os.environ["LOCALAPPDATA"])/"Programs/Inno Setup 6/ISCC.exe"
         out=root/"dist";out.mkdir(exist_ok=True)
-        artifact=out/"StolasCaptions-GPUI-0.18.0-preview.3-Setup.exe"
+        artifact=out/"StolasCaptions-0.18.0-Setup.exe"
         if artifact.exists():raise FileExistsError(artifact)
-        subprocess.run([compiler,"/Q",f"/DPreviewExeHash={checks['StolasTranscript.exe']}",f"/DFileManifest={listing}",f"/DOutputPath={out}",here/"Preview.iss"],check=True)
+        subprocess.run([compiler,"/Q",f"/DProductExeHash={checks['StolasCaptions.exe']}",f"/DFileManifest={listing}",f"/DOutputPath={build}",here/"StolasCaptions.iss"],check=True)
+        (build/artifact.name).rename(artifact)
         print(artifact,artifact.stat().st_size,digest(artifact))
 if __name__=="__main__":main()

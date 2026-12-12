@@ -41,7 +41,7 @@ def collect(root, dest):
         name,version=pkg["name"],pkg["version"]
         if (name,version) not in needed:continue
         needed.remove((name,version))
-        if name=="stolas-transcript":continue
+        if name=="stolas-captions":continue
         directory=Path(pkg["manifest_path"]).parent
         files={p for p in directory.rglob("*") if p.is_file() and pattern.match(p.name) and not p.name.endswith(".rs")}
         if pkg["license_file"]:files.add(directory/pkg["license_file"])

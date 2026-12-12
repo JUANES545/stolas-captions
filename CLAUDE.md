@@ -1,6 +1,6 @@
-# GPUI experimental migration
+# Stolas Captions frontend
 
-Follow `AGENTS.md`. Keep the shipping NWG application unchanged. The experimental pilot can proceed once the scratch build gate passes; it must not replace the fallback. `.ai-refs/` is local reference material, not vendored source or a Stolas Cargo workspace member. Never run a sample window on the shared desktop.
+Follow `AGENTS.md`. GPUI is the official frontend; keep NWG as an explicit legacy target. `.ai-refs/` contains ignored, pinned build inputs. Never run a sample window on the shared desktop.
 
 - Keep WASAPI capture, inference, model loading and translation off the UI executor. Bridge workers to a **bounded** `async_channel` or `flume` receiver drained by `cx.spawn`; do not run blocking work inside `cx.spawn`. Coalesce replaceable drafts by session/revision, never drop finals, errors or recovery receipts. Backpressure must not block the capture callback; stop explicitly at capacity. Preserve Clear/Stop boundaries.
 - Use `Entity<T>` with `Render` for mutable state with a lifetime. For stateless elements use `#[derive(IntoElement)]` and `RenderOnce`. Store every required `Subscription` in its owner. Use `entity.downgrade()`/`WeakEntity` for callbacks that outlive a render; `Context::spawn` already passes a weak entity and `&mut AsyncApp`. Retain/cancel the task with its owner; stop receiving if the entity is gone. Never keep a strong self-reference in its own future.

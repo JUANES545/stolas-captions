@@ -4,7 +4,7 @@ fn main() {
     println!("cargo:rerun-if-changed=windows.rc");
     println!("cargo:rerun-if-changed=../assets/stolas/stolas.ico");
     println!("cargo:rerun-if-env-changed=RC_x86_64_pc_windows_gnu");
-    let obj = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("stolas-preview.o");
+    let obj = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("stolas.o");
     let rc = env::var_os("RC_x86_64_pc_windows_gnu").unwrap_or_else(|| "windres".into());
     let result = Command::new(rc)
         .args([

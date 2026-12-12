@@ -6,7 +6,9 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 
 **Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
 
-**Next version (not 0.17.0):** The app will always use its bundled icon. An old icon file still counts when choosing between the Stolas Captions and Window Transcriber profiles, so upgrading does not change which shortcuts or settings apply. The app checks only whether the file exists; it does not open, display or delete it. The published 0.17.0 release still supports custom icons.
+**0.18.0 on develop:** `StolasCaptions-0.18.0-Setup.exe` installs the GPUI frontend under the original Stolas product identity. Setup recognizes known legacy and preview versions by registration, fixed location and executable hash. Unknown installations are refused, not overwritten. It keeps existing `StolasCaptions` preferences, imports missing known settings from a registered legacy installation's `WindowTranscriber` profile first, then from a registered preview. It never imports personal icons or deletes source profiles. When both profiles customize the same setting, the official value wins, including an explicitly empty shortcut.
+
+Setup removes only the verified preview **launch** shortcut. The separately named **Stolas Captions GPUI Preview** entry in Installed apps and its uninstall shortcut stay available so you can remove its offline models or keep it for rollback. Uninstalling Stolas Captions removes only the official installation; it does not remove the preview or either settings profile. Setup never executes the preview uninstaller or edits personal pins.
 
 | Symptom | What to check |
 |---|---|

@@ -1,4 +1,4 @@
-"""Compile the production Pascal guard into a private, non-installing probe."""
+"""Run the shipping migration decision with temporary paths and in-memory registry values."""
 import hashlib
 import os
 from pathlib import Path
@@ -8,93 +8,106 @@ import tempfile
 import uuid
 
 sys.dont_write_bytecode=True
-sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools"))
+HERE=Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE.parents[1]/"tools"))
 from private_composer import spawn
 import win32event, win32job, win32process, win32service
 
 def main():
-    code=Path(__file__).with_name("Preview.iss").read_text().split("[Code]\n")[1]
-    with tempfile.TemporaryDirectory() as work:
-        base=Path(work);expected=base/"programs"/"preview";expected.parent.mkdir()
-        log=base/"guard.log"
+    code=(HERE/"StolasCaptions.iss").read_text().split("[Code]\n")[1].replace('#include "migration.iss"',(HERE/"migration.iss").read_text())
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);official=root/"Programs/Stolas Captions";preview=root/"Programs/Stolas Captions GPUI Preview"
+        official.parent.mkdir()
         def q(p):return "'"+str(p).replace("'","''")+"'"
-        # All paths and registry values are synthetic. The tree walker, Win32
-        # imports, metadata/hash validation and upgrade decision remain the real code.
-        code=code.replace("ExpandConstant('{localappdata}\\Programs\\Stolas Captions GPUI Preview')",q(expected)).replace("WizardDirValue",q(expected))
-        code=code.replace("RegQueryStringValue(","TestRegString(").replace("RegKeyExists(","TestRegExists(")
-        code=code.replace("Err := DLLGetLastError;","Err := GuardError;")
-        code=code.replace("if not NextEntry(H,R) then","if not ProbeNext(H,R) then")
-        code=code.replace("Attributes := FileAttributes(Path);","Attributes := ProbeAttributes(Path);")
-        # Observe normal end and injected I/O failures immediately, before any
-        # other DLL call. The actual installer calls the same native externals directly.
+        for prefix,dest in [("{localappdata}",root),("{userprograms}",root/"Menu")]:
+            code=code.replace("ExpandConstant('"+prefix+"\\","('"+str(dest)+"\\")
+        code=code.replace("WizardDirValue",q(official))
+        markers={"48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2":"one",
+                 "fd1580b53e5bfa9b9bcd12f8d31b28c1c76d254b9f7b3e93a83cd0edef10312c":"two",
+                 "ee07cdaa8c54c8959a5ddff19d3a9ca68d8e8ec4d555e498be569a767a5aca75":"three",
+                 "09d59ec09ffea31e2ef32a94a4fdca9c2ef0d7e660e515476ba9a77049d09d0a":"stable"}
+        for digest,word in markers.items():code=code.replace(digest,hashlib.sha256(word.encode()).hexdigest())
+        # No production registry calls (including post-install and uninstall).
+        for fn in ["RegKeyExists","RegQueryStringValue","RegQueryDWordValue","RegValueExists","RegWriteDWordValue","RegDeleteValue"]:
+            code=code.replace(fn+"(","Fake"+fn+"(")
         shim=f"""
-var Mode: String; SavedErr: Cardinal; Registry: Boolean;
-function GuardError: Cardinal; begin Result := SavedErr; end;
-function ProbeNext(H:THandle; var R:TDirectoryEntry):Boolean;
-begin
-  Result := NextEntry(H,R); SavedErr := DLLGetLastError;
-  if Mode='partial' then begin Result := False; SavedErr := 5; end;
+var Legacy,Preview,Corrupt:Boolean; PV:String; Marker,Hidden:Cardinal;
+function FakeRegKeyExists(R:Integer;K:String):Boolean;
+begin if K=ProductKey then Result:=Legacy else Result:=Preview; end;
+function FakeRegQueryStringValue(R:Integer;K,N:String;var V:String):Boolean;
+var Dir:String;
+begin Result:=FakeRegKeyExists(R,K); if not Result then Exit;
+ if K=ProductKey then Dir:={q(official)} else Dir:={q(preview)};
+ if N='InstallLocation' then begin V:=Dir; if Corrupt then V:=Dir+'wrong'; end
+ else if N='DisplayVersion' then begin if K=ProductKey then V:='0.17.0' else V:=PV; end
+ else if N='UninstallString' then V:=Dir+'\\unins000.exe' else Result:=False;
 end;
-function ProbeAttributes(P:String):Cardinal;
-begin
-  Result:=FileAttributes(P); SavedErr:=DLLGetLastError;
-  if (Mode='ancestor') and (P={q(expected.parent)}) then begin Result:=$FFFFFFFF; SavedErr:=5; end;
-end;
-function TestRegExists(R:Integer;K:String):Boolean; begin Result:=Registry; end;
-function TestRegString(R:Integer;K,N:String;var V:String):Boolean;
-begin
- Result:=Registry and (Pos('2435E9F1',K)>0);
- if not Result then Exit;
- if N='InstallLocation' then V:={q(expected)}
- else if N='DisplayVersion' then begin if Mode='preview2' then V:='0.18.0-preview.2' else V:='0.18.0-preview.1'; end
- else if N='UninstallString' then V:={q(expected/'unins000.exe')} else Result:=False;
-end;
+function FakeRegValueExists(R:Integer;K,N:String):Boolean;begin Result:=Hidden=1;end;
+function FakeRegWriteDWordValue(R:Integer;K,N:String;V:Cardinal):Boolean;begin if N='SystemComponent' then Hidden:=V else Marker:=V; Result:=True;end;
+function FakeRegQueryDWordValue(R:Integer;K,N:String;var V:Cardinal):Boolean;begin if N='SystemComponent' then V:=Hidden else V:=Marker; Result:=True;end;
+function FakeRegDeleteValue(R:Integer;K,N:String):Boolean;begin Result:=FakeRegWriteDWordValue(R,K,N,0);end;
 """
-        # Test stub for FirstEntry must preserve its DLL error too.
-        code=code.replace("H := FirstEntry(Dir + '\\*', R);","H := FirstEntry(Dir + '\\*', R); SavedErr := DLLGetLastError;")
-        code=code.replace("function SafeTree(",shim+"\nfunction SafeTree(")
-        code=code.replace("48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2",hashlib.sha256(b"preview").hexdigest())
-        code=code.replace("fd1580b53e5bfa9b9bcd12f8d31b28c1c76d254b9f7b3e93a83cd0edef10312c",hashlib.sha256(b"second preview").hexdigest())
+        code=code.replace("function SafeDirectory(",shim+"\nfunction SafeDirectory(")
+        # The two Inno event procedures are invoked explicitly, not by Setup.
+        code=code.replace("CurStepChanged(","ProbeStep(").replace("CurUninstallStepChanged(","ProbeUninstall(")
+        log=root/"results"
+        group=root/"Menu"/"Stolas Captions GPUI Preview"
         code+=f"""
-procedure CheckCase(N:String; Allow:Boolean);
-var Restart:Boolean; Decision:String;
-begin
- Decision:=PrepareToInstall(Restart);
- if (Decision='')<>Allow then RaiseException(N+': wrong decision '+Decision);
+procedure Test(N:String;Allowed:Boolean);var Restart:Boolean;begin
+ if (PrepareToInstall(Restart)='')<>Allowed then RaiseException(N);
  SaveStringToFile({q(log)},N+#13#10,True);
 end;
-function InitializeSetup:Boolean;
-begin
- Result:=False;
- try
- Registry:=False;Mode:='';CheckCase('fresh missing directory',True);
- ForceDirectories({q(expected)});CheckCase('unregistered directory',False);
- Registry:=True;
- SaveStringToFile({q(expected/'unins000.exe')},'u',False);
- SaveStringToFile({q(expected/'unins000.dat')},'d',False);
- SaveStringToFile({q(expected/'StolasTranscript.exe')},'preview',False);
- CheckCase('registered prior identity and complete tree',True);
- Mode:='preview2';CheckCase('wrong version hash pair',False);
- SaveStringToFile({q(expected/'StolasTranscript.exe')},'second preview',False);
- CheckCase('registered preview.2 with released hash',True);
- SaveStringToFile({q(expected/'StolasTranscript.exe')},'preview',False);
- Mode:='partial';CheckCase('partial enumeration access denied',False);
- Mode:='ancestor';CheckCase('unreadable ancestor',False);
- Mode:='';SaveStringToFile({q(expected/'StolasTranscript.exe')},'foreign',False);
- CheckCase('wrong prior binary',False);
- except SaveStringToFile({q(log)},GetExceptionMessage,True); end;
+procedure Populate(Dir,Exe,Contents:String);begin
+ ForceDirectories(Dir);SaveStringToFile(Dir+'\\unins000.exe','u',False);SaveStringToFile(Dir+'\\unins000.dat','d',False);
+ SaveStringToFile(Dir+'\\'+Exe,Contents,False);
+end;
+procedure LinkAt(Name,Target:String);
+var Shell,L:Variant;begin Shell:=CreateOleObject('WScript.Shell');L:=Shell.CreateShortcut(Name);L.TargetPath:=Target;L.Save();end;
+function InitializeSetup:Boolean;var V:AnsiString;begin
+ Result:=False;try
+ Test('fresh',True);
+ Populate({q(preview)},'StolasTranscript.exe','three'); Preview:=True; PV:='0.18.0-preview.3';Test('preview only',True);
+ PV:='0.18.0-preview.2';Test('wrong preview digest',False);PV:='0.18.0-preview.3';
+ Populate({q(official)},'StolasCaptions.exe','stable');Test('foreign official folder',False);
+ Legacy:=True;Preview:=False;Test('legacy only',True);Preview:=True;Test('both registrations',True);
+ Corrupt:=True;Test('wrong registered directory',False);Corrupt:=False;Test('valid again',True);
+ ForceDirectories({q(root/'StolasCaptions')});ForceDirectories({q(root/'WindowTranscriber')});ForceDirectories({q(root/'StolasCaptions-GPUI-preview')});
+ SaveStringToFile({q(root/'StolasCaptions/hold-shortcut.txt')},'',False);
+ SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/hold-shortcut.txt')},'F8',False);
+ SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/shortcut-enabled.txt')},'true',False);
+ SaveStringToFile({q(root/'WindowTranscriber/spoken-language.txt')},'Spanish',False);
+ SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/spoken-language.txt')},'English',False);
+ SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/main-opacity.txt')},'85',False);
+ SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/personal-icon.bin')},'ignore',False);
+ ForceDirectories({q(group)});
+ LinkAt({q(group/'Stolas Captions GPUI Preview.lnk')},{q(preview/'StolasTranscript.exe')});
+ LinkAt({q(group/'Uninstall preview.lnk')},{q(preview/'unins000.exe')});
+ ProbeStep(ssPostInstall);
+ if (Hidden<>0) or (Marker<>0) or not LoadStringFromFile({q(root/'StolasCaptions/hold-shortcut.txt')},V) or (V<>'') then RaiseException('disabled binding lost or uninstaller hidden');
+ if not LoadStringFromFile({q(root/'StolasCaptions/spoken-language.txt')},V) or (V<>'Spanish') then RaiseException('wrong precedence');
+ if not LoadStringFromFile({q(root/'StolasCaptions/main-opacity.txt')},V) or (V<>'85') or FileExists({q(root/'StolasCaptions/personal-icon.bin')}) then RaiseException('invalid migration');
+ if not FileExists({q(preview/'unins000.exe')}) or not Preview then RaiseException('preview uninstaller unavailable');
+ if FileExists({q(root/'StolasCaptions/shortcut-enabled.txt')}) then RaiseException('cross-profile binding changed');
+ if FileExists({q(group/'Stolas Captions GPUI Preview.lnk')}) or not FileExists({q(group/'Uninstall preview.lnk')}) then RaiseException('shortcut ownership');
+ LinkAt({q(group/'Stolas Captions GPUI Preview.lnk')},{q(preview/'unrelated.exe')});
+ ProbeStep(ssPostInstall);
+ if not FileExists({q(group/'Stolas Captions GPUI Preview.lnk')}) then RaiseException('custom launch link deleted');
+ {{ Simulated removal of only official files/registration. No preview uninstall callback exists. }}
+ Legacy:=False;DeleteFile({q(official/'StolasCaptions.exe')});
+ if not Known(PreviewKey,{q(preview)},'StolasTranscript.exe') or not FileExists({q(group/'Uninstall preview.lnk')}) or
+    not FileExists({q(root/'StolasCaptions/main-opacity.txt')}) then RaiseException('rollback/profile unavailable after official removal');
+ SaveStringToFile({q(log)},'PASS',True);
+ except SaveStringToFile({q(log)},GetExceptionMessage,True);end;
 end;
 """
-        src=base/"guard.iss"
-        src.write_text(f"#define PreviewExeHash \"{'0'*64}\"\n[Setup]\nAppName=Guard fixture\nAppVersion=1\nDefaultDirName={base}\\unused\nCreateUninstallRegKey=no\nUninstallable=no\nPrivilegesRequired=lowest\nOutputDir={base}\nOutputBaseFilename=guard\n[Code]\n"+code,encoding="utf-8-sig")
-        subprocess.run([Path(os.environ["LOCALAPPDATA"])/"Programs/Inno Setup 6/ISCC.exe","/Q",src],check=True)
-        desktop="StolasAudit"+uuid.uuid4().hex;desk=win32service.CreateDesktop(desktop,0,0xF01FF,None)
-        job=win32job.CreateJobObject(None,desktop+"Guard")
+        script=root/"guard.iss";script.write_text("#define ProductExeHash \""+"0"*64+"\"\n[Setup]\nAppName=Migration fixture\nAppVersion=1\nDefaultDirName="+str(root/"unused")+"\nCreateUninstallRegKey=no\nUninstallable=no\nPrivilegesRequired=lowest\nOutputDir="+str(root)+"\nOutputBaseFilename=guard\n[Code]\n"+code,encoding="utf-8-sig")
+        subprocess.run([Path(os.environ["LOCALAPPDATA"])/"Programs/Inno Setup 6/ISCC.exe","/Q",script],check=True)
+        name="StolasAudit"+uuid.uuid4().hex;desk=win32service.CreateDesktop(name,0,0xF01FF,None);job=win32job.CreateJobObject(None,name+"Guard")
         try:
-            p,_=spawn([base/"guard.exe","/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"],desktop,job,dict(os.environ))
+            p,_=spawn([root/"guard.exe","/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART"],name,job,dict(os.environ))
             assert win32event.WaitForSingleObject(p,30000)==0
         finally:
             win32job.TerminateJobObject(job,0);job.Close();desk.CloseDesktop()
-        result=log.read_text().splitlines();print(result)
-        assert len(result)==8 and result[-1]=="wrong prior binary" and not (base/"unused").exists()
+        receipt=log.read_text().splitlines();print(receipt)
+        assert receipt[-1]=="PASS" and not (root/"unused").exists()
 if __name__=="__main__":main()

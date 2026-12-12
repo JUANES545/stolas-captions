@@ -3,14 +3,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
     & .\Get-Model.ps1
-    $llvm = Join-Path $env:LOCALAPPDATA 'StolasCaptions\build-tools'
-    if ((rustc -vV) -contains 'host: x86_64-pc-windows-gnu') {
-        $rustBin = Join-Path (rustc --print sysroot) 'lib\rustlib\x86_64-pc-windows-gnu\bin'
-        if (Test-Path (Join-Path $llvm 'llvm-dlltool.exe')) { $env:Path = "$llvm;$env:Path" }
-        $env:Path = "$rustBin;$env:Path"
-        # Use the same linker family for import libraries and the final PE import table.
-        $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = '-C dlltool=llvm-dlltool.exe -C linker=rust-lld.exe -C linker-flavor=ld.lld'
-    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $PSScriptRoot 'target'))
     & .\Build-ReleaseBinary.ps1
     $out = Join-Path $PSScriptRoot 'portable-streaming'
     $engine = Join-Path $out 'engine'
@@ -52,6 +45,10 @@ try {
     if ((Get-FileHash $vad).Hash -ne '2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987') { throw 'Unexpected Silero checksum.' }
     curl.exe -fsSL --retry 2 'https://raw.githubusercontent.com/snakers4/silero-vad/v6.2/LICENSE' -o "$out\licenses\Silero-MIT.txt"
     if ($LASTEXITCODE) { throw 'Speech detector license download failed.' }
+    curl.exe -fsSL 'https://docs.nvidia.com/cuda/archive/12.4.0/eula/index.html' -o "$out\licenses\NVIDIA-CUDA-12.4.html"
+    if ($LASTEXITCODE) { throw 'CUDA redistribution notice unavailable.' }
+    python -B gpui\installer\prepare.py $out --portable-notices
+    if ($LASTEXITCODE) { throw 'Portable payload or notices verification failed.' }
     $exe = Join-Path $out 'StolasCaptions.exe'
     if ($VerifyStartup) {
         $app = Start-Process -FilePath $exe -WorkingDirectory $out -PassThru

@@ -24,13 +24,15 @@ try {
             finally { $voice.SetOutputToNull(); $stream.Dispose() }
         }
     } finally { $voice.Dispose() }
-    python tools\private_ui.py "$PWD\portable-streaming\StolasCaptions.exe" "$env:STOLAS_DEMO_DIR\station"
+    cargo build -p stolas-captions-nwg --release --locked
+    if ($LASTEXITCODE) { throw 'Legacy UI fixture build failed.' }
+    python tools\private_ui.py "$PWD\target\release\StolasCaptionsLegacy.exe" "$env:STOLAS_DEMO_DIR\station"
     if ($LASTEXITCODE) { throw 'Private source picker capture failed.' }
-    cargo test --release --locked --test local_translation -- --ignored --exact synthetic_speech_and_latest_revision
+    cargo test -p stolas-captions-nwg --release --locked --test local_translation -- --ignored --exact synthetic_speech_and_latest_revision
     if ($LASTEXITCODE) { throw 'Offline speech/translation verification failed.' }
-    cargo test --release --locked --bin StolasCaptions -- --ignored --exact floating_captions::renderer::tests::release_caption_frame
+    cargo test -p stolas-captions-nwg --release --locked --bin StolasCaptionsLegacy -- --ignored --exact floating_captions::renderer::tests::release_caption_frame
     if ($LASTEXITCODE -or !(Test-Path "$env:STOLAS_DEMO_DIR\bilingual.rgba")) { throw 'Native caption capture failed.' }
-    $log = cargo test --release --locked --bin StolasCaptions --no-run --message-format=json
+    $log = cargo test -p stolas-captions-nwg --release --locked --bin StolasCaptionsLegacy --no-run --message-format=json
     if ($LASTEXITCODE) { throw 'Private editor fixture build failed.' }
     $runner = ($log | ForEach-Object {$_ | ConvertFrom-Json} | Where-Object {$_.executable -and $_.profile.test}).executable
     python tools\private_richedit.py $runner

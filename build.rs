@@ -51,9 +51,9 @@ fn version_info() -> Vec<u8> {
     .collect();
     let strings: Vec<_> = [
         ("ProductName", "Stolas Captions"),
-        ("FileDescription", "Stolas Captions"),
-        ("InternalName", "StolasCaptions"),
-        ("OriginalFilename", "StolasCaptions.exe"),
+        ("FileDescription", "Stolas Captions (legacy NWG frontend)"),
+        ("InternalName", "StolasCaptionsLegacy"),
+        ("OriginalFilename", "StolasCaptionsLegacy.exe"),
         ("FileVersion", version),
         ("ProductVersion", version),
     ]
