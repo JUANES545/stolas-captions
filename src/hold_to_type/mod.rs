@@ -3,11 +3,19 @@ mod cues;
 mod destination;
 pub(crate) mod indicator;
 mod phrase_start;
+mod recovery;
+pub(crate) use recovery::{
+    DRAFT_STOPPED, DRAFT_WRITTEN, FULL as RECOVERY_FULL, Kind as RecoveryKind, PARTIAL,
+    RecoveryHead, UNCERTAIN, UNSENT,
+};
+use recovery::{Fragment, Receipt};
 #[cfg(test)]
 mod phrase_tests;
 #[cfg(test)]
 mod tests;
 mod wave;
+#[allow(unused_imports)]
+pub(crate) use wave::Level as AuthorizedLevel;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use destination::Destination;
@@ -170,11 +178,27 @@ impl Binding {
     }
 
     fn register(self) -> Result<()> {
-        ensure!(
-            unsafe { RegisterHotKey(null_mut(), 1, self.mods | MOD_NOREPEAT, self.key) } != 0,
-            "The shortcut is reserved or registered by another application."
-        );
+        if unsafe { RegisterHotKey(null_mut(), 1, self.mods | MOD_NOREPEAT, self.key) } == 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(1409) {
+                bail!(
+                    "{} is in use. Disarm it in the other app or choose another shortcut.",
+                    Self::shortcut_name(self.key, self.mods)?
+                );
+            }
+            bail!(
+                "Cannot register {}: {err}",
+                Self::shortcut_name(self.key, self.mods)?
+            )
+        }
         Ok(())
+    }
+    fn matches_message(self, m: &MSG) -> bool {
+        m.message == WM_HOTKEY
+            && m.wParam == 1
+            && m.hwnd.is_null()
+            && (m.lParam as u32 >> 16) == self.key
+            && (m.lParam as u32 & 0xffff & !MOD_NOREPEAT) == self.mods
     }
 
     fn held(self) -> bool {
@@ -218,8 +242,10 @@ struct State {
     prefixed: Vec<Weak<AtomicBool>>,
     panel: indicator::Options,
     level: wave::Level,
+    level_listener: Option<Arc<dyn Fn(wave::Level) + Send + Sync>>,
+    external_badge: Option<BadgeRoute>,
     placing: bool,
-    recovery: Option<String>,
+    recovery: recovery::Recovery,
     holds: VecDeque<Hold>,
     notes: Vec<String>,
     output: Option<mpsc::Sender<Delivery>>,
@@ -300,7 +326,7 @@ impl Clip {
 }
 struct Delivery {
     tag: Tag,
-    text: String,
+    fragment: Fragment,
     provisional: bool,
     generation: u64,
     reply: mpsc::SyncSender<Result<()>>,
@@ -380,19 +406,6 @@ impl Source {
         s.panel = options;
         s.placing = placing;
     }
-    fn retain_unconfirmed(&self, words: String, error: &anyhow::Error) {
-        let mut s = self.0.lock().unwrap();
-        s.recovery = Some(words);
-        s.notes.push(format!(
-            "{error:#} Check the draft. Settings → Recover text."
-        ));
-        if let Some(notify) = &s.notify {
-            notify();
-        }
-    }
-    pub fn take_recovery(&self) -> Option<String> {
-        self.0.lock().unwrap().recovery.take()
-    }
     #[cfg(test)]
     pub(crate) fn fixture_press(&self) -> Result<()> {
         self.accept(
@@ -421,6 +434,7 @@ impl Source {
     fn accept(&self, tag: Tag, now: u64, compose: bool) -> Result<()> {
         let mut s = self.0.lock().unwrap();
         ensure!(!s.placing, "Save the indicator position before dictating.");
+        s.recovery.check_space()?;
         s.level = wave::Level::default();
         ensure!(
             s.selected.as_ref().is_some_and(|t| t.open_window().is_ok()),
@@ -555,6 +569,7 @@ impl Source {
             s.history.expire(now);
         }
         let mut level = s.level;
+        let mut fed = false;
         let meter = s.panel.wave && !s.placing;
         let clock = std::time::Instant::now();
         let mut clips = Vec::new();
@@ -570,6 +585,7 @@ impl Source {
                     let part = &bytes[from * 2..to * 2];
                     if meter && !h.closed {
                         level.packet(part, clock);
+                        fed = true;
                     }
                     if super::audio::has_signal(part) {
                         h.last_voice = *stamp + to as u64 * FRAME;
@@ -613,7 +629,17 @@ impl Source {
             !done
         });
         s.level = level;
-        (clips, std::mem::take(&mut s.notes))
+        let notify = if fed { s.level_listener.clone() } else { None };
+        let notes = std::mem::take(&mut s.notes);
+        drop(s);
+        if let Some(notify) = notify {
+            notify(level);
+        }
+        (clips, notes)
+    }
+    #[allow(dead_code)]
+    pub(crate) fn on_authorized_level(&self, f: impl Fn(wave::Level) + Send + Sync + 'static) {
+        self.0.lock().unwrap().level_listener = Some(Arc::new(f));
     }
 
     pub fn preview_clip(&self) -> Option<Clip> {
@@ -636,29 +662,97 @@ impl Source {
         })
     }
     pub fn deliver(&self, clip: Clip, text: String) -> Result<()> {
-        if !clip.tag.valid.load(Ordering::Acquire) {
+        if clip.provisional && !clip.is_valid() {
             return Ok(());
         }
-        let tx = self.0.lock().unwrap().output.clone();
-        if let Some(tx) = tx {
-            let (reply, result) = mpsc::sync_channel(1);
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (reply, result) = mpsc::sync_channel(1);
+        // Enqueue under the same lock as shutdown's output cutoff. After join there
+        // can be no older handoff still waiting to materialize in the recovery count.
+        let sent = {
+            let mut s = self.0.lock().unwrap();
+            let tx = s
+                .output
+                .clone()
+                .context("Shortcut disarmed before delivery.")?;
+            let fragment = s
+                .recovery
+                .stage(self, words, clip.provisional)
+                .map_err(|e| {
+                    clip.cancel();
+                    anyhow!("{e} This fragment was not sent or saved.")
+                })?;
             tx.send(Delivery {
                 tag: clip.tag,
-                text,
+                fragment,
                 provisional: clip.provisional,
                 generation: clip.generation,
                 reply,
             })
-            .map_err(|_| anyhow!("Shortcut disarmed before delivery."))?;
-            result
-                .recv()
-                .context("Shortcut disarmed before delivery.")??;
-        }
+        };
+        sent.map_err(|_| anyhow!("Shortcut disarmed before delivery."))?;
+        result
+            .recv()
+            .context("Shortcut disarmed before delivery.")??;
         Ok(())
     }
 
     pub fn timestamp(&self) -> u64 {
         clock()
+    }
+    #[cfg(feature = "fixtures")]
+    pub(crate) fn fixture_meter_packets(&self, field: isize, log: &std::path::Path) -> Result<()> {
+        let tag = Arc::new(Ticket {
+            valid: Arc::new(AtomicBool::new(true)),
+        });
+        let pcm: Vec<u8> = (0..320)
+            .flat_map(|i| ((i % 40 * 550 - 11000) as i16).to_le_bytes())
+            .collect();
+        let report = log.with_extension("packets");
+        let route = self
+            .0
+            .lock()
+            .unwrap()
+            .external_badge
+            .clone()
+            .context("missing GPUI badge route")?;
+        self.select(Some(crate::targets::AudioSource::EntirePc)); // Model identity only; no capture or input registration.
+        let mut stamp = self.timestamp();
+        self.packet(stamp, &pcm);
+        self.drain(stamp + FRAME * 320, false);
+        ensure!(
+            self.0.lock().unwrap().level.at(std::time::Instant::now()) == 0.,
+            "unadmitted PCM reached meter"
+        );
+        self.accept(tag.clone(), stamp, false)?;
+        let current = || phase_for(&Arc::downgrade(&tag), Some(&tag), true).map(|_| field);
+        (route.send)(current());
+        std::thread::sleep(Duration::from_millis(1500));
+        for _ in 0..70 {
+            self.packet(stamp, &pcm);
+            stamp += FRAME * 320;
+            self.0.lock().unwrap().advance_hold(&tag, true, stamp);
+            self.drain(stamp, false);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        tag.valid.store(false, Ordering::Release);
+        (route.send)(current());
+        self.packet(stamp, &pcm);
+        let (clips, _) = self.drain(stamp + 320 * FRAME, true);
+        ensure!(
+            clips.is_empty() && !self.held() && current().is_none(),
+            "cancelled hold retained audio/indicator"
+        );
+        ensure!(
+            route.healthy.load(Ordering::Acquire),
+            "native indicator fallback occurred"
+        );
+        std::fs::write(
+            report,
+            "no hold: no level; admitted: 70 PCM packets; invalidated: no clip, badge hidden; GPUI route healthy",
+        )?;
+        Ok(())
     }
 }
 
@@ -671,6 +765,29 @@ pub struct Controller {
 }
 
 impl Controller {
+    #[cfg(test)]
+    pub(crate) fn fixture_deferred_until_disarm(&self, words: &str) -> Result<()> {
+        let mut buffer = BrowserBuffer::default();
+        buffer.push(
+            &Clip::fixture(Vec::new()).tag,
+            self.source.stage(words, false)?,
+        )?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let mut worker = self.worker.lock().unwrap();
+        ensure!(worker.is_none());
+        *worker = Some((
+            stop,
+            thread::spawn(move || {
+                while !flag.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(4));
+                }
+                drop(buffer);
+            }),
+        ));
+        Ok(())
+    }
+
     pub fn open() -> Result<Self> {
         let file = crate::profile::directory()?.join("hold-shortcut.txt");
         let binding = match fs::read_to_string(&file) {
@@ -718,6 +835,10 @@ impl Controller {
         self.binding.lock().unwrap().clone()
     }
     pub fn configure(&self, s: &str) -> Result<()> {
+        self.check_binding(s)?;
+        self.persist_binding(s)
+    }
+    pub(crate) fn check_binding(&self, s: &str) -> Result<()> {
         let binding = Binding::parse(s)?;
         if self.binding() == s.trim() {
             return Ok(());
@@ -726,7 +847,15 @@ impl Controller {
             self.worker.lock().unwrap().is_none(),
             "Disarm the shortcut before changing it."
         );
-        if let Some(b) = binding {
+        #[cfg(feature = "fixtures")]
+        let fixture_probe = (std::env::args().any(|a| a == "--fixture")
+            && std::env::var_os("STOLAS_FIXTURE_ARM").is_some())
+            || std::env::args().any(|a| a == "--fixture-monitor");
+        #[cfg(not(feature = "fixtures"))]
+        let fixture_probe = false;
+        if let Some(b) = binding
+            && !fixture_probe
+        {
             // Use a separate thread so the probe cannot collide with UI-thread hotkey IDs.
             thread::spawn(move || {
                 b.register()?;
@@ -738,16 +867,20 @@ impl Controller {
             .join()
             .map_err(|_| anyhow!("Shortcut probe failed."))??;
         }
-        fs::create_dir_all(self.file.parent().unwrap())?;
-        let tmp = self
-            .file
-            .with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, s.trim())?;
-        fs::rename(tmp, &self.file)?;
+        Ok(())
+    }
+    pub(crate) fn persist_binding(&self, s: &str) -> Result<()> {
+        if self.binding() == s.trim() {
+            return Ok(());
+        }
+        crate::preferences::save_value(self.file.clone(), s.trim())?;
         *self.binding.lock().unwrap() = s.trim().to_owned();
         Ok(())
     }
     pub fn arm(&self, enabled: bool) -> Result<()> {
+        self.arm_using(enabled, &self.binding())
+    }
+    pub(crate) fn arm_using(&self, enabled: bool, candidate: &str) -> Result<()> {
         let mut worker = self.worker.lock().unwrap();
         if !enabled {
             if let Some((stop, handle)) = worker.take() {
@@ -757,15 +890,24 @@ impl Controller {
                     .map_err(|_| anyhow!("Shortcut monitor failed."))?;
             }
         } else if worker.is_none() {
-            let binding =
-                Binding::parse(&self.binding())?.context("Choose a shortcut before arming.")?;
+            let binding = Binding::parse(candidate)?.context("Choose a shortcut before arming.")?;
             let (ready, result) = mpsc::sync_channel(1);
             let stop = Arc::new(AtomicBool::new(false));
             let (flag, source) = (stop.clone(), self.source());
             let mode = self.mode.get();
             let handle = thread::spawn(move || {
+                #[cfg(feature = "fixtures")]
+                if std::env::args().any(|a| a == "--fixture-monitor") {
+                    if let Err(e) = fixture_queue(binding, mode, flag, &ready, &source) {
+                        let _ = ready.send(Err(e));
+                    }
+                    return;
+                }
                 if let Err(e) = listen(binding, mode, &source, flag, &ready) {
-                    let _ = ready.send(Err(e));
+                    let message = format!("{e:#}");
+                    if ready.send(Err(e)).is_err() {
+                        source.note(format!("Shortcut monitor stopped: {message}"));
+                    }
                 }
             });
             result.recv()??;
@@ -808,12 +950,47 @@ struct Entry {
     target: Destination,
     epoch: u64,
     wrote: bool,
-    pending: String,
-    pending_tag: Option<Tag>,
+    pending: BrowserBuffer,
     sounded: bool,
     composition: Option<composition::Composition>,
     next_segment: u64,
     leading_space: Option<bool>,
+}
+#[derive(Default)]
+struct BrowserBuffer(Option<(Tag, Fragment)>);
+impl BrowserBuffer {
+    fn push(&mut self, tag: &Tag, fragment: Fragment) -> Result<()> {
+        let Some((_, current)) = self.0.as_mut() else {
+            self.0 = Some((tag.clone(), fragment));
+            return Ok(());
+        };
+        if current.words.len() + fragment.words.len() + 1 > recovery::FRAGMENT_BYTES {
+            self.0 = None;
+            bail!(UNSENT);
+        }
+        current.words.push(' ');
+        current.words.push_str(&fragment.words);
+        fragment.discard();
+        Ok(())
+    }
+
+    fn take_ready(
+        &mut self,
+        mode: Mode,
+        active: Option<&Tag>,
+        keys_clear: impl FnOnce() -> bool,
+    ) -> Option<(Tag, Fragment)> {
+        let (tag, _) = self.0.as_ref()?;
+        if mode.browser_ready(
+            active.is_some(),
+            active.is_some_and(|t| Arc::ptr_eq(t, tag)),
+            keys_clear(),
+        ) {
+            self.0.take()
+        } else {
+            None
+        }
+    }
 }
 // Consume the held interval once. Decoder, browser delivery and key repeat
 // can outlive it; none of them is a second release.
@@ -845,10 +1022,105 @@ fn phase_for(ticket: &Weak<Ticket>, active: Option<&Tag>, same_focus: bool) -> O
         .then_some(Phase::Listening)
 }
 struct Com;
+#[cfg(feature = "fixtures")]
+fn fixture_queue(
+    binding: Binding,
+    mode: Mode,
+    stop: Arc<AtomicBool>,
+    ready: &mpsc::SyncSender<Result<()>>,
+    source: &Source,
+) -> Result<()> {
+    use std::io::Write;
+    let dir = PathBuf::from(
+        std::env::var_os("STOLAS_FIXTURE_THREAD").context("Missing private fixture path")?,
+    );
+    let mut output = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join("events"))?;
+    let mut msg = MSG::default();
+    unsafe {
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+    }
+    let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    fs::write(dir.join("thread.tmp"), id.to_string())?;
+    fs::rename(dir.join("thread.tmp"), dir.join("thread"))?;
+    ready.send(Ok(()))?;
+    let (mut active, mut stamp, mut mods, mut main_down) = (false, None, 0u32, false);
+    while !stop.load(Ordering::Acquire) {
+        if unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
+            thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        let press = binding.matches_message(&msg);
+        if !press && msg.message != WM_APP + 77 {
+            continue;
+        }
+        if press && mode == Mode::Toggle && !distinct_tap(&mut stamp, msg.time) {
+            continue;
+        }
+        if !press {
+            mods = msg.wParam as u32;
+            main_down = msg.lParam != 0;
+        }
+        let down = binding.held_with(|v| match v as u16 {
+            VK_CONTROL => mods & MOD_CONTROL != 0,
+            VK_SHIFT => mods & MOD_SHIFT != 0,
+            VK_MENU => mods & MOD_ALT != 0,
+            _ => main_down,
+        });
+        let (keep, start) = mode.action(active, press, down);
+        if active && !keep {
+            active = false;
+            writeln!(output, "stop")?;
+        }
+        if start {
+            active = true;
+            writeln!(output, "start")?;
+        }
+    }
+    fs::write(
+        dir.join("source-at-exit"),
+        if source.0.lock().unwrap().selected.is_none() {
+            "none"
+        } else {
+            "selected"
+        },
+    )?;
+    fs::remove_file(dir.join("thread"))?;
+    Ok(())
+}
 impl Drop for Com {
     fn drop(&mut self) {
         unsafe {
             CoUninitialize();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BadgeRoute {
+    healthy: Arc<AtomicBool>,
+    send: Arc<dyn Fn(Option<isize>) + Send + Sync>,
+}
+#[allow(dead_code)]
+impl Source {
+    pub(crate) fn set_badge_renderer(
+        &self,
+        healthy: Arc<AtomicBool>,
+        send: impl Fn(Option<isize>) + Send + Sync + 'static,
+    ) {
+        self.0.lock().unwrap().external_badge = Some(BadgeRoute {
+            healthy,
+            send: Arc::new(send),
+        });
+    }
+}
+struct BadgeState(Option<BadgeRoute>, Option<isize>);
+impl Drop for BadgeState {
+    fn drop(&mut self) {
+        if let Some(route) = &self.0 {
+            (route.send)(None);
         }
     }
 }
@@ -883,9 +1155,21 @@ fn listen(
         hooks.0.push(hook);
     }
     binding.register()?;
-    let mut indicator = Indicator::new()
-        .map_err(|e| src.0.lock().unwrap().notes.push(e.to_string()))
-        .ok();
+    let mut routed = BadgeState(
+        src.0
+            .lock()
+            .unwrap()
+            .external_badge
+            .clone()
+            .filter(|r| r.healthy.load(Ordering::Acquire)),
+        None,
+    );
+    let native_badge = || Indicator::new().map_err(|e| src.note(e.to_string())).ok();
+    let mut indicator = if routed.0.is_none() {
+        native_badge()
+    } else {
+        None
+    };
     let (tx, rx) = mpsc::channel::<Delivery>();
     src.0.lock().unwrap().output = Some(tx);
     ready.send(Ok(()))?;
@@ -899,7 +1183,7 @@ fn listen(
         let mut msg = MSG::default();
         let mut press = false;
         while unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            if msg.message == WM_HOTKEY && msg.wParam == 1 {
+            if binding.matches_message(&msg) {
                 if mode == Mode::Toggle && !distinct_tap(&mut previous_tap, msg.time) {
                     continue;
                 }
@@ -1042,8 +1326,7 @@ fn listen(
                         target,
                         epoch,
                         wrote: false,
-                        pending: String::new(),
-                        pending_tag: None,
+                        pending: BrowserBuffer::default(),
                     });
                     active = Some(tag);
                     started = std::time::Instant::now();
@@ -1077,16 +1360,33 @@ fn listen(
                 src.cue(true);
             }
         }
+        if routed
+            .0
+            .as_ref()
+            .is_some_and(|r| !r.healthy.load(Ordering::Acquire))
+        {
+            if let Some(route) = routed.0.take() {
+                (route.send)(None);
+            }
+            indicator = native_badge();
+        }
+        let next = entries.iter().rev().find_map(|e| {
+            phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
+                .map(|phase| (phase, e.target.field()))
+        });
+        if let Some(route) = &routed.0 {
+            let field = next.map(|(_, h)| h as isize);
+            if routed.1 != field {
+                routed.1 = field;
+                (route.send)(field);
+            }
+        }
         if let Some(badge) = indicator.as_mut() {
             let (options, level) = {
                 let s = src.0.lock().unwrap();
                 (s.panel, s.level)
             };
             badge.configure(options, level);
-            let next = entries.iter().rev().find_map(|e| {
-                phase_for(&e.tag, active.as_ref(), e.epoch == FOCUS_EPOCH.get())
-                    .map(|phase| (phase, e.target.field()))
-            });
             if let Err(e) = badge.update(next) {
                 src.note(e.to_string());
                 indicator = None;
@@ -1097,14 +1397,21 @@ fn listen(
                 .iter_mut()
                 .find(|e| e.tag.ptr_eq(&Arc::downgrade(&d.tag)))
             {
-                let words = d.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                if d.generation < entry.next_segment
-                    || !d.tag.valid.load(Ordering::Acquire)
+                if d.generation < entry.next_segment {
+                    d.fragment.discard();
+                    let _ = d.reply.send(Ok(()));
+                    continue;
+                }
+                if !d.tag.valid.load(Ordering::Acquire)
                     || d.provisional
                         && (!active.as_ref().is_some_and(|a| Arc::ptr_eq(a, &d.tag))
                             || mode == Mode::Hold && !binding.held())
                 {
-                    let _ = d.reply.send(Ok(()));
+                    let _ = d.reply.send(if d.provisional {
+                        Ok(())
+                    } else {
+                        Err(anyhow!(UNSENT))
+                    });
                     continue;
                 }
                 if let Some(c) = entry.composition.as_mut() {
@@ -1112,24 +1419,22 @@ fn listen(
                         *epoch == entry.epoch && entry.target.continues(&uia, caret)
                     });
                     let space = *entry.leading_space.get_or_insert(entry.wrote || adjacent);
-                    let chunk = if space && !words.is_empty() {
-                        format!(" {words}")
-                    } else {
-                        words.clone()
-                    };
-                    let result = c.revise(&chunk, !d.provisional, || {
-                        ensure!(
-                            !stop.load(Ordering::Acquire)
-                                && entry.epoch == FOCUS_EPOCH.get()
-                                && d.tag.valid.load(Ordering::Acquire),
-                            "Focus changed; draft cancelled."
-                        );
-                        entry.target.verify(&uia)
+                    let nonempty = !d.fragment.words.is_empty();
+                    let result = d.fragment.write(space, |chunk, awaiting| {
+                        c.revise(chunk, !d.provisional, awaiting, || {
+                            ensure!(
+                                !stop.load(Ordering::Acquire)
+                                    && entry.epoch == FOCUS_EPOCH.get()
+                                    && d.tag.valid.load(Ordering::Acquire),
+                                "Focus changed; draft cancelled."
+                            );
+                            entry.target.verify(&uia)
+                        })
                     });
                     if result.is_err() {
                         d.tag.valid.store(false, Ordering::Release);
                     } else if !d.provisional {
-                        entry.wrote |= !words.is_empty();
+                        entry.wrote |= nonempty;
                         entry.leading_space = None;
                         entry.next_segment = d.generation + 1;
                         last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
@@ -1144,43 +1449,30 @@ fn listen(
                     continue;
                 }
                 entry.next_segment = d.generation + 1;
-                if words.is_empty() {
+                if d.fragment.words.is_empty() {
                     let _ = d.reply.send(Ok(()));
                     continue;
                 }
                 // Chromium can discard WM_CHAR while Ctrl/Alt is physically down.
                 // Queue confirmed text until physical keys and the logical mode permit insertion.
                 if entry.target.is_web() {
-                    if entry.pending.len() + words.len() + 1 > 32_768 {
+                    let result = entry.pending.push(&d.tag, d.fragment);
+                    if result.is_err() {
                         d.tag.valid.store(false, Ordering::Release);
-                        entry.pending.clear();
-                        entry.pending_tag = None;
-                        let _ = d.reply.send(Err(anyhow!(
-                            "Held browser text exceeded the delivery limit. Use a shorter hold."
-                        )));
-                    } else {
-                        if !entry.pending.is_empty() {
-                            entry.pending.push(' ');
-                        }
-                        entry.pending.push_str(&words);
-                        entry.pending_tag = Some(d.tag.clone());
-                        let _ = d.reply.send(Ok(()));
                     }
+                    let _ = d.reply.send(result);
                     continue;
                 }
                 let adjacent = last_insert.as_ref().is_some_and(|(epoch, caret)| {
                     *epoch == entry.epoch && entry.target.continues(&uia, caret)
                 });
-                let text = if entry.wrote || adjacent {
-                    format!(" {words}")
-                } else {
-                    words
-                };
-                let result = entry.target.insert(&uia, &text, || {
-                    !stop.load(Ordering::Acquire)
-                        && entry.epoch == FOCUS_EPOCH.get()
-                        && d.tag.valid.load(Ordering::Acquire)
-                });
+                let result = entry
+                    .target
+                    .insert(d.fragment, &uia, entry.wrote || adjacent, || {
+                        !stop.load(Ordering::Acquire)
+                            && entry.epoch == FOCUS_EPOCH.get()
+                            && d.tag.valid.load(Ordering::Acquire)
+                    });
                 if result.is_err() {
                     d.tag.valid.store(false, Ordering::Release);
                 } else {
@@ -1189,14 +1481,15 @@ fn listen(
                 }
                 result
             } else {
-                Ok(())
+                if d.provisional {
+                    Ok(())
+                } else {
+                    Err(anyhow!(UNSENT))
+                }
             };
             let _ = d.reply.send(result);
         }
         for entry in &mut entries {
-            let Some(tag) = entry.pending_tag.as_ref() else {
-                continue;
-            };
             let keys_clear = || {
                 ![
                     binding.key as i32,
@@ -1209,24 +1502,15 @@ fn listen(
                 .iter()
                 .any(|&k| unsafe { GetAsyncKeyState(k) < 0 })
             };
-            if !mode.browser_ready(
-                active.is_some(),
-                active.as_ref().is_some_and(|t| Arc::ptr_eq(t, tag)),
-                keys_clear(),
-            ) {
+            let Some((tag, fragment)) = entry.pending.take_ready(mode, active.as_ref(), keys_clear)
+            else {
                 continue;
-            }
-            let tag = tag.clone();
-            entry.pending_tag = None;
-            let mut words = std::mem::take(&mut entry.pending);
-            if entry.wrote
+            };
+            let space = entry.wrote
                 || last_insert.as_ref().is_some_and(|(epoch, caret)| {
                     *epoch == entry.epoch && entry.target.continues(&uia, caret)
-                })
-            {
-                words.insert(0, ' ');
-            }
-            let result = entry.target.insert(&uia, &words, || {
+                });
+            let result = entry.target.insert(fragment, &uia, space, || {
                 !stop.load(Ordering::Acquire)
                     && keys_clear()
                     && entry.epoch == FOCUS_EPOCH.get()
@@ -1234,7 +1518,7 @@ fn listen(
             });
             if let Err(e) = result {
                 tag.valid.store(false, Ordering::Release);
-                src.retain_unconfirmed(words, &e);
+                src.note(e.to_string());
             } else {
                 entry.wrote = true;
                 last_insert = entry.target.caret(&uia).ok().map(|pos| (entry.epoch, pos));
@@ -1244,13 +1528,16 @@ fn listen(
     }
     let mut s = src.0.lock().unwrap();
     Source::invalidate_history(&mut s, clock());
-    for entry in entries {
+    for entry in &entries {
         if let Some(tag) = entry.tag.upgrade() {
             tag.valid.store(false, Ordering::Release);
         }
     }
     s.holds.clear();
     s.output = None;
+    drop(s);
+    drop(entries);
+    drop(rx);
     unsafe {
         UnregisterHotKey(null_mut(), 1);
     }

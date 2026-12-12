@@ -1,5 +1,6 @@
+use super::{Fragment, Receipt};
 use anyhow::{Context, Result, ensure};
-use std::mem::size_of;
+use std::{cell::Cell, mem::size_of};
 use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -104,7 +105,12 @@ fn native_caret(hwnd: HWND) -> Result<usize> {
     Ok(start as usize)
 }
 
-fn insert_native(field: HWND, text: &str, revalidate: impl Fn() -> Result<()>) -> Result<()> {
+fn insert_native(
+    field: HWND,
+    text: &str,
+    awaiting: &Cell<Receipt>,
+    revalidate: impl Fn() -> Result<()>,
+) -> Result<()> {
     let wide: Vec<_> = text.encode_utf16().chain([0]).collect();
     let units = wide.len() - 1;
     let before = native_caret(field)?;
@@ -122,12 +128,14 @@ fn insert_native(field: HWND, text: &str, revalidate: impl Fn() -> Result<()>) -
         send(field, WM_GETTEXTLENGTH, 0, 0)? == length && native_caret(field)? == before,
         "The field or caret changed before delivery. Nothing was inserted."
     );
+    awaiting.set(Receipt::Attempted);
     send(field, EM_REPLACESEL, 1, wide.as_ptr() as isize)?;
     ensure!(
         native_caret(field)? == before + units
             && send(field, WM_GETTEXTLENGTH, 0, 0)? == length + units,
         "The field did not confirm the entire insertion. Check its contents; delivery stopped without retrying."
     );
+    awaiting.set(Receipt::Confirmed);
     Ok(())
 }
 
@@ -514,14 +522,34 @@ impl Destination {
         Ok(())
     }
 
-    pub fn insert(&self, uia: &IUIAutomation, text: &str, valid: impl Fn() -> bool) -> Result<()> {
-        self.insert_verified(uia, text, valid, || self.verify(uia))
+    pub fn insert(
+        &self,
+        fragment: Fragment,
+        uia: &IUIAutomation,
+        space: bool,
+        valid: impl Fn() -> bool,
+    ) -> Result<()> {
+        self.insert_verified(fragment, uia, space, valid, || self.verify(uia))
     }
 
     fn insert_verified(
         &self,
+        fragment: Fragment,
+        uia: &IUIAutomation,
+        space: bool,
+        valid: impl Fn() -> bool,
+        verify: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        fragment.write(space, |text, awaiting| {
+            self.write_text(uia, text, awaiting, valid, verify)
+        })
+    }
+
+    fn write_text(
+        &self,
         uia: &IUIAutomation,
         text: &str,
+        awaiting: &Cell<Receipt>,
         valid: impl Fn() -> bool,
         verify: impl Fn() -> Result<()>,
     ) -> Result<()> {
@@ -547,6 +575,7 @@ impl Destination {
                 verify()?;
                 ensure!(valid(), "Shortcut cancelled before insertion.");
                 for &mut unit in ch.encode_utf16(&mut [0; 2]) {
+                    awaiting.set(Receipt::Attempted);
                     send(self.focus.field, WM_CHAR, unit as usize, 1)?;
                 }
             }
@@ -562,6 +591,7 @@ impl Destination {
                     && (same(&expected.1, &observed.1) || blank_paragraph && observed.1.is_empty())
                 {
                     self.expected.set(stamp(&observed));
+                    awaiting.set(Receipt::Confirmed);
                     break;
                 }
                 ensure!(
@@ -575,7 +605,7 @@ impl Destination {
                 native_stamp(self.focus.field)? == self.expected.get(),
                 "Editor or caret changed before insertion."
             );
-            insert_native(self.focus.field, text, || {
+            insert_native(self.focus.field, text, awaiting, || {
                 verify()?;
                 ensure!(valid(), "Shortcut cancelled before insertion.");
                 ensure!(
@@ -594,6 +624,108 @@ impl Destination {
 mod tests {
     use super::*;
     use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETSEL};
+
+    #[test]
+    fn recovery_native_partial_writes_are_kept_without_external_reinsertion() -> Result<()> {
+        use super::super::Source;
+        use windows::Win32::System::Com::*;
+        use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+        crate::backlog_ui_tests::private_desktop();
+        unsafe extern "system" fn truncate(
+            hwnd: HWND,
+            msg: u32,
+            w: usize,
+            l: isize,
+            _: usize,
+            _: usize,
+        ) -> isize {
+            unsafe {
+                if msg == EM_REPLACESEL {
+                    let prefix = [*(l as *const u16), 0];
+                    return DefSubclassProc(hwnd, msg, w, prefix.as_ptr() as isize);
+                }
+                DefSubclassProc(hwnd, msg, w, l)
+            }
+        }
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let _com = super::super::Com;
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            let field = CreateWindowExW(
+                0,
+                windows::core::w!("EDIT").as_ptr(),
+                std::ptr::null(),
+                WS_CHILD | ES_PASSWORD as u32,
+                0,
+                0,
+                100,
+                25,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            ensure!(!field.is_null());
+            let source = Source::default();
+            let dest = || {
+                Destination::capture_at(
+                    &uia,
+                    Focus {
+                        top: field,
+                        field,
+                        pid: std::process::id(),
+                    },
+                    || unreachable!(),
+                )
+            };
+            ensure!(dest().is_err() && source.recovery_head().is_none());
+            send(
+                field,
+                windows_sys::Win32::UI::Controls::EM_SETPASSWORDCHAR,
+                0,
+                0,
+            )?;
+            SetWindowLongW(
+                field,
+                GWL_STYLE,
+                GetWindowLongW(field, GWL_STYLE) & !ES_PASSWORD,
+            );
+            let checked = |text| {
+                dest()?.insert_verified(
+                    source.stage(text, false)?,
+                    &uia,
+                    false,
+                    || true,
+                    || native_edit(field),
+                )
+            };
+            checked("0")?;
+            ensure!(source.recovery_head().is_none());
+            ensure!(SetWindowSubclass(field, Some(truncate), 1, 0) != 0);
+            for text in ["Alpha", "Beta"] {
+                ensure!(checked(text).unwrap_err().to_string() == super::super::UNCERTAIN);
+            }
+            let mut transcript = Vec::new();
+            let a = source.recovery_head().unwrap();
+            ensure!(a.count == 2);
+            for expected in ["Alpha", "Beta"] {
+                let id = source.recovery_head().unwrap().id;
+                ensure!(
+                    source.resolve_recovery(id, |words| {
+                        transcript.push(words.to_owned());
+                        true
+                    }) == Some(true)
+                );
+                ensure!(transcript.last().unwrap() == expected);
+                ensure!(source.resolve_recovery(id, |_| panic!("duplicate")) == None);
+            }
+            let mut units = [0u16; 8];
+            ensure!(send(field, WM_GETTEXT, units.len(), units.as_mut_ptr() as isize)? == 3);
+            ensure!(&units[..3] == [48, 65, 66]);
+            DestroyWindow(field);
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires tools/private_composer.py, never runs on the input desktop"]
@@ -816,7 +948,7 @@ mod tests {
                 let mut b = super::super::indicator::Indicator::new()?;
                 for _ in 0..3 {
                     b.update(Some((super::super::Phase::Listening, focus.field)))?;
-                    ensure!(b.visible_label() == "Hold to type");
+                    ensure!(b.visible_label() == "Dictation indicator");
                     ensure!(
                         editor_parts(&uia, &el)? == parts,
                         "Indicator changed the host document"
@@ -832,10 +964,12 @@ mod tests {
                 "Synthetic initial caret is not in the middle: {:?}",
                 parts
             );
-            let insert = |chunk: &str| {
+            let source = super::super::Source::default();
+            let flush = |fragment| {
                 dest.insert_verified(
+                    fragment,
                     &uia,
-                    chunk,
+                    false,
                     || true,
                     || {
                         let mut gui = GUITHREADINFO {
@@ -854,6 +988,7 @@ mod tests {
                     },
                 )
             };
+            let insert = |chunk: &str| flush(source.stage(chunk, false)?);
             if mode == "live-toggle" {
                 let edge = |down| {
                     send(
@@ -904,19 +1039,89 @@ mod tests {
                 )?;
                 return Ok(report);
             }
-            let delivery = insert("café");
+            if mode == "moved-caret" {
+                use super::super::{BrowserBuffer, Clip, Mode};
+                let mut buffered = BrowserBuffer::default();
+                buffered.push(
+                    &Clip::fixture(Vec::new()).tag,
+                    source.stage("synthetic final", false)?,
+                )?;
+                let (_, caret) = editor_ranges(&uia, &el)?;
+                ensure!(caret.Move(TextUnit_Character, -1)? == -1);
+                caret.Select()?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let changed = loop {
+                    let next = editor_parts(&uia, &el)?;
+                    if next != parts {
+                        break next;
+                    }
+                    ensure!(
+                        std::time::Instant::now() < until,
+                        "Fixture caret did not move"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                };
+                let (_, words) = buffered.take_ready(Mode::Hold, None, || true).unwrap();
+                ensure!(flush(words).unwrap_err().to_string() == super::super::UNSENT);
+                let head = source
+                    .recovery_head()
+                    .context("Admitted final lost when caret moved before flush")?;
+                ensure!(head.kind == super::super::RecoveryKind::NotSent);
+                ensure!(source.resolve_recovery(head.id, |s| s == "synthetic final") == Some(true));
+                ensure!(editor_parts(&uia, &el)? == changed);
+                return Ok("Admitted final recovered after caret move; no browser write.".into());
+            }
             if mode == "ignored" {
-                let err = delivery
-                    .err()
-                    .context("Ignored input reported as a successful insertion")?;
-                ensure!(format!("{err:#}").contains("did not confirm"));
+                use super::super::{BrowserBuffer, Clip, Mode, UNCERTAIN};
+                for (mode, words) in [(Mode::Hold, "Alpha"), (Mode::Toggle, "Beta")] {
+                    let tag = Clip::fixture(Vec::new()).tag;
+                    let mut buffered = BrowserBuffer::default();
+                    buffered.push(&tag, source.stage(words, false)?)?;
+                    ensure!(buffered.take_ready(mode, Some(&tag), || false).is_none());
+                    let (_, text) = buffered
+                        .take_ready(mode, None, || true)
+                        .context("Buffer not released")?;
+                    ensure!(flush(text).unwrap_err().to_string() == UNCERTAIN);
+                }
+                ensure!(source.recovery_head().unwrap().count == 2);
+                for words in ["Alpha", "Beta"] {
+                    let id = source.recovery_head().unwrap().id;
+                    ensure!(source.resolve_recovery(id, |saved| saved == words) == Some(true));
+                    ensure!(source.resolve_recovery(id, |_| panic!("duplicate")) == None);
+                }
                 ensure!(
                     editor_parts(&uia, &el)? == parts,
                     "Rejected input changed existing text"
                 );
-                return Ok("Ignored character messages did not produce a success receipt".into());
+                return Ok("Two deferred writes lacked a receipt. Recovered both FIFO; the browser draft did not change.".into());
             }
-            delivery.context("delivery")?;
+            if mode == "hold-release" {
+                use super::super::{BrowserBuffer, Clip, Mode};
+                let tag = Clip::fixture(Vec::new()).tag;
+                let mut pending = BrowserBuffer::default();
+                pending.push(&tag, source.stage("café", false)?)?;
+                ensure!(
+                    pending
+                        .take_ready(Mode::Hold, Some(&tag), || true)
+                        .is_none()
+                );
+                ensure!(pending.take_ready(Mode::Hold, None, || false).is_none());
+                ensure!(
+                    editor_parts(&uia, &el)? == parts,
+                    "Hold wrote before release"
+                );
+                let (_, fragment) = pending
+                    .take_ready(Mode::Hold, None, || true)
+                    .context("Held final did not release")?;
+                flush(fragment)?;
+                ensure!(
+                    pending.take_ready(Mode::Hold, None, || true).is_none(),
+                    "Duplicate Hold final"
+                );
+            } else {
+                insert("café").context("delivery")?;
+            }
+            ensure!(source.recovery_head().is_none());
             if probe.is_some() {
                 insert(" aquí")?;
             }
@@ -942,6 +1147,9 @@ mod tests {
                 Ok(())
             };
             receipt("Verified synthetic insertion")?;
+            if mode == "hold-release" {
+                return Ok("Browser text unchanged during simulated hold and pending modifier; one DOM receipt after release, no Enter or duplicate.".into());
+            }
             if let Some((alt, key, scan)) = probe {
                 send(
                     focus.field,
@@ -994,7 +1202,8 @@ mod tests {
         let probe = || -> Result<()> {
             send(field, EM_SETSEL, 1, 1)?;
             send(field, EM_SETLIMITTEXT, 20, 0)?;
-            let moved = insert_native(field, "xyz", || {
+            let awaiting = Cell::default();
+            let moved = insert_native(field, "xyz", &awaiting, || {
                 send(field, EM_SETSEL, 2, 2)?;
                 send(field, EM_SETLIMITTEXT, 5, 0)?;
                 Ok(())
@@ -1002,7 +1211,7 @@ mod tests {
             ensure!(moved.is_err(), "Caret movement masked a truncated insert");
             assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 3);
             send(field, EM_SETLIMITTEXT, 20, 0)?;
-            let moved_only = insert_native(field, "xyz", || {
+            let moved_only = insert_native(field, "xyz", &awaiting, || {
                 send(field, EM_SETSEL, 0, 0)?;
                 Ok(())
             });
@@ -1010,7 +1219,7 @@ mod tests {
             assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 3);
             send(field, EM_SETSEL, 1, 1)?;
             send(field, EM_SETLIMITTEXT, 4, 0)?;
-            let result = insert_native(field, "xyz", || Ok(()));
+            let result = insert_native(field, "xyz", &awaiting, || Ok(()));
             let length = send(field, WM_GETTEXTLENGTH, 0, 0)?;
             eprintln!(
                 "capacity: acknowledged={}, inserted_units={}",
@@ -1018,17 +1227,17 @@ mod tests {
                 length - 3
             );
             ensure!(
-                result.is_err() && length == 3,
+                result.is_err() && length == 3 && awaiting.get() == Receipt::NotSent,
                 "Partial insert acknowledged"
             );
-            let inserted = insert_native(field, "ñ", || Ok(()));
+            let inserted = insert_native(field, "ñ", &awaiting, || Ok(()));
             inserted.context("Exact-fit insert")?;
             let mut out = [0u16; 5];
             send(field, WM_GETTEXT, out.len(), out.as_mut_ptr() as isize)?;
             assert_eq!(String::from_utf16(&out[..4])?, "añbc");
 
             send(field, EM_SETLIMITTEXT, 20, 0)?;
-            let unconfirmed = insert_native(field, "xyz", || {
+            let unconfirmed = insert_native(field, "xyz", &awaiting, || {
                 send(field, EM_SETLIMITTEXT, 5, 0)?;
                 Ok(())
             });
@@ -1038,7 +1247,7 @@ mod tests {
             );
             assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 4);
             send(field, EM_SETLIMITTEXT, 7, 0)?;
-            insert_native(field, "🙂", || Ok(()))?;
+            insert_native(field, "🙂", &awaiting, || Ok(()))?;
             assert_eq!(send(field, WM_GETTEXTLENGTH, 0, 0)?, 6);
 
             let long: Vec<_> = ("a".repeat(98) + "\r\n")
@@ -1050,7 +1259,7 @@ mod tests {
             send(field, WM_SETTEXT, 0, long.as_ptr() as isize)?;
             send(field, EM_SETSEL, 70_000, 70_000)?;
             assert_eq!(native_caret(field)?, 70_000);
-            let insertion = insert_native(field, "ok", || Ok(()));
+            let insertion = insert_native(field, "ok", &awaiting, || Ok(()));
             eprintln!(
                 "70k receipt: caret={}, length={}",
                 native_caret(field)?,

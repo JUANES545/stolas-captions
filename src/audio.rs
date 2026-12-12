@@ -171,6 +171,7 @@ impl PlaybackMonitor {
 
 pub enum Update {
     Ready,
+    Finishing,
     Backend(String),
     Language(&'static str),
     Delivery(String),
@@ -508,12 +509,10 @@ fn capture(
     }
     let _apartment = Apartment;
     let process = target.open_window()?;
-    let window_exited = || {
-        process
-            .as_ref()
-            .map(exited)
-            .transpose()
-            .map(|v| v.unwrap_or(false))
+    let window_exited = || match process.as_ref() {
+        Some(handle) if target.window_present() => exited(handle),
+        Some(_) => Ok(true),
+        None => Ok(false),
     };
     let (pid, include_tree) = target.loopback_tree();
     let mut client = AudioClient::new_application_loopback_client(pid, include_tree).context(
@@ -677,12 +676,13 @@ fn capture(
                     ""
                 }));
             }
-            if let Some(message) = monitor.transition(start, Instant::now()) {
+            if !shortcut_only && let Some(message) = monitor.transition(start, Instant::now()) {
                 emit(Update::Activity(message));
             }
         })
     })();
     let stopped = client.stop_stream();
+    emit(Update::Finishing);
     if !shortcut_only {
         source.continuous(false);
     }

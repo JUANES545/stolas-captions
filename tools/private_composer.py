@@ -77,7 +77,7 @@ out.setAttribute('aria-label', valid?'Fixture key down':'Modifier state not repr
 document.onkeyup=ev=>{{if(ev.code==='{code}'){{held=false;report();if(out.getAttribute('aria-label')==='Verified synthetic insertion')out.setAttribute('aria-label','Released without duplication')}}}};
 e.oninput=()=>{{report();if(!held || !valid)out.setAttribute('aria-label','No held-key receipt')}};
 """)
-        page.write_text(html,encoding="utf-8")
+        page.write_text(html + "<style>:root{color-scheme:dark;background:#000}</style>",encoding="utf-8")
         host_env = os.environ.copy()
         flags = ["--user-data-dir="+str(root/"profile"),
                                "--app="+page.as_uri(), "--force-renderer-accessibility",

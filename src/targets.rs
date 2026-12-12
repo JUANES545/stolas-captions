@@ -20,6 +20,7 @@ pub struct Target {
     pub pid: u32,
     created: u64,
     title: String,
+    disambiguate: bool,
 }
 
 #[derive(Clone)]
@@ -48,6 +49,7 @@ impl AudioSource {
             created: birth.parse()?,
             window: window.parse()?,
             title: String::new(),
+            disambiguate: true,
         };
         let allowed = allowed_pids()?;
         if t.pid == 0
@@ -81,6 +83,13 @@ impl AudioSource {
             Self::EntirePc => Ok(None),
         }
     }
+
+    pub fn window_present(&self) -> bool {
+        match self {
+            Self::Window(t) => t.same_process_window(),
+            Self::EntirePc => true,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -104,7 +113,10 @@ mod tests {
 
 impl fmt::Display for Target {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} (PID {})", self.title, self.pid)
+        if self.disambiguate {
+            write!(f, "PID {} · #{:X} · ", self.pid, self.window)?;
+        }
+        f.write_str(&self.title)
     }
 }
 
@@ -140,18 +152,20 @@ fn process(pid: u32) -> Result<(OwnedHandle, u64)> {
 }
 
 impl Target {
+    pub fn same_window(&self, other: &Self) -> bool {
+        (self.pid, self.created, self.window) == (other.pid, other.created, other.window)
+    }
     pub fn hwnd(&self) -> HWND {
         self.window as HWND
     }
-    pub fn title(&self) -> &str {
-        &self.title
+    fn same_process_window(&self) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(self.hwnd(), &mut pid) != 0 && pid == self.pid }
     }
     pub fn open(&self) -> Result<OwnedHandle> {
         let (handle, birth) = process(self.pid)?;
-        let mut pid = 0;
-        unsafe { GetWindowThreadProcessId(self.window as HWND, &mut pid) };
         ensure!(
-            pid == self.pid && birth == self.created && !exited(&handle)?,
+            self.same_process_window() && birth == self.created && !exited(&handle)?,
             "The selected window closed or changed process. Refresh the list."
         );
         Ok(handle)
@@ -202,6 +216,7 @@ pub fn list() -> Result<Vec<Target>> {
                     pid,
                     created,
                     title: String::from_utf16_lossy(&title[..n as usize]),
+                    disambiguate: false,
                 });
             }
         }
@@ -216,6 +231,15 @@ pub fn list() -> Result<Vec<Target>> {
         "Cannot enumerate windows: {}",
         std::io::Error::last_os_error()
     );
-    state.items.sort_by(|a, b| a.title.cmp(&b.title));
+    state
+        .items
+        .sort_by(|a, b| (&a.title, a.pid, a.window).cmp(&(&b.title, b.pid, b.window)));
+    for group in state.items.chunk_by_mut(|a, b| a.title == b.title) {
+        if group.len() > 1 {
+            for target in group {
+                target.disambiguate = true;
+            }
+        }
+    }
     Ok(state.items)
 }

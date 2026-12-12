@@ -1,0 +1,2161 @@
+use crate::{
+    audio::{self, Update},
+    hold_to_type::Source,
+    preferences::Spoken,
+    targets::{self, AudioSource},
+};
+use gpui_kit::{
+    component::{
+        ActiveTheme, Disableable,
+        button::{Button, ButtonVariants},
+        input::{RopeExt as _, Textarea, TextareaState},
+    },
+    *,
+};
+use std::{
+    ops::Range,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+#[cfg(feature = "fixtures")]
+use {crate::engine::Language, std::time::Duration};
+
+type Message = (Option<u64>, Update);
+mod dictation;
+mod mailbox;
+mod record_key;
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Read,
+    Sources,
+    Settings,
+    Style,
+    Color(bool),
+    Dictation,
+    Recovery,
+}
+
+pub struct Transcript {
+    logo: Arc<Image>,
+    backend: String,
+    reading: bool,
+    zoom: i8,
+    settings_from: Page,
+    nav_focus: FocusHandle,
+    back_focus: FocusHandle,
+    source_focus: FocusHandle,
+    read_focus: FocusHandle,
+    dict_focus: FocusHandle,
+    style_focus: FocusHandle,
+    colors_focus: [FocusHandle; 2],
+    overlay: Option<WindowHandle<crate::overlay::Overlay>>,
+    opening: bool,
+    native_strip: bool,
+    dictation: Option<dictation::Dictation>,
+    dedicated: bool,
+    appearance: crate::appearance_settings::Appearance,
+    _slider: Subscription,
+    _translation: Task<()>,
+    edit: Entity<TextareaState>,
+    reader: crate::native_reader::Reader,
+    paragraphs: Vec<Range<usize>>,
+    hovered: Option<usize>,
+    paragraph_focus: std::cell::RefCell<std::collections::BTreeMap<usize, FocusHandle>>,
+    copy_epoch: u64,
+    press: Option<(u64, usize, Range<usize>)>,
+    field_origin: Option<gpui_kit::Point<Pixels>>,
+    _watch: Subscription,
+    _focused_copy: Subscription,
+    page: Page,
+    choices: Vec<targets::Target>,
+    picker_page: usize,
+    thumbnails: Vec<std::rc::Rc<std::cell::RefCell<crate::previews::Slot>>>,
+    source: Option<AudioSource>,
+    spoken: Arc<Mutex<Spoken>>,
+    receiver: Option<Task<()>>,
+    closing: bool,
+    resume_arm: bool,
+    color: Entity<gpui_kit::component::input::InputState>,
+    stopping: bool,
+    stop: Arc<AtomicBool>,
+    boundary: Arc<AtomicU64>,
+    first: bool,
+    draft: String,
+    status: String,
+    fixture: bool,
+    copied: String,
+    copy_feedback: Option<(Range<usize>, Task<()>)>,
+    font_error: Option<String>,
+}
+
+impl Drop for Transcript {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
+impl Transcript {
+    fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let from = self.page;
+        self.check_source();
+        if from == Page::Recovery && self.closing {
+            self.closing = false;
+            self.restore_arm(cx);
+        }
+        if let Some(d) = &mut self.dictation {
+            d.cancel_place();
+            d.review = None;
+            d.cancel_recording(w, cx);
+        }
+        self.page = match from {
+            Page::Color(_) => Page::Style,
+            Page::Style | Page::Dictation | Page::Recovery => Page::Settings,
+            Page::Settings => self.settings_from,
+            _ => Page::Read,
+        };
+        if self.page == Page::Sources {
+            self.refresh();
+        }
+        let focus = match from {
+            Page::Sources => &self.source_focus,
+            Page::Dictation | Page::Recovery => &self.dict_focus,
+            Page::Style => &self.style_focus,
+            Page::Color(outline) => &self.colors_focus[usize::from(outline)],
+            _ => &self.nav_focus,
+        }
+        .clone();
+        w.on_next_frame(move |w, cx| focus.focus(w, cx));
+        cx.notify();
+    }
+    fn action(
+        cx: &mut Context<Self>,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        enabled: bool,
+        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) -> anyhow::Result<()> + 'static,
+    ) -> Button {
+        Button::new(id)
+            .label(label)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if let Err(e) = f(s, w, cx) {
+                    s.status = format!("{e:#}");
+                }
+                cx.notify();
+            }))
+    }
+
+    fn show_strip(&mut self, w: &Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        if let Some(handle) = self.overlay.take() {
+            handle.update(cx, |_, window, _| window.remove_window())?;
+            return Ok(());
+        }
+        if !self.native_strip {
+            if self.opening {
+                return Ok(());
+            }
+            let anchor = crate::appearance_settings::hwnd(w)?;
+            let owner = cx.entity();
+            let model = self.appearance.strip.clone();
+            let height = model.snapshot_height();
+            self.opening = true;
+            let bounds = WindowBounds::centered(None, size(px(744.), px(height as f32)), cx);
+            let opening = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(bounds),
+                    kind: WindowKind::PopUp,
+                    titlebar: None,
+                    show: false,
+                    focus: false,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    window_background: WindowBackgroundAppearance::Transparent,
+                    ..Default::default()
+                },
+                move |win, cx| cx.new(|cx| crate::overlay::Overlay::new(model, &owner, win, cx)),
+            );
+            cx.spawn(async move |weak, cx| {
+                let result = opening.await;
+                let _ = weak.update(cx, |s, cx| {
+                    s.opening = false;
+                    let result = result.and_then(|h| {
+                        let r = h.update(cx, |_, w, cx| {
+                            crate::overlay::reveal(
+                                w,
+                                anchor,
+                                height,
+                                s.appearance.strip.is_click_through(),
+                            )?;
+                            w.bounds_changed(cx);
+                            Ok::<_, anyhow::Error>(())
+                        })?;
+                        if let Err(e) = r {
+                            let _ = h.update(cx, |_, w, _| w.remove_window());
+                            return Err(e);
+                        }
+                        s.overlay = Some(h);
+                        Ok(())
+                    });
+                    if let Err(e) = result {
+                        s.native_strip = true;
+                        s.status = format!(
+                            "GPUI captions unavailable: {e}. Show captions uses the native strip."
+                        );
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return Ok(());
+        }
+        if self.appearance.strip.is_visible() {
+            self.appearance.strip.hide();
+            Ok(())
+        } else {
+            self.appearance
+                .strip
+                .show(crate::appearance_settings::hwnd(w)?)
+        }
+    }
+    fn strip_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let a = &self.appearance;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .items_center()
+            .child(Self::action(
+                cx,
+                "through",
+                if a.strip.is_click_through() {
+                    "Unlock strip"
+                } else {
+                    "Click-through"
+                },
+                a.strip.is_visible() || self.overlay.is_some(),
+                |s, _, cx| {
+                    if let Some(h) = s.overlay {
+                        h.update(cx, |_, w, _| {
+                            crate::overlay::through(w, !s.appearance.strip.is_click_through())
+                        })??;
+                    }
+                    s.appearance
+                        .strip
+                        .set_click_through(!s.appearance.strip.is_click_through())
+                },
+            ))
+            .child(Self::action(
+                cx,
+                "lines",
+                format!("Lines: {}", a.lines),
+                true,
+                |s, _, _| {
+                    s.appearance.lines = 3 - s.appearance.lines;
+                    s.appearance.strip.set_lines(s.appearance.lines);
+                    Ok(())
+                },
+            ))
+            .child(
+                Self::action(cx, "style", "Subtitle style", true, |s, _, _| {
+                    s.page = Page::Style;
+                    Ok(())
+                })
+                .track_focus(&self.style_focus),
+            )
+    }
+    fn translation_controls(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let a = &self.appearance;
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(Self::action(
+                cx,
+                "translate",
+                if a.translating {
+                    "Translation: on"
+                } else {
+                    "Translation: off"
+                },
+                true,
+                |s, _, _| {
+                    s.appearance.translating = !s.appearance.translating;
+                    s.appearance.settings_changed()
+                },
+            ))
+            .child(Self::action(
+                cx,
+                "destination",
+                if a.english {
+                    "Target: EN"
+                } else {
+                    "Target: ES"
+                },
+                a.translating,
+                |s, _, _| {
+                    s.appearance.english = !s.appearance.english;
+                    s.appearance.settings_changed()
+                },
+            ))
+            .child(Self::action(
+                cx,
+                "position",
+                if a.above { "Above" } else { "Below" },
+                a.translating,
+                |s, _, _| {
+                    s.appearance.above = !s.appearance.above;
+                    s.appearance.position();
+                    Ok(())
+                },
+            ))
+    }
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        fixture: bool,
+        font_error: Option<String>,
+    ) -> Self {
+        let edit = cx.new(|cx| TextareaState::new(window, cx));
+        let owner = cx.weak_entity();
+        let id = window.window_handle().window_id();
+        let focused_copy = cx.intercept_keystrokes(move |e, w, cx| {
+            let k = &e.keystroke;
+            #[cfg(feature = "fixtures")]
+            if fixture
+                && std::env::var_os("STOLAS_FIXTURE_COPY_BUSY").is_some()
+                && k.key == "f6"
+                && w.window_handle().window_id() == id
+            {
+                cx.stop_propagation();
+                w.defer(cx, |w, cx| {
+                    w.dispatch_keystroke(
+                        Keystroke::parse("ctrl-c").expect("fixture keystroke"),
+                        cx,
+                    );
+                });
+                return;
+            }
+            if w.window_handle().window_id() != id
+                || k.key != "c"
+                || !k.modifiers.control
+                || k.modifiers.alt
+                || k.modifiers.shift
+                || k.modifiers.platform
+            {
+                return;
+            }
+            let _ = owner.update(cx, |s: &mut Self, cx| {
+                if s.page != Page::Read {
+                    return;
+                }
+                let i = s
+                    .paragraph_focus
+                    .borrow()
+                    .iter()
+                    .find(|(_, f)| f.is_focused(w))
+                    .map(|(i, _)| *i);
+                let range = i.and_then(|i| s.paragraphs.get(i).cloned()).or_else(|| {
+                    s.edit
+                        .focus_handle(cx)
+                        .is_focused(w)
+                        .then(|| s.edit.read(cx).selected_range())
+                });
+                if let Some(range) = range {
+                    s.copy(range, w, cx);
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+                #[cfg(feature = "fixtures")]
+                if s.fixture {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                }
+            });
+        });
+        let color = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx));
+        use gpui_kit::component::slider::{SliderEvent, SliderState};
+        let opacity = cx.new(|_| {
+            SliderState::new()
+                .min(70.)
+                .max(100.)
+                .step(1.)
+                .default_value(100.)
+        });
+        let slider = cx.subscribe_in(&opacity, window, |s, _, e: &SliderEvent, w, cx| {
+            if crate::appearance_settings::high_contrast() {
+                return;
+            }
+            let (n, release) = match e {
+                SliderEvent::Change(v) => (v.start() as u8, false),
+                SliderEvent::Release(v) => (v.start() as u8, true),
+            };
+            let r = s.appearance.set_opacity(n, w).and_then(|_| {
+                if release {
+                    crate::preferences::save(n)
+                } else {
+                    Ok(())
+                }
+            });
+            if let Err(e) = r {
+                s.status = format!("Cannot change opacity: {e}");
+                s.appearance.slider.update(cx, |v, cx| {
+                    v.set_value(f32::from(s.appearance.opacity), w, cx)
+                });
+            }
+            cx.notify();
+        });
+        let (wake, notices) = async_channel::bounded(1);
+        let translation = cx.spawn(async move |weak, cx| {
+            while notices.recv().await.is_ok() {
+                loop {
+                    if weak
+                        .update(cx, |s, cx| {
+                            if let Err(e) = s.appearance.receive() {
+                                s.appearance.disable_after_error();
+                                s.status = format!("Translation off: {e:#}");
+                            }
+                            cx.notify();
+                        })
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    if weak.upgrade().is_none() {
+                        return;
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1))
+                        .await;
+                }
+            }
+        });
+        let mut last = None;
+        let watch = cx.observe(&edit, move |_, edit, cx| {
+            let s = edit.read(cx);
+            let metrics = (
+                s.scroll_y_f64(),
+                s.input_bounds(),
+                s.selected_range(),
+                s.visible_row_range(),
+            );
+            if last.as_ref() != Some(&metrics) {
+                last = Some(metrics);
+                cx.notify();
+            }
+        });
+        let mut this = Self {
+            logo: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../assets/stolas/stolas-margin.png").to_vec(),
+            )),
+            reading: false,
+            backend: "English / Spanish · Local".into(),
+            zoom: 0,
+            settings_from: Page::Read,
+            nav_focus: cx.focus_handle(),
+            back_focus: cx.focus_handle(),
+            source_focus: cx.focus_handle(),
+            read_focus: cx.focus_handle(),
+            dict_focus: cx.focus_handle(),
+            style_focus: cx.focus_handle(),
+            colors_focus: [cx.focus_handle(), cx.focus_handle()],
+            closing: false,
+            resume_arm: false,
+            color,
+            overlay: None,
+            opening: false,
+            native_strip: std::env::args().any(|a| a == "--native-captions"),
+            dictation: None,
+            dedicated: false,
+            appearance: crate::appearance_settings::Appearance::new(opacity, wake),
+            _slider: slider,
+            _translation: translation,
+            edit,
+            reader: Default::default(),
+            paragraphs: vec![],
+            hovered: None,
+            paragraph_focus: Default::default(),
+            copy_epoch: 0,
+            press: None,
+            field_origin: None,
+            _watch: watch,
+            _focused_copy: focused_copy,
+            page: Page::Read,
+            choices: vec![],
+            picker_page: 0,
+            thumbnails: vec![],
+            source: None,
+            spoken: Default::default(),
+            receiver: None,
+            stop: Default::default(),
+            stopping: false,
+            boundary: Default::default(),
+            first: true,
+            draft: String::new(),
+            status: "No source selected".into(),
+            fixture,
+            copied: String::new(),
+            copy_feedback: None,
+            font_error,
+        };
+        if !fixture {
+            match (Spoken::load(), crate::preferences::load_source()) {
+                (Ok(spoken), Ok(source)) => {
+                    this.spoken = Arc::new(Mutex::new(spoken));
+                    this.source = source;
+                    if this.source.is_some() {
+                        this.status = "Ready".into();
+                    }
+                }
+                (Err(e), _) | (_, Err(e)) => {
+                    this.status = format!("Could not restore settings: {e}")
+                }
+            }
+        }
+        match dictation::Dictation::new(window, cx) {
+            Ok(d) => {
+                #[cfg(feature = "fixtures")]
+                let mut d = d;
+                #[cfg(feature = "fixtures")]
+                if fixture && std::env::var_os("STOLAS_FIXTURE_ARM").is_some() {
+                    this.source = Some(AudioSource::EntirePc);
+                    d.armed = true;
+                }
+                d.source.select(this.source.clone());
+                #[cfg(feature = "fixtures")]
+                if fixture && std::env::var_os("STOLAS_FIXTURE_RECOVERY").is_some() {
+                    d.source
+                        .fixture_unsent("First unsent fragment")
+                        .expect("fixture A");
+                    d.source
+                        .fixture_unsent("Second unsent fragment")
+                        .expect("fixture B");
+                }
+                this.dictation = Some(d);
+            }
+            Err(e) => this.status = format!("Dictation unavailable: {e:#}"),
+        }
+        let weak = cx.weak_entity();
+        if let Err(e) = this.appearance.load(window, cx) {
+            this.status = format!("Cannot restore appearance: {e:#}");
+        }
+        match crate::appearance_settings::hwnd(window).and_then(crate::contrast::observe) {
+            Ok(rx) => {
+                let view = cx.weak_entity();
+                let mut previous_contrast = crate::appearance_settings::high_contrast();
+                window
+                    .spawn(cx, async move |acx| {
+                        while rx.recv().await.is_ok() {
+                            let _ = acx.update(|w, cx| {
+                                crate::apply_colors(cx);
+                                let _ = view.update(cx, |v, cx| {
+                                    let contrast = crate::appearance_settings::high_contrast();
+                                    if contrast != previous_contrast {
+                                        previous_contrast = contrast;
+                                        let effective = if contrast {
+                                            100
+                                        } else {
+                                            match crate::preferences::load() {
+                                                Ok(n) => n,
+                                                Err(e) => {
+                                                    v.status =
+                                                        format!("Cannot restore opacity: {e}");
+                                                    100
+                                                }
+                                            }
+                                        };
+                                        if let Err(e) = v.appearance.set_opacity(effective, w) {
+                                            v.status = e.to_string();
+                                        } else {
+                                            v.appearance.slider.update(cx, |state, cx| {
+                                                state.set_value(f32::from(effective), w, cx)
+                                            });
+                                        }
+                                    }
+                                    if let Some(d) = &v.dictation {
+                                        d.wave.update(cx, |_, cx| cx.notify());
+                                    }
+                                    cx.notify();
+                                });
+                                cx.refresh_windows();
+                            });
+                        }
+                    })
+                    .detach();
+            }
+            Err(e) => this.status = e.to_string(),
+        }
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |view, cx| {
+                view.closing = true;
+                if let Some(d) = &mut view.dictation {
+                    view.resume_arm |= d.armed;
+                    if let Err(e) = d.disarm() {
+                        view.closing = false;
+                        view.status = e.to_string();
+                        cx.notify();
+                        return false;
+                    }
+                    if let Some(head) = d.source.recovery_head()
+                        && view.receiver.is_none()
+                    {
+                        d.review = Some(head);
+                        view.page = Page::Recovery;
+                        view.status = head.warning().into();
+                        cx.notify();
+                        return false;
+                    }
+                }
+                if view.receiver.is_some() {
+                    view.stop(cx);
+                    false
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(false)
+        });
+        if fixture {
+            this.start(window, cx);
+        } else {
+            this.arm_for_source();
+        }
+        this
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_mode(false, window, cx);
+    }
+    fn start_mode(&mut self, dedicated: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.receiver.is_some() || (!self.fixture && self.source.is_none()) {
+            return;
+        }
+        if self.source.as_ref().is_some_and(|s| !s.window_present()) {
+            self.check_source();
+            cx.notify();
+            return;
+        }
+        self.stop = Default::default();
+        self.appearance.clear();
+        self.boundary = Default::default();
+        self.first = true;
+        self.stopping = false;
+        self.draft.clear();
+        self.status = "Opening audio…".into();
+        let (tx, rx) = async_channel::bounded::<()>(1);
+        let mailbox = Arc::new(mailbox::Mailbox::default());
+        let producer = mailbox.clone();
+        let (stop, boundary, spoken) = (
+            self.stop.clone(),
+            self.boundary.clone(),
+            self.spoken.clone(),
+        );
+        let source = self.source.clone();
+        self.dedicated = dedicated;
+        let input = self
+            .dictation
+            .as_ref()
+            .map(|d| d.source.clone())
+            .unwrap_or_default();
+        #[cfg(feature = "fixtures")]
+        let fixture = self.fixture;
+        std::thread::spawn(move || {
+            let saturated = AtomicBool::new(false);
+            let emit = |epoch, event| {
+                if producer.publish(epoch, event) {
+                    saturated.store(true, Ordering::Release);
+                    stop.store(true, Ordering::Release);
+                }
+                if matches!(tx.try_send(()), Err(async_channel::TrySendError::Closed(_))) {
+                    stop.store(true, Ordering::Release);
+                }
+            };
+            #[cfg(feature = "fixtures")]
+            if fixture {
+                let epoch = boundary.load(Ordering::Acquire);
+                emit(None, Update::Ready);
+                if std::env::var_os("STOLAS_FIXTURE_BURST").is_some() {
+                    let count = if std::env::var_os("STOLAS_FIXTURE_HIGH_WATER").is_some() {
+                        1200
+                    } else {
+                        400
+                    };
+                    for i in 0..count {
+                        emit(None, Update::Backlog("Catching up"));
+                        emit(None, Update::Activity("Listening"));
+                        emit(
+                            Some(epoch),
+                            Update::Draft(format!("draft {i}"), Language::English),
+                        );
+                        emit(
+                            Some(epoch),
+                            Update::Text(format!("final {i:03}"), true, Language::English),
+                        );
+                        if i == 200 {
+                            emit(None, Update::Delivery("Receipt retained".into()));
+                        }
+                    }
+                    let result = if stop.load(Ordering::Acquire) {
+                        Err(anyhow::anyhow!("UI saturation stopped capture"))
+                    } else {
+                        Ok(())
+                    };
+                    emit(None, Update::Done(result));
+                    return;
+                }
+                if let Some(root) = std::env::var_os("STOLAS_FIXTURE_ENGINE") {
+                    let result = std::env::var_os("STOLAS_FIXTURE_SAMPLES")
+                        .ok_or_else(|| anyhow::anyhow!("Synthetic PCM directory missing"))
+                        .and_then(|samples| {
+                            crate::pcm_fixture::run(
+                                std::path::Path::new(&root),
+                                std::path::Path::new(&samples),
+                                epoch,
+                                &emit,
+                            )
+                        });
+                    emit(None, Update::Done(result));
+                    return;
+                }
+                emit(
+                    Some(epoch),
+                    Update::Draft("El tren".into(), Language::Spanish),
+                );
+                std::thread::sleep(Duration::from_millis(450));
+                emit(
+                    Some(epoch),
+                    Update::Text("El tren llegó.".into(), true, Language::Spanish),
+                );
+                emit(
+                    Some(epoch),
+                    Update::Text("Next stop: Central.".into(), true, Language::English),
+                );
+                #[cfg(feature = "fixtures")]
+                if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_APPEND") {
+                    let start = std::time::Instant::now();
+                    while !std::path::Path::new(&gate).exists()
+                        && start.elapsed() < Duration::from_secs(30)
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    emit(
+                        Some(epoch),
+                        Update::Text("Doors opening.".into(), false, Language::English),
+                    );
+                }
+                if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_TAIL") {
+                    for i in 0..300 {
+                        emit(
+                            Some(epoch),
+                            Update::Text(
+                                format!("{i:03}. {}", "Palabras de prueba. ".repeat(13)),
+                                true,
+                                Language::Spanish,
+                            ),
+                        );
+                    }
+                    emit(
+                        Some(epoch),
+                        Update::Draft("Waiting for tail".into(), Language::English),
+                    );
+                    let start = std::time::Instant::now();
+                    while !std::path::Path::new(&gate).is_file()
+                        && start.elapsed() < Duration::from_secs(30)
+                    {
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    emit(
+                        Some(epoch),
+                        Update::Text("Buffered final.".into(), true, Language::English),
+                    );
+                }
+                emit(None, Update::Done(Ok(())));
+                return;
+            }
+            let result = {
+                input.continuous(!dedicated);
+                let result = audio::run(
+                    source.expect("source required at start"),
+                    boundary,
+                    dedicated,
+                    stop.clone(),
+                    input.clone(),
+                    spoken,
+                    &emit,
+                );
+                input.seal(result.is_err());
+                result
+            };
+            let result = result.and_then(|_| {
+                anyhow::ensure!(
+                    !saturated.load(Ordering::Acquire),
+                    "Transcript updates backed up. Capture stopped after draining buffered audio."
+                );
+                Ok(())
+            });
+            emit(None, Update::Done(result));
+        });
+        let weak = cx.weak_entity();
+        let retry_clock = cx.background_executor().clone();
+        self.receiver = Some(window.spawn(cx, async move |cx| {
+            #[cfg(feature = "fixtures")]
+            if fixture && std::env::var_os("STOLAS_FIXTURE_HIGH_WATER").is_some() {
+                retry_clock.timer(std::time::Duration::from_secs(1)).await;
+            }
+            while rx.recv().await.is_ok() {
+                loop {
+                    let result = cx.update(|window, cx| {
+                        weak.update(cx, |this, cx| {
+                            let (events, more) = mailbox.batch();
+                            let laid_out = events.iter().any(|(_, u)| {
+                                matches!(
+                                    u,
+                                    Update::Text(..)
+                                        | Update::Incomplete(_, audio::CaptionStage::Final(_))
+                                )
+                            });
+                            for (epoch, event) in events {
+                                if epoch.is_none_or(|e| e == this.boundary.load(Ordering::Acquire))
+                                {
+                                    this.receive(event, window, cx);
+                                }
+                            }
+                            cx.notify();
+                            if laid_out {
+                                let owner = cx.weak_entity();
+                                window.on_next_frame(move |_, cx| {
+                                    let _ = owner.update(cx, |_, cx| cx.notify());
+                                });
+                            }
+                            more
+                        })
+                    });
+                    match result {
+                        Ok(Ok(false)) => break,
+                        Err(_) | Ok(Err(_)) if weak.upgrade().is_none() => return,
+                        _ => retry_clock.timer(std::time::Duration::from_millis(1)).await,
+                    }
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.stopping {
+            let result = match &event {
+                Update::Draft(t, l) => self.appearance.caption(t, *l, true),
+                Update::Text(t, _, l) => self.appearance.caption(t, *l, false),
+                Update::Incomplete(t, audio::CaptionStage::Draft) => {
+                    self.appearance.clear();
+                    self.appearance.strip.draft(t);
+                    Ok(())
+                }
+                Update::Incomplete(t, audio::CaptionStage::Final(_)) => {
+                    self.appearance.clear();
+                    self.appearance.strip.confirm(t);
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = result {
+                self.appearance.disable_after_error();
+                self.status = format!("Translation off: {e:#}");
+            }
+        }
+        match event {
+            Update::Backend(name) => self.backend = format!("Local · {name}"),
+            Update::Ready if !self.stopping => self.status = "Listening".into(),
+            Update::Text(text, paragraph, _)
+            | Update::Incomplete(text, audio::CaptionStage::Final(paragraph)) => {
+                self.draft.clear();
+                self.append_confirmed(&text, paragraph, window, cx);
+            }
+            Update::Draft(text, _) | Update::Incomplete(text, audio::CaptionStage::Draft)
+                if !self.stopping =>
+            {
+                self.draft = text
+            }
+            Update::Activity(text) | Update::Backlog(text)
+                if !self.stopping && !text.is_empty() =>
+            {
+                self.status = text.into()
+            }
+            Update::Finishing => {
+                self.appearance.clear();
+                self.stopping = true;
+                self.draft.clear();
+                self.status = "Finishing buffered speech…".into();
+            }
+            Update::Done(result) => {
+                if result.is_err() || !self.fixture {
+                    self.appearance.clear();
+                }
+                if let Some(d) = &self.dictation {
+                    d.source.finished();
+                }
+                self.dedicated = false;
+                self.receiver.take();
+                self.stopping = false;
+                self.draft.clear();
+                self.status = result.map_or_else(|e| format!("{e:#}"), |_| "Stopped".into());
+                if self.closing {
+                    if let Some(d) = &mut self.dictation
+                        && let Some(h) = d.source.recovery_head()
+                    {
+                        d.review = Some(h);
+                        self.page = Page::Recovery;
+                        self.status = h.warning().into();
+                    } else {
+                        window.remove_window();
+                    }
+                } else {
+                    self.restore_arm(cx);
+                }
+            }
+            Update::Delivery(text) => self.status = text,
+            _ => {}
+        }
+    }
+
+    fn append_confirmed(
+        &mut self,
+        text: &str,
+        paragraph: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        self.edit.update(cx, |state, cx| {
+            let end = state.text().len();
+            let sep = if end == 0 {
+                ""
+            } else if self.first || paragraph {
+                "\n\n"
+            } else {
+                " "
+            };
+            let selections = state.selections();
+            let offset = state.scroll_offset();
+            let height = f64::from(f32::from(state.input_bounds().size.height));
+            let live = selections.iter().all(|(r, _)| r.is_empty())
+                && state.content_height_f64() + state.scroll_y_f64() <= height + 1.;
+            let suffix = format!("{sep}{text}");
+            state.set_selected_range(end..end, cx);
+            state.insert(suffix.clone(), window, cx);
+            state.set_selections(selections, cx);
+            if live {
+                state.set_scroll_y_f64(-f64::from(i32::MAX), cx);
+            } else {
+                state.set_scroll_offset(offset, cx);
+            }
+            if let Err(e) = self.reader.append(&suffix) {
+                self.reader.close();
+                self.status = e.to_string();
+            }
+            if self.first || paragraph || self.paragraphs.is_empty() {
+                self.paragraphs.push(end + sep.len()..end + suffix.len());
+            } else if let Some(last) = self.paragraphs.last_mut() {
+                last.end = end + suffix.len();
+            }
+        });
+        self.first = false;
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.appearance.clear();
+        self.stop.store(true, Ordering::Release);
+        self.stopping = true;
+        self.draft.clear();
+        self.status = "Finishing buffered speech…".into();
+        if let Some(d) = &mut self.dictation {
+            self.resume_arm |= d.armed;
+            d.source.continuous(false);
+            if let Err(e) = d.disarm() {
+                self.status = e.to_string();
+            }
+        }
+        cx.notify();
+    }
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance.clear();
+        self.reader.close();
+        if !self.dedicated {
+            let cut = crate::hold_to_type::clock();
+            if let Some(d) = &self.dictation {
+                d.source.clear_history(cut);
+            }
+            self.boundary.store(cut, Ordering::Release);
+        }
+        self.edit.update(cx, |s, cx| s.set_value("", window, cx));
+        self.paragraphs.clear();
+        self.copy_feedback = None;
+        self.copy_epoch = self.copy_epoch.wrapping_add(1);
+        self.hovered = None;
+        self.draft.clear();
+        self.copied.clear();
+        self.first = true;
+        cx.notify();
+    }
+    fn copy(&mut self, range: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+        if range.is_empty() {
+            return;
+        }
+        self.copy_feedback = None;
+        let text = self.edit.read(cx).text().slice(range.clone()).to_string();
+        if self.fixture {
+            #[cfg(feature = "fixtures")]
+            if std::env::var_os("STOLAS_FIXTURE_COPY_BUSY")
+                .is_some_and(|p| std::path::Path::new(&p).is_file())
+            {
+                self.status = "Could not copy: clipboard busy".into();
+                cx.notify();
+                return;
+            }
+            self.copied = text;
+        } else {
+            let result = (|| -> anyhow::Result<()> {
+                let handle = raw_window_handle::HasWindowHandle::window_handle(window)
+                    .map_err(|e| anyhow::anyhow!("Window handle unavailable: {e}"))?;
+                let raw_window_handle::RawWindowHandle::Win32(win) = handle.as_raw() else {
+                    anyhow::bail!("Clipboard needs a Windows window");
+                };
+                let data: Vec<_> = text.encode_utf16().chain([0]).collect();
+                crate::clipboard::write_clipboard(win.hwnd.get() as _, &data)
+            })();
+            if let Err(e) = result {
+                self.status = format!("Could not copy: {e}");
+                cx.notify();
+                return;
+            }
+        }
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(850));
+        self.copy_feedback = Some((
+            range,
+            cx.spawn(async move |weak, cx| {
+                timer.await;
+                let _ = weak.update(cx, |s, cx| {
+                    s.copy_feedback = None;
+                    cx.notify();
+                });
+            }),
+        ));
+        cx.notify();
+    }
+    fn check_source(&mut self) {
+        if self.source.as_ref().is_some_and(|s| !s.window_present()) {
+            self.source = None;
+            self.status = "Window closed. Choose a source.".into();
+            if let Some(d) = &mut self.dictation {
+                d.source.select(None);
+                if let Err(e) = d.disarm() {
+                    self.status = format!("Source closed; shortcut cleanup failed: {e}");
+                }
+            }
+        }
+    }
+    fn refresh(&mut self) {
+        self.thumbnails.clear();
+        self.check_source();
+        match targets::list() {
+            Ok(items) => self.choices = items,
+            Err(error) => {
+                self.choices.clear();
+                self.status = format!("{error:#}");
+            }
+        }
+        self.picker_page = self
+            .picker_page
+            .min(self.choices.len().saturating_sub(1) / 3);
+    }
+    fn choose(&mut self, source: AudioSource, cx: &mut Context<Self>) {
+        if !source.window_present() {
+            self.refresh();
+            self.status = "Window closed. Choose a source.".into();
+        } else if let Err(e) = crate::preferences::save_source(&source) {
+            self.status = format!("Could not save source: {e}");
+        } else {
+            self.source = Some(source);
+            if let Some(d) = &self.dictation {
+                d.source.select(self.source.clone());
+            }
+            self.page = Page::Read;
+            self.status = "Ready".into();
+            self.arm_for_source();
+        }
+        cx.notify();
+    }
+    fn arm_for_source(&mut self) {
+        let inhibit = std::env::args().any(|a| a == "--no-shortcut");
+        #[cfg(feature = "fixtures")]
+        let inhibit = inhibit && !std::env::args().any(|a| a == "--fixture-monitor");
+        if !self.fixture
+            && self.source.as_ref().is_some_and(|s| s.window_present())
+            && !inhibit
+            && let Some(d) = &mut self.dictation
+            && let Err(e) = d.try_saved()
+        {
+            self.status = format!("Shortcut unavailable: {e:#}. Capture controls still work.");
+        }
+    }
+    fn caret_paragraph(&self, cx: &App) -> Option<usize> {
+        let at = self.edit.read(cx).selected_range().start;
+        // A caret in the separator still belongs to the preceding paragraph.
+        self.paragraphs
+            .partition_point(|r| r.start <= at)
+            .checked_sub(1)
+    }
+    fn editor(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let mut field = div()
+            .id("reading-field")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .bg(cx.theme().muted)
+            .rounded_md()
+            .pr(px(38.))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let state = this.edit.read(cx);
+                let pos = point(
+                    event.position.x.min(state.input_bounds().right() - px(1.)),
+                    event.position.y,
+                );
+                let index = state.hit_test(pos).and_then(|hit| hit.row).and_then(|row| {
+                    let offset = state.text().line_start_offset(row);
+                    let i = this.paragraphs.partition_point(|r| r.end <= offset);
+                    this.paragraphs
+                        .get(i)
+                        .filter(|r| r.contains(&offset))
+                        .map(|_| i)
+                });
+                if index != this.hovered {
+                    this.hovered = index;
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|this, over, _, cx| {
+                if !over && this.hovered.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(
+                Textarea::new(&self.edit)
+                    .readonly(true)
+                    .aria_label("Confirmed transcript")
+                    .appearance(false)
+                    .h_full()
+                    .text_size(px(18. + f32::from(self.zoom) * 2.))
+                    .p_3(),
+            );
+        let latest = self.paragraphs.len().checked_sub(1);
+        let mut measured = Vec::with_capacity(2);
+        let focused = self
+            .paragraph_focus
+            .borrow()
+            .iter()
+            .find(|(_, f)| f.is_focused(window))
+            .map(|(i, _)| *i);
+        let caret = self
+            .edit
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            .then(|| self.caret_paragraph(cx))
+            .flatten();
+        let mut rows = Vec::new();
+        let held = self
+            .press
+            .as_ref()
+            .and_then(|(epoch, i, _)| (*epoch == self.copy_epoch).then_some(*i));
+        for i in [held, focused, self.hovered, caret, latest]
+            .into_iter()
+            .flatten()
+        {
+            if i < self.paragraphs.len() && !rows.contains(&i) {
+                rows.push(i);
+            }
+        }
+        self.paragraph_focus
+            .borrow_mut()
+            .retain(|i, _| rows.contains(i));
+        let mut occupied = Vec::<Pixels>::new();
+        for i in rows {
+            let state = self.edit.read(cx);
+            let range = &self.paragraphs[i];
+            let row_index = state.text().offset_to_point(range.start).row;
+            let rect = state.row_bounds(row_index);
+            measured.push((row_index, rect));
+            let bounds = state.input_bounds();
+            let origin = self.field_origin.map_or(bounds.top(), |p| p.y);
+            let top_inside = state
+                .hit_test(point(bounds.left() + px(2.), bounds.top() + px(2.)))
+                .and_then(|hit| hit.row)
+                .is_some_and(|row| {
+                    row_index <= row
+                        && row
+                            <= state
+                                .text()
+                                .offset_to_point(range.end.saturating_sub(1))
+                                .row
+                });
+            let y = rect
+                .filter(|r| r.bottom() > bounds.top() && r.top() < bounds.bottom())
+                .map(|r| (r.top().max(bounds.top()) - origin - px(4.)).max(px(2.)))
+                .or_else(|| top_inside.then_some(px(2.)));
+            let max_y = (bounds.bottom() - origin - px(34.)).max(px(2.));
+            let mut y = y.map(|v| v.min(max_y));
+            if i == latest.unwrap()
+                && y.is_none_or(|v| occupied.iter().any(|a| (*a - v).abs() < px(34.)))
+            {
+                y = Some(max_y);
+            }
+            if y.is_none() && focused == Some(i) {
+                y = Some(px(2.));
+            }
+            let Some(y) = y else { continue };
+            let overlap = occupied.iter().any(|a| (*a - y).abs() < px(34.));
+            occupied.push(y);
+            let range = range.clone();
+            let cut = self.boundary.clone();
+            let stamp = cut.load(Ordering::Acquire);
+            let label = if latest == Some(i) {
+                format!("Copy latest paragraph {}", i + 1)
+            } else {
+                format!("Copy paragraph {}", i + 1)
+            };
+            let focus = self
+                .paragraph_focus
+                .borrow_mut()
+                .entry(i)
+                .or_insert_with(|| cx.focus_handle())
+                .clone();
+            let snap = range.clone();
+            let epoch = self.copy_epoch;
+            field = field.child(
+                div()
+                    .absolute()
+                    .right(if overlap { px(39.) } else { px(3.) })
+                    .top(y)
+                    .capture_any_mouse_down(cx.listener(move |s, e: &MouseDownEvent, _, _| {
+                        if e.button == MouseButton::Left {
+                            s.press = Some((epoch, i, snap.clone()));
+                        }
+                    }))
+                    .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, _, _| {
+                        let k = &e.keystroke;
+                        if matches!(k.key.as_str(), "enter" | "space")
+                            && !e.is_held
+                            && let Some(r) = s.paragraphs.get(i).cloned()
+                        {
+                            s.press = Some((epoch, i, r));
+                        }
+                    }))
+                    .child(
+                        Button::new(("copy-row", i))
+                            .track_focus(&focus)
+                            .w(px(32.))
+                            .h(px(32.))
+                            .icon(
+                                if self.copy_feedback.as_ref().is_some_and(|(r, _)| {
+                                    r.start == range.start && r.end <= range.end
+                                }) {
+                                    gpui_kit::assets::IconName::Check
+                                } else {
+                                    gpui_kit::assets::IconName::Copy
+                                },
+                            )
+                            .accessibility_label(label.clone())
+                            .tooltip(label)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                let range = match s.press.take() {
+                                    Some((generation, index, r))
+                                        if generation == epoch && index == i =>
+                                    {
+                                        r
+                                    }
+                                    Some(_) => return,
+                                    None => range.clone(),
+                                };
+                                if s.copy_epoch == epoch
+                                    && Arc::ptr_eq(&cut, &s.boundary)
+                                    && cut.load(Ordering::Acquire) == stamp
+                                    && s.paragraphs.get(i).is_some_and(|p| {
+                                        p.start == range.start && p.end >= range.end
+                                    })
+                                {
+                                    s.copy(range.clone(), w, cx);
+                                }
+                            })),
+                    ),
+            );
+        }
+        let owner = cx.weak_entity();
+        field.child(
+            canvas(
+                |_, _, _| (),
+                move |field_bounds, (), _, cx| {
+                    // Textarea finalizes soft-wrap geometry during prepaint, after the parent rendered.
+                    cx.defer(move |cx| {
+                        let _ = owner.update(cx, |s, cx| {
+                            let moved = s.field_origin.replace(field_bounds.origin)
+                                != Some(field_bounds.origin);
+                            if moved
+                                || measured
+                                    .iter()
+                                    .any(|(row, old)| s.edit.read(cx).row_bounds(*row) != *old)
+                            {
+                                cx.notify();
+                            }
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_0(),
+        )
+    }
+}
+
+impl Transcript {
+    fn home_view(
+        &self,
+        mut root: Div,
+        heading: Div,
+        rail: Hsla,
+        narrow: bool,
+        active: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let rail_controls = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_w_0()
+            .p_3()
+            .bg(rail)
+            .child(
+                div()
+                    .font_family("Manrope")
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Audio source"),
+            )
+            .child(
+                Button::new("source")
+                    .icon(gpui_kit::component::Icon::default().data(include_bytes!(
+                        "../../.ai-refs/gpui-kit/crates/assets/assets/icons/monitor.svg"
+                    )))
+                    .primary()
+                    .bg(if active {
+                        cx.theme().muted
+                    } else {
+                        cx.theme().primary
+                    })
+                    .text_color(if active {
+                        cx.theme().muted_foreground
+                    } else {
+                        cx.theme().primary_foreground
+                    })
+                    .h(px(46.))
+                    .track_focus(&self.source_focus)
+                    .label(match &self.source {
+                        Some(AudioSource::Window(t)) => t.to_string(),
+                        Some(AudioSource::EntirePc) => "Entire PC".into(),
+                        #[cfg(feature = "fixtures")]
+                        None if self.fixture => "Sample playback".into(),
+                        None => "Choose source".into(),
+                    })
+                    .disabled(active)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.picker_page = 0;
+                        s.refresh();
+                        s.page = Page::Sources;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(match self.source {
+                        Some(AudioSource::EntirePc) => "All apps, including notifications",
+                        Some(AudioSource::Window(_)) => "Window and child processes",
+                        None => "Choose what to transcribe",
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("start")
+                            .icon(gpui_kit::assets::IconName::Play)
+                            .label("Start")
+                            .disabled(active || (!self.fixture && self.source.is_none()))
+                            .on_click(cx.listener(|s, _, w, cx| s.start(w, cx))),
+                    )
+                    .child(
+                        Button::new("stop")
+                            .icon(gpui_kit::assets::IconName::Square)
+                            .label("Stop")
+                            .disabled(!active || self.stopping)
+                            .on_click(cx.listener(|s, _, _, cx| s.stop(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.backend.clone()),
+            )
+            .child(div().flex_1())
+            .child(img(self.logo.clone()).size(px(80.)));
+        let toggle = Button::new("reading")
+            .track_focus(&self.read_focus)
+            .label(if self.reading {
+                "Capture controls"
+            } else {
+                "Reading view"
+            })
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.reading = !s.reading;
+                s.read_focus.focus(w, cx);
+                cx.notify();
+            }));
+        let read = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .gap_2()
+            .child(
+                heading.child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .children(self.reading.then(|| self.reader_button(cx)))
+                        .child(toggle),
+                ),
+            )
+            .child(
+                div()
+                    .id("draft")
+                    .role(accesskit::Role::Paragraph)
+                    .aria_label(self.draft.clone())
+                    .text_center()
+                    .min_h(px(24.))
+                    .text_size(px(16. + f32::from(self.zoom) * 2.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.draft.clone()),
+            )
+            .child(self.editor(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .bg(rail)
+                    .p_1()
+                    .child(
+                        Button::new("copy-selection")
+                            .label("Copy selection")
+                            .disabled(self.edit.read(cx).selected_range().is_empty())
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let range = s.edit.read(cx).selected_range();
+                                s.copy(range, w, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("copy-paragraph")
+                            .label("Copy paragraph")
+                            .disabled(self.paragraphs.is_empty())
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(r) =
+                                    s.caret_paragraph(cx).map(|i| s.paragraphs[i].clone())
+                                {
+                                    s.copy(r, w, cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("copy-all")
+                            .label("Copy all")
+                            .disabled(self.paragraphs.is_empty())
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let end = s.edit.read(cx).text().len();
+                                s.copy(0..end, w, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("clear")
+                            .label("Clear")
+                            .disabled(
+                                !active && self.paragraphs.is_empty() && self.draft.is_empty(),
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| s.clear(w, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(Self::action(
+                        cx,
+                        "zoom-out",
+                        "A−",
+                        self.zoom > -2,
+                        |s, _, _| {
+                            s.zoom = (s.zoom - 1).max(-2);
+                            Ok(())
+                        },
+                    ))
+                    .child(Self::action(
+                        cx,
+                        "zoom-in",
+                        "A+",
+                        self.zoom < 5,
+                        |s, _, _| {
+                            s.zoom = (s.zoom + 1).min(5);
+                            Ok(())
+                        },
+                    )),
+            );
+        if self.reading {
+            root = root.child(read);
+        } else if narrow {
+            root = root.child(
+                rail_controls.flex_1().child(
+                    Button::new("open-reading")
+                        .label("Reading view")
+                        .track_focus(&self.read_focus)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.reading = true;
+                            s.read_focus.focus(w, cx);
+                            cx.notify();
+                        })),
+                ),
+            );
+        } else {
+            root = root.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .child(rail_controls.w(px(228.)))
+                    .child(read),
+            );
+        }
+
+        root
+    }
+    fn settings_view(&self, mut root: Div, cx: &mut Context<Self>) -> Div {
+        let panel = cx.theme().muted;
+        let mut settings = div()
+            .id("settings-sections")
+            .flex_col()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .w_full()
+            .max_w(px(760.))
+            .mx_auto();
+        let head = self
+            .dictation
+            .as_ref()
+            .and_then(|d| d.source.recovery_head());
+        settings = settings.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Self::action(
+                        cx,
+                        "dictation",
+                        "Dictation",
+                        self.dictation.is_some(),
+                        |s, _, _| {
+                            s.page = Page::Dictation;
+                            Ok(())
+                        },
+                    )
+                    .track_focus(&self.dict_focus),
+                )
+                .children(head.map(|_| {
+                    Self::action(
+                        cx,
+                        "recovery",
+                        head.map_or_else(
+                            || "Review dictation".to_owned(),
+                            |h| format!("Review dictation ({})", h.count),
+                        ),
+                        head.is_some(),
+                        move |s, _, _| {
+                            if let Some(d) = &mut s.dictation {
+                                d.review = head;
+                                s.page = Page::Recovery;
+                            }
+                            Ok(())
+                        },
+                    )
+                })),
+        );
+        let hc = crate::appearance_settings::high_contrast();
+        settings = settings
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .bg(panel)
+                    .p_3()
+                    .rounded_md()
+                    .items_center()
+                    .gap_2()
+                    .child(format!("Window opacity: {}%", self.appearance.opacity))
+                    .child(
+                        gpui_kit::component::slider::Slider::new(&self.appearance.slider)
+                            .accessibility_label("Window opacity")
+                            .disabled(hc)
+                            .w(px(160.)),
+                    )
+                    .child(Self::action(
+                        cx,
+                        "reset-opacity",
+                        "Reset to 100%",
+                        !hc && self.appearance.opacity != 100,
+                        |s, w, cx| {
+                            s.appearance.set_opacity(100, w)?;
+                            s.appearance
+                                .slider
+                                .update(cx, |v, cx| v.set_value(100., w, cx));
+                            crate::preferences::save(100)
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .bg(panel)
+                    .p_3()
+                    .rounded_md()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Floating captions"),
+                    )
+                    .child(self.strip_controls(cx))
+                    .child(self.translation_controls(cx)),
+            );
+        settings = settings.child(self.reader_button(cx));
+        let lang = self.spoken.lock().expect("spoken language").label();
+        settings = settings.child(
+            Button::new("spoken")
+                .label(format!("Spoken language: {lang}"))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    let mut spoken = s.spoken.lock().expect("spoken language");
+                    let next = spoken.next();
+                    if let Err(e) = next.save() {
+                        s.status = format!("Could not save language: {e}");
+                    } else {
+                        *spoken = next;
+                    }
+                    cx.notify();
+                })),
+        );
+
+        root = root.child(settings).child(
+            div()
+                .flex()
+                .justify_between()
+                .items_end()
+                .child(img(self.logo.clone()).size(px(56.)))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("Version {}", env!("CARGO_PKG_VERSION"))),
+                ),
+        );
+        root
+    }
+    fn reader_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("reader")
+            .label("Open accessible transcript")
+            .on_click(cx.listener(|s, _, w, cx| {
+                let result = (|| -> anyhow::Result<()> {
+                    let handle = raw_window_handle::HasWindowHandle::window_handle(&*w)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else {
+                        anyhow::bail!("Windows reader unavailable")
+                    };
+                    s.reader
+                        .open(h.hwnd.get() as _, &s.edit.read(cx).text().to_string())
+                })();
+                if let Err(e) = result {
+                    s.status = e.to_string();
+                    cx.notify();
+                }
+            }))
+    }
+}
+impl Render for Transcript {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page != Page::Sources {
+            self.thumbnails.clear();
+        }
+        let active = self.receiver.is_some();
+        let narrow = f32::from(window.viewport_size().width) < 700.;
+        let rail: Hsla = if crate::appearance_settings::high_contrast() {
+            cx.theme().background
+        } else {
+            rgb(0x252326).into()
+        };
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .px_4()
+            .pb_3()
+            .gap_2()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground);
+        root = root.on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+            if e.keystroke.key == "escape" && s.page != Page::Read {
+                if s.page == Page::Dictation
+                    && let Some(d) = &mut s.dictation
+                    && d.has_draft(cx)
+                {
+                    d.cancel_recording(w, cx);
+                    s.status = "Shortcut unchanged".into();
+                    cx.notify();
+                } else {
+                    s.back(w, cx);
+                }
+                cx.stop_propagation();
+            }
+        }));
+        let title = match self.page {
+            Page::Read => "Transcript",
+            Page::Sources => "Audio source",
+            Page::Settings => "Settings",
+            Page::Style => "Subtitle style",
+            Page::Color(true) => "Outline color",
+            Page::Color(false) => "Text color",
+            Page::Dictation => "Dictation",
+            Page::Recovery => "Review dictation",
+        };
+        let mut header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(rail)
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(img(self.logo.clone()).size(px(34.)))
+                    .child(
+                        div()
+                            .font_family("Manrope")
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Stolas Captions"),
+                    ),
+            );
+        let mut actions = div().flex().gap_2().items_center().child(Self::action(
+            cx,
+            "header-captions",
+            if self.overlay.is_some() || self.appearance.strip.is_visible() {
+                "Hide captions"
+            } else {
+                "Show captions"
+            },
+            !self.opening,
+            |s, w, cx| s.show_strip(w, cx),
+        ));
+        if self.page == Page::Sources {
+            actions = actions.child(
+                Button::new("picker-settings")
+                    .label("Settings")
+                    .track_focus(&self.nav_focus)
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.settings_from = Page::Sources;
+                        s.page = Page::Settings;
+                        let f = s.back_focus.clone();
+                        w.on_next_frame(move |w, cx| f.focus(w, cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        actions = actions.child(if self.page != Page::Read {
+            Button::new("back")
+                .label("Back")
+                .track_focus(&self.back_focus)
+                .on_click(cx.listener(|s, _, w, cx| s.back(w, cx)))
+        } else {
+            Button::new("settings")
+                .label("Settings")
+                .track_focus(&self.nav_focus)
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.settings_from = Page::Read;
+                    s.page = Page::Settings;
+                    let f = s.back_focus.clone();
+                    w.on_next_frame(move |w, cx| f.focus(w, cx));
+                    cx.notify();
+                }))
+        });
+        header = header.child(actions);
+        root = root.child(header);
+        let heading = div().flex().justify_between().items_center().child(
+            div()
+                .id("page-title")
+                .role(accesskit::Role::Heading)
+                .aria_label(title)
+                .font_family("Manrope")
+                .text_2xl()
+                .child(title),
+        );
+        let mut heading = Some(heading);
+        if self.page != Page::Read {
+            root = root.child(heading.take().unwrap());
+        }
+        if let Some(e) = &self.font_error {
+            root = root.child(format!("Manrope unavailable: {e}"));
+        }
+        let status = self.status.clone();
+        match self.page {
+            Page::Read => {
+                root = self.home_view(
+                    root,
+                    heading.take().unwrap(),
+                    rail,
+                    narrow,
+                    active,
+                    window,
+                    cx,
+                );
+            }
+            Page::Sources => {
+                root=root.child("Choose one window and its child processes, or all apps including notifications.");
+                root =
+                    root.child(Button::new("refresh").label("Refresh windows").on_click(
+                        cx.listener(|s, _, _, cx| {
+                            s.refresh();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        Button::new("pc")
+                            .label("Entire PC audio")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.choose(AudioSource::EntirePc, cx);
+                            })),
+                    );
+                let pages = self.choices.len().div_ceil(3).max(1);
+                let mut list = div().id("windows").flex_1().overflow_y_scroll();
+                self.thumbnails.resize_with(3, Default::default);
+                for (i, t) in self
+                    .choices
+                    .iter()
+                    .skip(3 * self.picker_page)
+                    .take(3)
+                    .cloned()
+                    .enumerate()
+                {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .items_center()
+                            .child(crate::previews::card(t.clone(), self.thumbnails[i].clone()))
+                            .child(
+                                Button::new(("source", t.hwnd() as usize))
+                                    .label(t.to_string())
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        let source = AudioSource::Window(t.clone());
+                                        s.choose(source, cx);
+                                    })),
+                            ),
+                    );
+                }
+                root = root.child(list);
+                if pages > 1 {
+                    root = root.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Button::new("previous")
+                                    .label("Previous")
+                                    .disabled(self.picker_page == 0)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.picker_page = s.picker_page.saturating_sub(1);
+                                        s.thumbnails.clear();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(format!("Page {} of {pages}", self.picker_page + 1))
+                            .child(
+                                Button::new("next")
+                                    .label("Next")
+                                    .disabled(self.picker_page + 1 >= pages)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.picker_page = (s.picker_page + 1)
+                                            .min(s.choices.len().saturating_sub(1) / 3);
+                                        s.thumbnails.clear();
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                }
+            }
+            Page::Dictation => {
+                root = root.child(self.dict_controls(cx));
+            }
+            Page::Recovery => {
+                if let Some(head) = self.dictation.as_ref().and_then(|d| d.review) {
+                    root = root.child(head.kind.warning()).child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(Self::action(
+                                cx,
+                                "add-recovered",
+                                "Add to Transcript",
+                                true,
+                                move |s, w, cx| s.resolve_fragment(head, true, w, cx),
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "discard-recovered",
+                                "Discard fragment",
+                                true,
+                                move |s, w, cx| s.resolve_fragment(head, false, w, cx),
+                            )),
+                    );
+                }
+            }
+            Page::Color(outline) => {
+                root = root
+                    .child(
+                        gpui_kit::component::input::Input::new(&self.color).aria_label("Hex color"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(Self::action(
+                                cx,
+                                "apply-color",
+                                "Apply color",
+                                !crate::appearance_settings::high_contrast(),
+                                move |s, _, cx| {
+                                    let v = s.color.read(cx).value();
+                                    let hex = v.trim().trim_start_matches('#');
+                                    anyhow::ensure!(
+                                        hex.len() == 6
+                                            && hex.bytes().all(|v| v.is_ascii_hexdigit()),
+                                        "Enter six hexadecimal digits."
+                                    );
+                                    let rgb = u32::from_str_radix(hex, 16)?;
+                                    s.appearance.style(|style| {
+                                        if outline {
+                                            style.outline_rgb = rgb
+                                        } else {
+                                            style.text_rgb = rgb
+                                        }
+                                    })?;
+                                    s.page = Page::Style;
+                                    Ok(())
+                                },
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "cancel-color",
+                                "Cancel color",
+                                true,
+                                |s, _, _| {
+                                    s.page = Page::Style;
+                                    Ok(())
+                                },
+                            )),
+                    );
+            }
+            Page::Style => {
+                use crate::floating_captions::{CaptionShadow, CaptionStyle};
+                let style = self.appearance.style;
+                let custom = !crate::appearance_settings::high_contrast();
+                root = root.child(match self.appearance.preview(window, cx) {
+                    Ok(image) => div()
+                        .w_full()
+                        .h(px(70.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(cx.theme().muted)
+                        .child(img(image).w(px(360.)).h(px(70.))),
+                    Err(e) => div().child(format!("Preview unavailable: {e}")),
+                });
+                root = root
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                Self::action(
+                                    cx,
+                                    "color",
+                                    format!("Text: #{:06X}", style.text_rgb),
+                                    custom,
+                                    |s, w, cx| {
+                                        s.color.update(cx, |v, cx| {
+                                            v.set_value(
+                                                format!("#{:06X}", s.appearance.style.text_rgb),
+                                                w,
+                                                cx,
+                                            )
+                                        });
+                                        s.page = Page::Color(false);
+                                        Ok(())
+                                    },
+                                )
+                                .track_focus(&self.colors_focus[0]),
+                            )
+                            .child(
+                                Self::action(
+                                    cx,
+                                    "outline",
+                                    format!("Outline: #{:06X}", style.outline_rgb),
+                                    custom,
+                                    |s, w, cx| {
+                                        s.color.update(cx, |v, cx| {
+                                            v.set_value(
+                                                format!("#{:06X}", s.appearance.style.outline_rgb),
+                                                w,
+                                                cx,
+                                            )
+                                        });
+                                        s.page = Page::Color(true);
+                                        Ok(())
+                                    },
+                                )
+                                .track_focus(&self.colors_focus[1]),
+                            )
+                            .child(Self::action(
+                                cx,
+                                "width",
+                                format!("Outline width: {}", style.outline_width),
+                                custom,
+                                |s, _, _| {
+                                    s.appearance.style(|style| {
+                                        style.outline_width = (style.outline_width + 1) % 5
+                                    })
+                                },
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "shadow",
+                                format!("Shadow: {:?}", style.shadow),
+                                custom,
+                                |s, _, _| {
+                                    s.appearance.style(|style| {
+                                        style.shadow = match style.shadow {
+                                            CaptionShadow::Off => CaptionShadow::Soft,
+                                            CaptionShadow::Soft => CaptionShadow::Strong,
+                                            CaptionShadow::Strong => CaptionShadow::Off,
+                                        }
+                                    })
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Self::action(
+                                cx,
+                                "smaller",
+                                "Smaller",
+                                style.size > 12,
+                                |s, _, _| {
+                                    s.appearance.style(|style| {
+                                        style.size = style.size.saturating_sub(1).max(12)
+                                    })
+                                },
+                            ))
+                            .child(format!("Size: {} pt", style.size))
+                            .child(Self::action(
+                                cx,
+                                "larger",
+                                "Larger",
+                                style.size < 36,
+                                |s, _, _| {
+                                    s.appearance
+                                        .style(|style| style.size = (style.size + 1).min(36))
+                                },
+                            ))
+                            .child(Self::action(
+                                cx,
+                                "reset-style",
+                                "Restore defaults",
+                                style != CaptionStyle::default(),
+                                |s, _, _| {
+                                    s.appearance.style(|style| *style = CaptionStyle::default())
+                                },
+                            )),
+                    );
+            }
+            Page::Settings => {
+                root = self.settings_view(root, cx);
+            }
+        }
+        root = root.child(
+            div()
+                .id("status")
+                .role(accesskit::Role::Status)
+                .aria_label(status.clone())
+                .text_color(cx.theme().muted_foreground)
+                .child(status),
+        );
+        #[cfg(feature = "fixtures")]
+        if self.fixture && self.page == Page::Read && self.paragraphs.len() >= 302 {
+            root = root.child(
+                Button::new("fixture-select")
+                    .label("Select sample range")
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        let start = s.paragraphs[257].start;
+                        let end = start + "255. Palabras de prueba.".len();
+                        s.edit
+                            .update(cx, |state, cx| state.set_selected_range(start..end, cx));
+                    })),
+            );
+        }
+        #[cfg(feature = "fixtures")]
+        if self.fixture && !self.copied.is_empty() {
+            let text = format!("Test buffer: {}", self.copied);
+            root = root.child(
+                div()
+                    .id("fixture-copy")
+                    .role(accesskit::Role::Status)
+                    .aria_label(text.clone())
+                    .child(text),
+            );
+        }
+        root
+    }
+}

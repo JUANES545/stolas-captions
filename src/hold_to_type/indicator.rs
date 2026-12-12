@@ -26,7 +26,7 @@ pub(super) enum Phase {
 impl Phase {
     fn label(self) -> &'static str {
         match self {
-            Self::Listening => "Hold to type",
+            Self::Listening => "Dictation indicator",
             Self::Place => "Drag to position",
         }
     }
@@ -85,7 +85,7 @@ impl Options {
         )
     }
 }
-fn placement(work: RECT, pos: Option<(u16, u16)>, dpi: i32) -> RECT {
+pub(crate) fn placement(work: RECT, pos: Option<(u16, u16)>, dpi: i32) -> RECT {
     let margin = px(16, dpi);
     let w = px(80, dpi).min(work.right - work.left);
     let h = px(44, dpi).min(work.bottom - work.top);
@@ -149,7 +149,7 @@ impl Indicator {
             let hwnd = CreateWindowExW(
                 EXTENDED,
                 name.as_ptr(),
-                wide("Hold to type").as_ptr(),
+                wide("Dictation indicator").as_ptr(),
                 WS_POPUP,
                 0,
                 0,
@@ -284,7 +284,7 @@ impl Indicator {
                 UpdateWindow(self.hwnd);
             } else {
                 ShowWindow(self.hwnd, SW_HIDE);
-                SetWindowTextW(self.hwnd, wide("Hold to type").as_ptr());
+                SetWindowTextW(self.hwnd, wide("Dictation indicator").as_ptr());
             }
             self.shown = next;
             self.sync_timer()?;
@@ -497,6 +497,14 @@ mod tests {
                     ) != 0
                 );
                 let active = GetActiveWindow();
+                use windows::Win32::{
+                    System::Com::*,
+                    UI::Accessibility::{CUIAutomation, IUIAutomation},
+                };
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+                let _apartment = super::super::Com;
+                let uia: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
                 for _ in 0..3 {
                     let phase = Phase::Listening;
                     b.update(Some((phase, field)))?;
@@ -518,6 +526,12 @@ mod tests {
                     let mut label = [0; 32];
                     let n = GetWindowTextW(b.hwnd, label.as_mut_ptr(), 32);
                     ensure!(String::from_utf16_lossy(&label[..n as usize]) == phase.label());
+                    let element =
+                        uia.ElementFromHandle(windows::Win32::Foundation::HWND(b.hwnd))?;
+                    ensure!(
+                        element.CurrentName()?.to_string() == "Dictation indicator"
+                            && !element.CurrentHasKeyboardFocus()?.as_bool()
+                    );
                     b.update(None)?;
                     ensure!(IsWindowVisible(b.hwnd) == 0 && GetActiveWindow() == active);
                 }
@@ -612,7 +626,7 @@ fn exercise_wave_and_drag(b: &mut Indicator, field: HWND) -> Result<()> {
         paint_us.sort();
         ensure!(wave_paints > 0 && wave_paints as f64 <= elapsed * 30. + 2.);
         ensure!(level.at(Instant::now() + Duration::from_secs(1)) == 0.);
-        ensure!(b.visible_label() == "Hold to type");
+        ensure!(b.visible_label() == "Dictation indicator");
         b.update(None)?;
         ensure!(!b.paint.timer.get());
         b.update(Some((Phase::Listening, field)))?;

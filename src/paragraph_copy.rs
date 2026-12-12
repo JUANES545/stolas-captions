@@ -4,16 +4,18 @@ use crate::{
     glyph::Glyph,
     nwg, palette, transcript_view,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
+#[cfg(test)]
+use anyhow::ensure;
+pub use crate::clipboard::write_clipboard;
 use std::{
     cell::{Cell, RefCell},
     ptr::{null, null_mut},
     rc::Rc,
 };
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, HWND, POINT, RECT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::*,
-    System::{DataExchange::*, Memory::*},
     UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::DefSubclassProc, WindowsAndMessaging::*},
 };
 
@@ -250,13 +252,16 @@ impl App {
         self.paragraphs.copied.set(None);
         match result {
             Ok(()) => unsafe {
+                self.feedback_clear("paragraph-copy");
                 if SetTimer(root, FEEDBACK, 1200, None) != 0 {
                     self.paragraphs.copied.set(Some(idx));
                 }
             },
-            Err(e) => self
-                .status
-                .set_text(&format!("Could not copy paragraph: {e}")),
+            Err(e) => {
+                let message = format!("Could not copy paragraph: {e}");
+                self.status.set_text(&message);
+                self.feedback_error("paragraph-copy", &message);
+            }
         }
         self.queue_paragraph_refresh();
     }
@@ -301,36 +306,6 @@ impl EditLines {
         }
         let line = self.first + (y - self.area.top) / self.height;
         usize::try_from(unsafe { SendMessageW(self.edit, EM_LINEINDEX, line as usize, 0) }).ok()
-    }
-}
-
-pub fn write_clipboard(owner: HWND, data: &[u16]) -> Result<()> {
-    use std::io::Error;
-    use windows::Win32::System::Ole::CF_UNICODETEXT;
-    unsafe {
-        let mut mem = GlobalAlloc(GMEM_MOVEABLE, size_of_val(data));
-        ensure!(!mem.is_null(), "{}", Error::last_os_error());
-        let result = (|| -> Result<()> {
-            let ptr = GlobalLock(mem).cast::<u16>();
-            ensure!(!ptr.is_null(), "{}", Error::last_os_error());
-            ptr.copy_from_nonoverlapping(data.as_ptr(), data.len());
-            GlobalUnlock(mem);
-            ensure!(OpenClipboard(owner) != 0, "{}", Error::last_os_error());
-            let success =
-                EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT.0 as u32, mem).is_null();
-            let error = Error::last_os_error();
-            if success {
-                mem = null_mut();
-            } // Ownership passed to Windows.
-            let closed = CloseClipboard();
-            ensure!(success, "{error}");
-            ensure!(closed != 0, "{}", Error::last_os_error());
-            Ok(())
-        })();
-        if !mem.is_null() {
-            GlobalFree(mem);
-        }
-        result
     }
 }
 
