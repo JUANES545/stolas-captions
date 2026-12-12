@@ -408,7 +408,7 @@ impl Source {
         s.panel = options;
         s.placing = placing;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn fixture_press(&self) -> Result<()> {
         self.accept(
             Arc::new(Ticket {

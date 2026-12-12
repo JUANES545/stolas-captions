@@ -64,9 +64,11 @@ def verify(exe, out, desktop):
             if arm_mode=="transport":env["STOLAS_FIXTURE_TRANSPORT"]=str(Path(tmp)/"transport")
             if arm_mode=="source-race":env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
             if arm_mode=="queued-error":env["STOLAS_FIXTURE_DELAY_TRANSLATION_NOTICE"]=str(Path(tmp)/"queued")
-            if arm_mode=="notice-order":
+            if arm_mode in ("notice-order","recovery-capacity"):
                 env["STOLAS_FIXTURE_RECOVERY"]="1"
                 env["STOLAS_FIXTURE_ENQUEUE"]=str(Path(tmp)/"enqueue")
+            if arm_mode=="recovery-capacity":
+                env["STOLAS_FIXTURE_RECOVERY_COUNT"]=str(Path(tmp)/"count")
             if arm_mode in ("record-save","recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
             if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
             if arm_mode in ("burst","high-water"):env["STOLAS_FIXTURE_BURST"]="1"
@@ -133,6 +135,30 @@ def verify(exe, out, desktop):
                 assert find("Station replay")
                 (Path(tmp)/"append").touch();wait(lambda:find("Stopped"))
                 data["stale_source"]="dedicated fixture start in picker; stale UIA and direct dispatch did not change saved scope or transport"
+                return
+            if scenario=="recovery-capacity":
+                wait(lambda:find("Waiting for tail"));Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                Path(tmp,"enqueue").touch()
+                uncertain="Delivery unconfirmed. Check the editor, then review the fragment in Settings."
+                full="Recovery full. Add or discard a fragment in Settings before dictating."
+                wait(lambda:find(uncertain));invoke("Dismiss recovery notice")
+                wait(lambda:not find(uncertain));assert find("Review dictation (1)")
+                find("Settings").SetFocus();Path(tmp,"count").write_text("2")
+                wait(lambda:find("Review dictation (2)") and find(uncertain))
+                assert not find("Review marker A") and not find("Private fixture 2")
+                key(W.VK_RETURN);wait(lambda:find("Dictation"))
+                invoke("Dismiss recovery notice");wait(lambda:not find(uncertain))
+                Path(tmp,"count").write_text("8");wait(Path(tmp,"count.blocked").is_file)
+                region=wait(lambda:find(full));assert region.CurrentControlType==mod.UIA_StatusBarControlTypeId
+                assert region.GetCurrentPropertyValue(mod.UIA_LiveSettingPropertyId)==1
+                assert find("Review dictation (8)") and not find("Review marker A") and not find("Private fixture 8")
+                image_of(hwnd).save(out/"recovery-full.png")
+                invoke("Review dictation (8)")
+                for marker in ["Review marker A"]+[f"Private fixture {n}" for n in range(2,9)]:
+                    wait(lambda:find(marker));invoke("Discard fragment")
+                wait(lambda:find("Dictation"));assert not find(full) and not find("Dismiss recovery notice") and not find("Review dictation (1)")
+                data["capacity"]="A dismissed, B arrived without focus change; real ninth admission refused with A still first; all eight explicitly discarded"
+                data["announcement"]={"name":full,"control_type":"StatusBar","live_setting":"Polite"}
                 return
             if scenario=="notice-order":
                 wait(lambda:find("Waiting for tail"))

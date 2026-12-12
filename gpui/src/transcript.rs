@@ -106,7 +106,7 @@ pub struct Transcript {
     transport: Transport,
     translation_issue: bool,
     dictation_issue: Option<&'static str>,
-    dismissed_fragment: Option<u64>,
+    dismissed_fragment: Option<crate::hold_to_type::RecoveryHead>,
     fixture: bool,
     copied: String,
     copy_feedback: Option<(Range<usize>, Task<()>)>,
@@ -621,6 +621,21 @@ impl Transcript {
                                 }
                             }
                             source.fixture_uncertain("Review marker A");
+                            if let Some(step) = std::env::var_os("STOLAS_FIXTURE_RECOVERY_COUNT") {
+                                let step = std::path::Path::new(&step);
+                                for count in 2..=8 {
+                                    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                                    while std::fs::read_to_string(step).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0) < count {
+                                        if std::time::Instant::now() >= deadline { return; }
+                                        std::thread::sleep(Duration::from_millis(20));
+                                    }
+                                    source.fixture_unsent(&format!("Private fixture {count}")).expect("fixture recovery slot");
+                                }
+                                let error = source.fixture_press().expect_err("full queue must refuse dictation");
+                                assert_eq!(error.to_string(),crate::hold_to_type::RECOVERY_FULL);
+                                std::fs::write(step.with_extension("blocked"),b"full").expect("private capacity receipt");
+                                return;
+                            }
                             if std::env::var("STOLAS_FIXTURE_VIEW").as_deref()==Ok("notice-order") {
                                 source.note(crate::hold_to_type::DELIVERY_CONFIRMED.into());
                                 return;
@@ -845,7 +860,7 @@ impl Transcript {
                             emit(None, Update::Delivery("Receipt retained".into()));
                         }
                     }
-                    let result = if stop.load(Ordering::Acquire) {
+                    let result = if saturated.load(Ordering::Acquire) {
                         Err(anyhow::anyhow!(MAILBOX_FULL))
                     } else {
                         Ok(())
@@ -2628,11 +2643,11 @@ impl Render for Transcript {
             ));
         }
         if let Some(head) = self.dictation.as_ref().and_then(|d| d.source.recovery_head())
-            && self.dismissed_fragment != Some(head.id) && self.page != Page::Recovery {
+            && self.dismissed_fragment != Some(head) && self.page != Page::Recovery {
             root = root.child(div().flex().items_center().gap_2()
                 .child(LiveRegion::new("recovery-problem",head.warning()))
                 .child(Self::action(cx,"dismiss-recovery","Dismiss recovery notice",true,move |s,_,_| {
-                    s.dismissed_fragment=Some(head.id); Ok(())
+                    s.dismissed_fragment=Some(head); Ok(())
                 })));
         }
         if !status.is_empty() {
