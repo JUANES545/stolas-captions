@@ -303,20 +303,28 @@ def verify(exe, out, desktop):
                 else:
                     key(W.VK_RETURN) # Settings did not unmount its own reader opener.
                     assert not find("Reading view")
-                    data["settings_retained_invoker"]=True
                 if scenario!="reading-settings":
                     editor=wait(lambda:find("Confirmed transcript"))
                     tp=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
                     chosen="255. Palabras de prueba."
                     assert tp.GetSelection().GetElement(0).GetText(-1)==chosen
                     opener=wait(lambda:find("Open accessible transcript"))
-                    opener.SetFocus();key(W.VK_RETURN)
+                    opener.SetFocus()
+                    x,y=editor_point(round(24*factor),round(17*factor))
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(y<<16)|x)
+                    def top_paragraph():
+                        nodes=root.FindAll(4,uia.CreatePropertyCondition(mod.UIA_ControlTypePropertyId,mod.UIA_ButtonControlTypeId))
+                        ids=[n.removeprefix("Copy paragraph ") for n in (nodes.GetElement(i).CurrentName or "" for i in range(nodes.Length)) if n.startswith("Copy paragraph ")]
+                        return int(ids[0]) if len(ids)==1 and ids[0].isdigit() else None
+                    top_row=wait(top_paragraph)
+                    key(W.VK_RETURN)
                 def native():
                     hits=[]
                     gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
                     return hits[0] if hits else None
                 h=wait(native);ed=gui.GetDlgItem(h,101)
                 if scenario=="reading-settings":
+                    data["settings_retained_invoker"]=True
                     gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
                     return
                 nt=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
@@ -325,6 +333,10 @@ def verify(exe, out, desktop):
                 native_top=gui.SendMessage(ed,0xbb,first,0)
                 data["native_top_utf16"]=native_top
                 assert native_top>65535, native_top
+                native_doc=nt.DocumentRange.GetText(-1).replace("\r\n","\n").replace("\r","\n")
+                native_prefix=native_doc.encode("utf-16-le")[:native_top*2].decode("utf-16-le")
+                assert native_prefix.count("\n\n")+1==top_row,(top_row,native_top)
+                data["same_top_paragraph"]=top_row
                 if scenario=="reading-reverse":
                     doc=nt.DocumentRange.GetText(-1).replace("\r\n","\r")
                     a,b=doc.index("254. Palabras"),doc.index("255. Palabras")+len("255. Palabras")
