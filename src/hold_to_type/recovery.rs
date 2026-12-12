@@ -186,6 +186,17 @@ impl Drop for Fragment {
 }
 
 impl Source {
+    pub(crate) fn review_text(&self, id: u64) -> Option<Arc<str>> {
+        let s = self.0.lock().unwrap();
+        let (head, _, words) = s.recovery.pending.front()?;
+        (*head == id
+            && s.recovery
+                .reserved
+                .first()
+                .is_none_or(|earlier| *earlier >= id))
+        .then(|| words.clone())
+    }
+
     // This shared module also builds inside the separate GPUI fixture crate.
     #[cfg(feature = "fixtures")]
     pub(crate) fn fixture_unsent(&self, words: &str) -> Result<()> {
@@ -198,7 +209,7 @@ impl Source {
         drop(fragment);
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(super) fn stage(&self, words: &str, provisional: bool) -> Result<Fragment> {
         self.0
             .lock()
@@ -264,13 +275,24 @@ impl Source {
             })
             .unwrap_err();
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn fixture_uncertain(&self, words: &str) {
         self.stage(words, false)
             .unwrap()
             .write(false, |_, receipt| {
                 receipt.set(Receipt::Attempted);
                 bail!("Synthetic write without receipt")
+            })
+            .unwrap_err();
+    }
+
+    #[cfg(feature = "fixtures")]
+    pub(crate) fn fixture_review_draft(&self, words: &str) {
+        self.stage(words, true)
+            .unwrap()
+            .write(false, |_, receipt| {
+                receipt.set(Receipt::Attempted);
+                bail!("No draft receipt")
             })
             .unwrap_err();
     }

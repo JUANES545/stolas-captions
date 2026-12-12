@@ -1,6 +1,6 @@
 use super::*;
 use crate::hold_to_type::{
-    Controller, Mode, RecoveryHead, RecoveryKind,
+    Controller, Mode, RecoveryHead,
     indicator::{Indicator, Options},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -29,6 +29,8 @@ pub(super) struct Dictation {
     placing: Option<Indicator>,
     binding: Entity<InputState>,
     pub review: Option<RecoveryHead>,
+    pub preview_page: usize,
+    pub append_failed: bool,
     _notifications: Task<()>,
 }
 impl Dictation {
@@ -195,6 +197,8 @@ impl Dictation {
             placing: None,
             binding,
             review: None,
+            preview_page: 0,
+            append_failed: false,
             _notifications: notifications,
         })
     }
@@ -664,42 +668,5 @@ impl Transcript {
                     )),
             )
             .into_any_element()
-    }
-    pub(super) fn resolve_fragment(
-        &mut self,
-        head: RecoveryHead,
-        append: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        let src = self.dict()?.source.clone();
-        let resolved = src.resolve_recovery(head.id, |words| {
-            if append {
-                let text = if head.kind == RecoveryKind::PartialDraft {
-                    format!("Partial draft: {words}")
-                } else {
-                    words.to_owned()
-                };
-                self.append_confirmed(&text, true, window, cx);
-            }
-            true
-        });
-        self.dict()?.review = None;
-        self.page = Page::Settings;
-        if self.closing {
-            self.closing = false;
-            self.restore_arm(cx);
-        }
-        ensure!(
-            resolved == Some(true),
-            "Fragment changed; review the current fragment"
-        );
-        self.status = if append {
-            "Added to Transcript. The editor was not changed."
-        } else {
-            "Fragment discarded. The editor was not changed."
-        }
-        .into();
-        Ok(())
     }
 }

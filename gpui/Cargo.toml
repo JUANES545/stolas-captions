@@ -15,6 +15,7 @@ test = false
 [dependencies]
 gpui-kit = { path = "../.ai-refs/gpui-kit/crates/kit", default-features = false, features = ["gpui-pre", "component", "assets"] }
 async-channel = "=2.5.0"
+unicode-segmentation = "1"
 raw-window-handle = "0.6"
 unicode-segmentation = "1"
 image = { version = "=0.25.10", default-features = false }

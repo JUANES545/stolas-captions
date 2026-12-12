@@ -26,6 +26,7 @@ type Message = (Option<u64>, Update);
 mod dictation;
 mod mailbox;
 mod record_key;
+mod recovery;
 mod transport;
 use transport::Transport;
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +62,8 @@ pub struct Transcript {
     source_focus: FocusHandle,
     read_focus: FocusHandle,
     dict_focus: FocusHandle,
+    review_focus: FocusHandle,
+    review_from: Page,
     style_focus: FocusHandle,
     colors_focus: [FocusHandle; 2],
     overlay: Option<WindowHandle<crate::overlay::Overlay>>,
@@ -127,7 +130,8 @@ impl Transcript {
         }
         self.page = match from {
             Page::Color(_) => Page::Style,
-            Page::Style | Page::Dictation | Page::Recovery => Page::Settings,
+            Page::Style | Page::Dictation => Page::Settings,
+            Page::Recovery => self.review_from,
             Page::Settings => self.settings_from,
             _ => Page::Read,
         };
@@ -136,7 +140,10 @@ impl Transcript {
         }
         let focus = match from {
             Page::Sources => &self.source_focus,
-            Page::Dictation | Page::Recovery => &self.dict_focus,
+            Page::Recovery if matches!(self.page, Page::Read | Page::Settings)
+                && self.dictation.as_ref().and_then(|d| d.source.recovery_head()).is_some() => &self.review_focus,
+            Page::Recovery if self.page != Page::Read => &self.back_focus,
+            Page::Dictation => &self.dict_focus,
             Page::Style => &self.style_focus,
             Page::Color(outline) => &self.colors_focus[usize::from(outline)],
             _ => &self.nav_focus,
@@ -147,7 +154,7 @@ impl Transcript {
     }
     fn action(
         cx: &mut Context<Self>,
-        id: &'static str,
+        id: impl Into<ElementId>,
         label: impl Into<SharedString>,
         enabled: bool,
         f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) -> anyhow::Result<()> + 'static,
@@ -517,6 +524,8 @@ impl Transcript {
             source_focus: cx.focus_handle(),
             read_focus: cx.focus_handle(),
             dict_focus: cx.focus_handle(),
+            review_focus: cx.focus_handle(),
+            review_from: Page::Read,
             style_focus: cx.focus_handle(),
             colors_focus: [cx.focus_handle(), cx.focus_handle()],
             closing: false,
@@ -584,12 +593,22 @@ impl Transcript {
                 d.source.select(this.source.clone());
                 #[cfg(feature = "fixtures")]
                 if fixture && std::env::var_os("STOLAS_FIXTURE_RECOVERY").is_some() {
-                    d.source
-                        .fixture_unsent("First unsent fragment")
-                        .expect("fixture A");
-                    d.source
-                        .fixture_unsent("Second unsent fragment")
-                        .expect("fixture B");
+                    if std::env::var_os("STOLAS_FIXTURE_PARTIAL").is_some() {
+                        d.source.fixture_review_draft("Review marker C");
+                    } else {
+                        let source = d.source.clone();
+                        std::thread::spawn(move || {
+                            if let Some(gate) = std::env::var_os("STOLAS_FIXTURE_ENQUEUE") {
+                                let start = std::time::Instant::now();
+                                while !std::path::Path::new(&gate).is_file() {
+                                    if start.elapsed() > Duration::from_secs(30) { return; }
+                                    std::thread::sleep(Duration::from_millis(20));
+                                }
+                            }
+                            source.fixture_uncertain("Review marker A");
+                            source.fixture_unsent(&format!("{}Review marker B", "Bilingual text 👩‍💻. ".repeat(18))).expect("fixture B");
+                        });
+                    }
                 }
                 this.dictation = Some(d);
             }
@@ -656,12 +675,9 @@ impl Transcript {
                         cx.notify();
                         return false;
                     }
-                    if let Some(head) = d.source.recovery_head()
-                        && view.receiver.is_none()
+                    if d.source.recovery_head().is_some() && view.receiver.is_none()
                     {
-                        d.review = Some(head);
-                        view.page = Page::Recovery;
-                        view.status = head.warning().into();
+                        view.pending_exit();
                         cx.notify();
                         return false;
                     }
@@ -992,7 +1008,9 @@ impl Transcript {
             Update::Text(text, paragraph, _)
             | Update::Incomplete(text, audio::CaptionStage::Final(paragraph)) => {
                 self.draft.clear();
-                self.append_confirmed(&text, paragraph, window, cx);
+                if !self.append_confirmed(&text, paragraph, window, cx) {
+                    self.status = "Transcript could not append the final text.".into();
+                }
             }
             Update::Draft(text, _) | Update::Incomplete(text, audio::CaptionStage::Draft)
                 if !self.stopping =>
@@ -1032,12 +1050,9 @@ impl Transcript {
                     .into();
                 }
                 if self.closing {
-                    if let Some(d) = &mut self.dictation
-                        && let Some(h) = d.source.recovery_head()
+                    if self.dictation.as_ref().and_then(|d| d.source.recovery_head()).is_some()
                     {
-                        d.review = Some(h);
-                        self.page = Page::Recovery;
-                        self.status = h.warning().into();
+                        self.pending_exit();
                     } else {
                         window.remove_window();
                     }
@@ -1056,12 +1071,13 @@ impl Transcript {
         paragraph: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if text.is_empty() {
-            return;
+            return false;
         }
-        self.edit.update(cx, |state, cx| {
-            let end = state.text().len();
+        let appended = self.edit.update(cx, |state, cx| {
+            let before = state.text().clone();
+            let end = before.len();
             let sep = if end == 0 {
                 ""
             } else if self.first || paragraph {
@@ -1076,12 +1092,29 @@ impl Transcript {
                 && state.content_height_f64() + state.scroll_y_f64() <= height + 1.;
             let suffix = format!("{sep}{text}");
             state.set_selected_range(end..end, cx);
-            state.insert(suffix.clone(), window, cx);
+            // Fixture sink can decline an append without modifying the textarea.
+            #[cfg(feature = "fixtures")]
+            let refused = self.fixture && std::env::var_os("STOLAS_FIXTURE_REFUSE_APPEND")
+                .is_some_and(|p| std::path::Path::new(&p).is_file());
+            #[cfg(not(feature = "fixtures"))]
+            let refused = false;
+            if !refused && state.selected_range() == (end..end) {
+                state.insert(suffix.clone(), window, cx);
+            }
+            let wrote = state.text().len() == end + suffix.len()
+                && state.text().try_slice(end..).is_ok_and(|tail| tail == suffix.as_str())
+                && (self.page != Page::Recovery || state.text().try_slice(..end).is_ok_and(|prefix| prefix == before.slice(..)));
+            if !wrote && state.text() != &before {
+                state.set_value(before.to_string(), window, cx);
+            }
             state.set_selections(selections, cx);
-            if live {
+            if live && wrote {
                 state.set_scroll_y_f64(-f64::from(i32::MAX), cx);
             } else {
                 state.set_scroll_offset(offset, cx);
+            }
+            if !wrote {
+                return false;
             }
             if let Err(e) = self.reader.append(&suffix) {
                 self.reader.close();
@@ -1092,8 +1125,10 @@ impl Transcript {
             } else if let Some(last) = self.paragraphs.last_mut() {
                 last.end = end + suffix.len();
             }
+            true
         });
-        self.first = false;
+        if appended { self.first = false; }
+        appended
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
@@ -1793,10 +1828,6 @@ impl Transcript {
             .w_full()
             .max_w(px(760.))
             .mx_auto();
-        let head = self
-            .dictation
-            .as_ref()
-            .and_then(|d| d.source.recovery_head());
         let lang = self.spoken.lock().expect("spoken language").label();
         settings = settings
             .child(
@@ -1838,24 +1869,7 @@ impl Transcript {
                         )
                         .track_focus(&self.dict_focus),
                     )
-                    .children(head.map(|_| {
-                        Self::action(
-                            cx,
-                            "recovery",
-                            head.map_or_else(
-                                || "Review dictation".to_owned(),
-                                |h| format!("Review dictation ({})", h.count),
-                            ),
-                            head.is_some(),
-                            move |s, _, _| {
-                                if let Some(d) = &mut s.dictation {
-                                    d.review = head;
-                                    s.page = Page::Recovery;
-                                }
-                                Ok(())
-                            },
-                        )
-                    })),
+                    .children(self.recovery_link(cx)),
             );
         let hc = crate::appearance_settings::high_contrast();
         settings = settings
@@ -2078,6 +2092,7 @@ impl Render for Transcript {
             Page::Color(true) => "Outline color",
             Page::Color(false) => "Text color",
             Page::Dictation => "Dictation",
+            Page::Recovery if self.closing && self.dictation.as_ref().is_none_or(|d| d.review.is_none()) => "Pending dictation",
             Page::Recovery => "Review dictation",
         };
         let mut header = div()
@@ -2163,6 +2178,9 @@ impl Render for Transcript {
         let status = self.status.clone();
         match self.page {
             Page::Read => {
+                if let Some(button) = self.recovery_link(cx) {
+                    root = root.child(div().flex().justify_end().child(button));
+                }
                 root = self.home_view(
                     root,
                     heading.take().unwrap(),
@@ -2252,27 +2270,7 @@ impl Render for Transcript {
                 root = root.child(self.dict_controls(cx));
             }
             Page::Recovery => {
-                if let Some(head) = self.dictation.as_ref().and_then(|d| d.review) {
-                    root = root.child(head.kind.warning()).child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(Self::action(
-                                cx,
-                                "add-recovered",
-                                "Add to Transcript",
-                                true,
-                                move |s, w, cx| s.resolve_fragment(head, true, w, cx),
-                            ))
-                            .child(Self::action(
-                                cx,
-                                "discard-recovered",
-                                "Discard fragment",
-                                true,
-                                move |s, w, cx| s.resolve_fragment(head, false, w, cx),
-                            )),
-                    );
-                }
+                root = self.recovery_view(root, cx);
             }
             Page::Color(outline) => {
                 let draft = self.color.read(cx).value();

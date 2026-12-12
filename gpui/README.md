@@ -8,4 +8,6 @@ On Windows x64 with PowerShell 7, Python 3.11+, Git, Rust's `x86_64-pc-windows-g
 * `.\Build-Portable.ps1`: `portable-streaming\StolasCaptions.exe`, models, runtimes and notices.
 * `.\Build-Setup.ps1`: `dist\StolasCaptions-0.18.1-Setup.exe`.
 
+**Review pending dictation (unreleased).** When there is text to review, Home and Settings show **Review dictation (n)**. Opening it shows one fragment at a time: an unsent final, a write the editor did not confirm, or an unfinished draft. Use **Next excerpt** to read longer fragments. Adding text changes only Transcript. If Transcript cannot confirm the append, the fragment stays in Review. **Discard fragment** removes only the displayed item. Closing the window does not reveal the text; Back or Esc keeps it in this session.
+
 The new interface uses the same capture, inference and dictation modules. `--native-captions` selects the optional native caption strip; it does not switch the main frontend. [Input and accessibility evidence](input-accessibility.md) records the verified scope, including the limits on physical hotkey testing. The [preview ledger](preview-history.md) describes earlier experimental builds, not the current installation contract.

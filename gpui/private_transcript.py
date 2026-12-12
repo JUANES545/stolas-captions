@@ -57,7 +57,7 @@ def verify(exe, out, desktop):
             if static:
                 folder=Path(tmp)/"StolasCaptions";folder.mkdir()
                 (folder/"indicator.txt").write_text("false auto")
-            recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
+            recovery=os.environ.get("STOLAS_FIXTURE_VIEW") in ("recovery","declined-append","partial-review")
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
             if arm_mode=="transport":env["STOLAS_FIXTURE_TRANSPORT"]=str(Path(tmp)/"transport")
             if arm_mode in ("record-save","recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
@@ -66,6 +66,9 @@ def verify(exe, out, desktop):
             if arm_mode=="high-water":env["STOLAS_FIXTURE_HIGH_WATER"]="1"
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
+            if recovery:env["STOLAS_FIXTURE_REFUSE_APPEND"]=str(Path(tmp)/"refuse-append")
+            if recovery and arm_mode!="partial-review":env["STOLAS_FIXTURE_ENQUEUE"]=str(Path(tmp)/"enqueue")
+            if arm_mode=="partial-review":env["STOLAS_FIXTURE_PARTIAL"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
             if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save","languages")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
             if picker or queue:
@@ -474,7 +477,7 @@ def verify(exe, out, desktop):
                     invoke("Settings");invoke("Dictation");invoke("Disarm shortcut")
                 Path(tmp,"tail").touch()
                 if scenario=="arm-cancel":
-                    wait(lambda:find("Discard fragment"));invoke("Back")
+                    wait(lambda:find("Pending dictation"));invoke("Back")
                 else:wait(lambda:find("Stopped"))
                 expected=["false"] if scenario=="arm-off" else ["false","true"]
                 wait(lambda:log.read_text().splitlines()==expected)
@@ -569,21 +572,9 @@ def verify(exe, out, desktop):
                 gui.DestroyWindow(behind)
                 return
             if recovery:
-                wait(lambda:find("Stopped"))
-                invoke("Settings");invoke("Dictation")
-                invoke("Mode: Hold");wait(lambda:find("Mode: Toggle"))
-                invoke("Include phrase start: off");wait(lambda:find("Include phrase start: on"))
-                invoke("Shortcut sounds: on");wait(lambda:find("Shortcut sounds: off"))
-                assert not find("Arm shortcut").CurrentIsEnabled
-                invoke("Back");invoke("Review dictation (2)");invoke("Add to Transcript")
-                wait(lambda:find("Review dictation (1)"))
-                gui.PostMessage(hwnd,W.WM_CLOSE,0,0)
-                wait(lambda:find("Discard fragment"))
-                invoke("Discard fragment");invoke("Back")
-                text=wait(lambda:find("Confirmed transcript")).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
-                assert text.count("First unsent fragment")==1 and "Second unsent fragment" not in text
-                data["recovery"]="A appended once; close kept B; user discarded B"
-                data["hotkey_test"]="No binding registered and no editor injection"
+                from recovery_fixture import verify as review_checks
+                wait(lambda:find("Stop") and not find("Stop").CurrentIsEnabled)
+                review_checks(scenario,tmp,out,hwnd,find,wait,invoke,key,mod,gui,W,image_of,data)
                 return
             if asr:
                 wait(lambda:find("Stopped"),65)
