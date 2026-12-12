@@ -40,7 +40,9 @@ begin
   else Result :=
     ((Version='0.16.2') and (H='51b4f8c39bd69b1112452206bdeac4cf5965316a180f4d3b6a25d2927eecd379')) or
     ((Version='0.17.0') and (H='09d59ec09ffea31e2ef32a94a4fdca9c2ef0d7e660e515476ba9a77049d09d0a')) or
-    ((Version='0.18.0') and ((H='22965d54b2d672509dad0bd27fe547f03ab79ca125ebabef56cd6389adf343d7') or (H=Lowercase('{#ProductExeHash}'))));
+    ((Version='0.18.0') and ((H='22965d54b2d672509dad0bd27fe547f03ab79ca125ebabef56cd6389adf343d7') or
+      (H='0d041f8bf98245b1c02e43cdbe3587288bdfef6955ffec73e3c80ad85638c0f2'))) or
+    ((Version='0.18.1') and (H=Lowercase('{#ProductExeHash}')));
 end;
 
 function PreviewDir: String;

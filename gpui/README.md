@@ -6,6 +6,6 @@ On Windows x64 with PowerShell 7, Python 3.11+, Git, Rust's `x86_64-pc-windows-g
 
 * `.\Build-ReleaseBinary.ps1`: `target\release\StolasCaptions.exe`.
 * `.\Build-Portable.ps1`: `portable-streaming\StolasCaptions.exe`, models, runtimes and notices.
-* `.\Build-Setup.ps1`: `dist\StolasCaptions-0.18.0-Setup.exe`.
+* `.\Build-Setup.ps1`: `dist\StolasCaptions-0.18.1-Setup.exe`.
 
 The new interface uses the same capture, inference and dictation modules. `--native-captions` selects the optional native caption strip; it does not switch the main frontend. [Input and accessibility evidence](input-accessibility.md) records the verified scope, including the limits on physical hotkey testing. The [preview ledger](preview-history.md) describes earlier experimental builds, not the current installation contract.
