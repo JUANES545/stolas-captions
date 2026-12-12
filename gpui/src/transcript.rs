@@ -683,7 +683,7 @@ impl Transcript {
             }
             Err(e) => this.status = e.to_string(),
         }
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |view, cx| {
                 view.closing = true;
                 if let Some(d) = &mut view.dictation {
@@ -696,7 +696,7 @@ impl Transcript {
                     }
                     if d.source.recovery_head().is_some() && view.receiver.is_none()
                     {
-                        view.pending_exit();
+                        view.pending_exit(w, cx);
                         cx.notify();
                         return false;
                     }
@@ -1099,7 +1099,7 @@ impl Transcript {
                     if self.dictation.as_ref().and_then(|d| d.source.recovery_head()).is_some()
                     {
                         if self.page != Page::Recovery || self.dictation.as_ref().is_none_or(|d| d.review.is_none()) {
-                            self.pending_exit();
+                            self.pending_exit(window, cx);
                         }
                     } else {
                         window.remove_window();

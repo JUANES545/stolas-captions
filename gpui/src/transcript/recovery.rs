@@ -43,7 +43,7 @@ impl Transcript {
     }
 
     // Closing asks for a decision, not permission to display the dictation itself.
-    pub(super) fn pending_exit(&mut self) {
+    pub(super) fn pending_exit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != Page::Recovery {
             self.review_from = self.page;
         }
@@ -53,6 +53,9 @@ impl Transcript {
             d.preview_page = 0;
         }
         self.page = Page::Recovery;
+        // The close request removed the focused Home control. Esc must already work
+        // on this confirmation, without focusing a fragment or requiring a click.
+        self.back_focus.focus(w, cx);
     }
 
     pub(super) fn recovery_view(&self, mut root: Div, cx: &mut Context<Self>) -> Div {
