@@ -8,6 +8,8 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 
 **0.18.0 on develop:** `StolasCaptions-0.18.0-Setup.exe` installs the GPUI frontend under the original Stolas product identity. Setup recognizes known legacy and preview versions by registration, fixed location and executable hash. Unknown installations are refused, not overwritten. It keeps existing `StolasCaptions` preferences, imports missing known settings from a registered legacy installation's `WindowTranscriber` profile first, then from a registered preview. It never imports personal icons or deletes source profiles. When both profiles customize the same setting, the official value wins, including an explicitly empty shortcut.
 
+Registered installations in `%LOCALAPPDATA%\Programs\Window Transcriber` upgrade in place. If `WindowTranscriber.exe` is present and matches the recognized product executable, Setup updates that alias too, so existing shortcuts still work. A different alias blocks the upgrade. Saved caption style is imported; translation on/off, target and position were session-only in the preview.
+
 Setup removes only the verified preview **launch** shortcut. The separately named **Stolas Captions GPUI Preview** entry in Installed apps and its uninstall shortcut stay available so you can remove its offline models or keep it for rollback. Uninstalling Stolas Captions removes only the official installation; it does not remove the preview or either settings profile. Setup never executes the preview uninstaller or edits personal pins.
 
 | Symptom | What to check |

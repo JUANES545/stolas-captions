@@ -21,25 +21,26 @@ def main():
         def q(p):return "'"+str(p).replace("'","''")+"'"
         for prefix,dest in [("{localappdata}",root),("{userprograms}",root/"Menu")]:
             code=code.replace("ExpandConstant('"+prefix+"\\","('"+str(dest)+"\\")
-        code=code.replace("WizardDirValue",q(official))
+        old=root/"Programs/Window Transcriber"
+        code=code.replace("WizardDirValue","SelectedDir")
         markers={"48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2":"one",
                  "fd1580b53e5bfa9b9bcd12f8d31b28c1c76d254b9f7b3e93a83cd0edef10312c":"two",
-                 "ee07cdaa8c54c8959a5ddff19d3a9ca68d8e8ec4d555e498be569a767a5aca75":"three",
-                 "09d59ec09ffea31e2ef32a94a4fdca9c2ef0d7e660e515476ba9a77049d09d0a":"stable"}
+                 "ee07cdaa8c54c8959a5ddff19d3a9ca68d8e8ec4d555e498be569a767a5aca75":"three"}
+        legacy16,legacy17=(Path(a).resolve(strict=True) for a in sys.argv[1:])
         for digest,word in markers.items():code=code.replace(digest,hashlib.sha256(word.encode()).hexdigest())
         # No production registry calls (including post-install and uninstall).
         for fn in ["RegKeyExists","RegQueryStringValue","RegQueryDWordValue","RegValueExists","RegWriteDWordValue","RegDeleteValue"]:
             code=code.replace(fn+"(","Fake"+fn+"(")
         shim=f"""
-var Legacy,Preview,Corrupt:Boolean; PV:String; Marker,Hidden:Cardinal;
+var Legacy,Preview,Corrupt:Boolean; PV,Version,SelectedDir,RegisteredDir:String; Marker,Hidden:Cardinal;
 function FakeRegKeyExists(R:Integer;K:String):Boolean;
 begin if K=ProductKey then Result:=Legacy else Result:=Preview; end;
 function FakeRegQueryStringValue(R:Integer;K,N:String;var V:String):Boolean;
 var Dir:String;
 begin Result:=FakeRegKeyExists(R,K); if not Result then Exit;
- if K=ProductKey then Dir:={q(official)} else Dir:={q(preview)};
+ if K=ProductKey then Dir:=RegisteredDir else Dir:={q(preview)};
  if N='InstallLocation' then begin V:=Dir; if Corrupt then V:=Dir+'wrong'; end
- else if N='DisplayVersion' then begin if K=ProductKey then V:='0.17.0' else V:=PV; end
+ else if N='DisplayVersion' then begin if K=ProductKey then V:=Version else V:=PV; end
  else if N='UninstallString' then V:=Dir+'\\unins000.exe' else Result:=False;
 end;
 function FakeRegValueExists(R:Integer;K,N:String):Boolean;begin Result:=Hidden=1;end;
@@ -65,10 +66,25 @@ procedure LinkAt(Name,Target:String);
 var Shell,L:Variant;begin Shell:=CreateOleObject('WScript.Shell');L:=Shell.CreateShortcut(Name);L.TargetPath:=Target;L.Save();end;
 function InitializeSetup:Boolean;var V:AnsiString;begin
  Result:=False;try
+ RegisteredDir:={q(old)};SelectedDir:=RegisteredDir;Legacy:=True;Version:='0.16.2';
+ Populate(SelectedDir,'StolasCaptions.exe','placeholder');
+ if not FileCopy({q(legacy16)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('fixture 0.16.2');
+ Test('historical location 0.16.2',True);
+ if not FileCopy({q(legacy17)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('fixture 0.17.0');
+ Version:='0.17.0';Test('historical location 0.17.0',True);
+ if PreserveAlias then RaiseException('invented legacy alias');
+ SaveStringToFile(SelectedDir+'\\WindowTranscriber.exe','foreign',False);Test('foreign alias',False);
+ if not FileCopy({q(legacy17)},SelectedDir+'\\WindowTranscriber.exe',False) then RaiseException('alias fixture');
+ Test('recognized alias',True);if not PreserveAlias then RaiseException('missing legacy alias');
+ SelectedDir:={q(official)};Test('no relocation',False);
+ Legacy:=False;SelectedDir:=RegisteredDir;Test('unregistered historical directory',False);
+ SelectedDir:={q(official)};RegisteredDir:=SelectedDir;
  Test('fresh',True);
  Populate({q(preview)},'StolasTranscript.exe','three'); Preview:=True; PV:='0.18.0-preview.3';Test('preview only',True);
  PV:='0.18.0-preview.2';Test('wrong preview digest',False);PV:='0.18.0-preview.3';
- Populate({q(official)},'StolasCaptions.exe','stable');Test('foreign official folder',False);
+ Populate({q(official)},'StolasCaptions.exe','unknown');Test('foreign official folder',False);
+ Legacy:=True;Test('foreign executable',False);
+ if not FileCopy({q(legacy17)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('official path fixture');
  Legacy:=True;Preview:=False;Test('legacy only',True);Preview:=True;Test('both registrations',True);
  Corrupt:=True;Test('wrong registered directory',False);Corrupt:=False;Test('valid again',True);
  ForceDirectories({q(root/'StolasCaptions')});ForceDirectories({q(root/'WindowTranscriber')});ForceDirectories({q(root/'StolasCaptions-GPUI-preview')});
@@ -78,6 +94,7 @@ function InitializeSetup:Boolean;var V:AnsiString;begin
  SaveStringToFile({q(root/'WindowTranscriber/spoken-language.txt')},'Spanish',False);
  SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/spoken-language.txt')},'English',False);
  SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/main-opacity.txt')},'85',False);
+ SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/caption-style.txt')},'custom-style',False);
  SaveStringToFile({q(root/'StolasCaptions-GPUI-preview/personal-icon.bin')},'ignore',False);
  ForceDirectories({q(group)});
  LinkAt({q(group/'Stolas Captions GPUI Preview.lnk')},{q(preview/'StolasTranscript.exe')});
@@ -86,6 +103,7 @@ function InitializeSetup:Boolean;var V:AnsiString;begin
  if (Hidden<>0) or (Marker<>0) or not LoadStringFromFile({q(root/'StolasCaptions/hold-shortcut.txt')},V) or (V<>'') then RaiseException('disabled binding lost or uninstaller hidden');
  if not LoadStringFromFile({q(root/'StolasCaptions/spoken-language.txt')},V) or (V<>'Spanish') then RaiseException('wrong precedence');
  if not LoadStringFromFile({q(root/'StolasCaptions/main-opacity.txt')},V) or (V<>'85') or FileExists({q(root/'StolasCaptions/personal-icon.bin')}) then RaiseException('invalid migration');
+ if not LoadStringFromFile({q(root/'StolasCaptions/caption-style.txt')},V) or (V<>'custom-style') then RaiseException('preview caption style lost');
  if not FileExists({q(preview/'unins000.exe')}) or not Preview then RaiseException('preview uninstaller unavailable');
  if FileExists({q(root/'StolasCaptions/shortcut-enabled.txt')}) then RaiseException('cross-profile binding changed');
  if FileExists({q(group/'Stolas Captions GPUI Preview.lnk')}) or not FileExists({q(group/'Uninstall preview.lnk')}) then RaiseException('shortcut ownership');

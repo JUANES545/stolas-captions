@@ -48,6 +48,8 @@ def main():
         rel=Path(name)
         target="{app}" if rel.parent==Path(".") else "{app}\\"+str(rel.parent)
         lines.append(f'Source: "{path}"; DestDir: "{target}"; DestName: "{rel.name}"; Flags: ignoreversion')
+        if name=="StolasCaptions.exe":
+            lines.append(f'Source: "{path}"; DestDir: "{{app}}"; DestName: "WindowTranscriber.exe"; Flags: ignoreversion; Check: PreserveAlias')
     listing=build/"files.iss";listing.write_text("\n".join(lines)+"\n",encoding="utf-8-sig")
     print(f"{count} Windows dependency notices; {len(sources)} verified files; {listing}",flush=True)
     if args.compile:

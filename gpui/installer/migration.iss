@@ -1,6 +1,6 @@
 const PreviewKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{2435E9F1-B944-41E2-8CA3-FD241B8B8BAE}_is1';
 const ProductKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{FC732C54-7A43-4D0A-A46E-27BA576F265D}_is1';
-var HasPreview, HasProduct: Boolean;
+var HasPreview, HasProduct, HasLegacyAlias: Boolean;
 
 function SafeDirectory(Path: String; var Exists: Boolean): Boolean;
 var Expected, Parent: String; A, E: Cardinal; Saw: Boolean;
@@ -46,6 +46,18 @@ end;
 function PreviewDir: String;
 begin Result:=ExpandConstant('{localappdata}\Programs\Stolas Captions GPUI Preview'); end;
 
+function ProductDir(Param: String): String;
+var Historical, Location: String;
+begin
+  Result:=ExpandConstant('{localappdata}\Programs\Stolas Captions');
+  Historical:=ExpandConstant('{localappdata}\Programs\Window Transcriber');
+  if RegQueryStringValue(HKCU,ProductKey,'InstallLocation',Location) then
+    if CompareText(RemoveBackslashUnlessRoot(Location),Historical)=0 then Result:=Historical;
+end;
+
+function PreserveAlias: Boolean;
+begin Result:=HasLegacyAlias; end;
+
 function CompatibleLink(Dir, Name, Target: String): Boolean;
 var Present:Boolean; L,Shell:Variant; Path:String; A,E:Cardinal;
 begin
@@ -59,16 +71,32 @@ begin
   Result:=(CompareText(L.TargetPath,Target)=0) and (L.Arguments='');
 end;
 
+function MissingFile(Path: String): Boolean;
+var A,E: Cardinal;
+begin
+  A:=FileAttributes(Path); E:=DLLGetLastError;
+  Result:=(A=$FFFFFFFF) and ((E=2) or (E=3));
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Dir: String; Present: Boolean;
+var Dir, Alias: String; Present: Boolean;
 begin
   Result:='Cannot safely identify the existing Stolas installation. No files have been replaced.';
-  Dir:=ExpandConstant('{localappdata}\Programs\Stolas Captions');
+  Dir:=ProductDir('');
   if CompareText(ExpandFileName(WizardDirValue),Dir)<>0 then Exit;
   if not SafeDirectory(Dir,Present) then Exit;
   HasProduct:=RegKeyExists(HKCU,ProductKey);
   if Present or HasProduct then
     if not Known(ProductKey,Dir,'StolasCaptions.exe') then Exit;
+  HasLegacyAlias:=False;
+  if HasProduct then begin
+    Alias:=Dir+'\WindowTranscriber.exe';
+    if not MissingFile(Alias) then begin
+      if not SingleFile(Alias) then Exit;
+      if GetSHA256OfFile(Alias)<>GetSHA256OfFile(Dir+'\StolasCaptions.exe') then Exit;
+      HasLegacyAlias:=True;
+    end;
+  end;
   HasPreview:=RegKeyExists(HKCU,PreviewKey);
   if HasPreview then
     if not Known(PreviewKey,PreviewDir,'StolasTranscript.exe') then Exit;
@@ -79,13 +107,6 @@ begin
   if not SafeDirectory(ExpandConstant('{localappdata}\StolasCaptions'),Present) then Exit;
   if Present then if not SafeTree(ExpandConstant('{localappdata}\StolasCaptions')) then Exit;
   Result:='';
-end;
-
-function MissingFile(Path: String): Boolean;
-var A,E: Cardinal;
-begin
-  A:=FileAttributes(Path); E:=DLLGetLastError;
-  Result:=(A=$FFFFFFFF) and ((E=2) or (E=3));
 end;
 
 procedure ImportSettings(Source,Dest: String);
