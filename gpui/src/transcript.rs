@@ -342,6 +342,14 @@ impl Transcript {
             self.translation_issue = true;
         }
     }
+    fn poll_translation(&mut self) {
+        if self.appearance.receive().is_err() {
+            self.appearance.disable_after_error();
+            self.translation_issue = true;
+        } else if self.appearance.translated {
+            self.translation_issue = false;
+        }
+    }
     fn record_dictation_issue(&mut self, note: &str) {
         if note == crate::hold_to_type::DELIVERY_CONFIRMED {
             self.dictation_issue = None;
@@ -471,12 +479,7 @@ impl Transcript {
                 loop {
                     if weak
                         .update(cx, |s, cx| {
-                            if s.appearance.receive().is_err() {
-                                s.appearance.disable_after_error();
-                                s.translation_issue = true;
-                            } else if s.appearance.translated {
-                                s.translation_issue = false;
-                            }
+                            s.poll_translation();
                             cx.notify();
                         })
                         .is_ok()
@@ -981,6 +984,7 @@ impl Transcript {
     }
 
     fn receive(&mut self, event: Update, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_translation();
         if !self.stopping {
             let result = match &event {
                 Update::Draft(t, l) => self.appearance.caption(t, *l, true),
@@ -1041,6 +1045,7 @@ impl Transcript {
                     self.status = if error
                         .to_string()
                         .starts_with("Capture stopped at the buffer limit")
+                        || error.to_string() == "Transcript updates backed up. Capture stopped after draining buffered audio."
                         || error.to_string() == "UI saturation stopped capture"
                     {
                         "Capture stopped at the buffer limit. Buffered audio was processed."
@@ -1132,6 +1137,7 @@ impl Transcript {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.poll_translation();
         self.appearance.clear();
         self.stop.store(true, Ordering::Release);
         self.stopping = true;
@@ -1217,6 +1223,9 @@ impl Transcript {
     fn check_source(&mut self) {
         if self.source.as_ref().is_some_and(|s| !s.window_present()) {
             self.source = None;
+            if self.receiver.is_none() {
+                self.transport = Transport::Idle;
+            }
             self.status = "Window closed. Choose a source.".into();
             if let Some(d) = &mut self.dictation {
                 d.source.select(None);
