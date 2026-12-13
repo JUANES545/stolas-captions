@@ -57,15 +57,18 @@ def caption_frame(pair):
     p.paste(overlay,(155,375),overlay)
     footer(p,'Synthetic station broadcast  /  Native caption rendering  /  Local speech and translation')
     return p
-picker=img('station/picker.png'); selected=img('station/selected.png')
+picker=img('station/wide.png'); compact_picker=img('station/compact.png')
 native=[img(f'native-{i}.png') for i in range(4)]
-def source_page(chosen):
+def source_page(compact):
     b=page('Pick the playback source.','Capture one app and its child processes, or explicitly choose Entire PC audio.','01 / SOURCE')
-    shot=selected.crop((0,56,292,333)) if chosen else picker.crop((16,56,990,374))
-    panel(b,shot,(80 if not chosen else 100,220,1120 if not chosen else 500,370))
-    if chosen:
-        d=ImageDraw.Draw(b);d.text((702,335),'Station radio',font=title,fill=ink);d.text((706,417),'One selected window.',font=sub,fill=coral)
-    footer(b,'Actual source picker  /  Disposable Windows desktop');return b
+    if compact:
+        panel(b,compact_picker,(84,199,500,425))
+        d=ImageDraw.Draw(b);d.text((622,300),'Choose a window.',font=title,fill=ink)
+        d.text((625,390),'Press Start when ready.',font=sub,fill=coral)
+    else:
+        # Show the dialog at a readable scale, with the transcript visible behind it.
+        panel(b,picker.crop((0,120,picker.width,550)),(74,204,1132,422))
+    footer(b,'Stolas Captions 0.18.3  /  Synthetic windows');return b
 def edit_page(i):
     b=page('Dictate into a focused field.','In Toggle mode, press F8 to start. Press it again to finish.','04 / DICTATION')
     d=ImageDraw.Draw(b);d.rounded_rectangle((72,264,1208,556),radius=12,fill='#302e32')
