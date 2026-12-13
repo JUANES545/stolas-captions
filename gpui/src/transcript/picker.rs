@@ -79,7 +79,7 @@ impl Transcript {
         }
     }
 
-    fn finish_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.release_previews();
         self.choices.clear();
         self.picker_epoch += 1;
@@ -151,6 +151,9 @@ impl Transcript {
                     .label("Refresh")
                     .accessibility_label("Refresh windows")
                     .on_click(cx.listener(|s, _, w, cx| {
+                        if s.page != Page::Sources {
+                            return;
+                        }
                         s.refresh_picker();
                         w.refresh();
                         cx.notify();
@@ -171,7 +174,7 @@ impl Transcript {
                             self.picker_page == 0
                         })
                         .on_click(cx.listener(move |s, _, w, cx| {
-                            if s.picker_epoch != epoch {
+                            if s.page != Page::Sources || s.picker_epoch != epoch {
                                 return;
                             }
                             s.release_previews();
@@ -189,13 +192,29 @@ impl Transcript {
         }
         let mut view = div().flex().flex_col().gap_2().child(bar);
         if let Some(error) = &self.picker_error {
-            view = view.child(error.clone());
+            view = view.child(gpui_kit::component::live_region::LiveRegion::new(
+                "source-picker-error",
+                error.clone(),
+            ));
         }
         if active {
-            view = view.child(self.transport.label(true));
+            let label = self.transport.label(true);
+            view = view.child(
+                div()
+                    .id("picker-capture")
+                    .role(accesskit::Role::Status)
+                    .aria_label(label)
+                    .child(label),
+            );
         }
         if self.choices.is_empty() {
-            view = view.child("No windows available.");
+            view = view.child(
+                div()
+                    .id("empty-picker")
+                    .role(accesskit::Role::Status)
+                    .aria_label("No windows available.")
+                    .child("No windows available."),
+            );
         }
         let preview_h = ((height - 245.) / rows as f32 - 36.).clamp(54., 128.);
         self.thumbnails.resize_with(count, Default::default);
@@ -225,6 +244,8 @@ impl Transcript {
                 {
                     title = format!("{} · {title}", start + r * cols + c + 1);
                 }
+                let slot = self.thumbnails[r * cols + c].clone();
+                let available = slot.borrow().available();
                 let name = target.to_string();
                 let surface = div()
                     .size_full()
@@ -240,11 +261,8 @@ impl Transcript {
                             .w_full()
                             .h(px(preview_h))
                             .bg(cx.theme().background)
-                            .child("Preview unavailable")
-                            .child(crate::previews::card(
-                                target.clone(),
-                                self.thumbnails[r * cols + c].clone(),
-                            )),
+                            .children((!available).then_some("Preview unavailable"))
+                            .child(crate::previews::card(target.clone(), slot)),
                     )
                     .child(div().w_full().min_w_0().truncate().child(if selected {
                         format!("✓ {title}")
@@ -258,6 +276,7 @@ impl Transcript {
                         .h(px(preview_h + 34.))
                         .p_1()
                         .accessibility_label(name)
+                        .aria_selected(selected)
                         .child(surface)
                         .disabled(active)
                         .on_click(cx.listener(move |s, _, w, cx| {
@@ -286,12 +305,19 @@ impl Transcript {
                             "Entire PC audio"
                         })
                         .accessibility_label("Entire PC audio")
+                        .aria_selected(pc)
                         .disabled(active)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.choose(AudioSource::EntirePc, epoch, w, cx)
                         })),
                 )
-                .child("All apps, including notifications."),
+                .child(
+                    div()
+                        .id("pc-scope")
+                        .role(accesskit::Role::Paragraph)
+                        .aria_label("All apps, including notifications.")
+                        .child("All apps, including notifications."),
+                ),
         );
         #[cfg(feature = "fixtures")]
         if self.fixture && std::env::var("STOLAS_FIXTURE_VIEW").as_deref() == Ok("source-race") {

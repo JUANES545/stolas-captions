@@ -168,7 +168,7 @@ def verify(exe, out, desktop):
                     if err.hresult not in (-2147220992,-2147220991):raise
                 invoke("Dispatch stale selection");time.sleep(.15)
                 assert find("Dictation input open") and find("Entire PC audio") and saved.read_bytes()==before
-                invoke("Back");wait(lambda:find("Stop") and find("Stop").CurrentIsEnabled)
+                invoke("Close");wait(lambda:find("Stop") and find("Stop").CurrentIsEnabled)
                 assert find("Station replay")
                 (Path(tmp)/"append").touch();wait(lambda:find("Stopped"))
                 data["stale_source"]="dedicated fixture start in picker; stale UIA and direct dispatch did not change saved scope or transport"
@@ -702,15 +702,10 @@ def verify(exe, out, desktop):
                 invoke("Choose source")
                 names=[f"PID {os.getpid()} · #{h:X} · Station replay" for h in twins]
                 wait(lambda:all(find(n) for n in names))
-                invoke("Next");wait(lambda:find("ZZ Bravo"))
-                assert not find(names[1])
-                find("Settings").SetFocus();key(W.VK_RETURN)
-                wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_ESCAPE);wait(lambda:find("ZZ Bravo"))
-                # The picker tree appears before its on_next_frame opener-focus restoration.
-                time.sleep(.15);key(W.VK_RETURN);wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_RETURN);wait(lambda:find("ZZ Bravo"))
-                data["settings_returned_to_picker_page"]=True
-                invoke("Previous");wait(lambda:find(names[1]))
-                data["paging"]=True
+                assert find("ZZ Bravo") and not find("Settings") and not find("Back")
+                key(W.VK_ESCAPE);wait(lambda:find("Settings"))
+                time.sleep(.15);key(W.VK_RETURN);wait(lambda:find(names[1]))
+                data["modal_cancel_restored_opener"]=True
                 invoke(names[1]); wait(lambda:find(names[1]))
                 path=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
                 wait(path.is_file)
@@ -725,7 +720,7 @@ def verify(exe, out, desktop):
                 opener.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
                 invoke("Refresh windows")
                 wait(lambda:find("Station replay") and not find(names[1]))
-                invoke("Back")
+                invoke("Close")
                 wait(lambda:find("Choose source"))
                 assert not find("Start").CurrentIsEnabled and saved[0]!="pc"
                 data["no_substitution"]=True

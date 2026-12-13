@@ -124,6 +124,7 @@ impl Drop for Transcript {
 
 impl Transcript {
     fn back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Sources { return; }
         let from = self.page;
         self.check_source();
         if from == Page::Recovery && self.closing {
@@ -703,6 +704,11 @@ impl Transcript {
         }
         window.on_window_should_close(cx, move |w, cx| {
             weak.update(cx, |view, cx| {
+                if view.page==Page::Sources {
+                    use gpui_kit::component::WindowExt;
+                    w.close_dialog(cx);
+                    view.finish_picker(w,cx);
+                }
                 view.closing = true;
                 if let Some(d) = &mut view.dictation {
                     view.resume_arm |= d.armed;
@@ -728,9 +734,9 @@ impl Transcript {
             })
             .unwrap_or(false)
         });
-        if fixture {
             #[cfg(feature = "fixtures")]
-            if std::env::var("STOLAS_FIXTURE_VIEW").as_deref() == Ok("reading-192")
+            if (fixture && std::env::var("STOLAS_FIXTURE_VIEW").as_deref() == Ok("reading-192")
+                || std::env::args().any(|a|a=="--fixture-picker-dpi") && std::env::args().any(|a|a.starts_with("--window-pid=")))
                 && let Ok(h) = crate::appearance_settings::hwnd(window)
             {
                 use windows_sys::Win32::{
@@ -751,6 +757,7 @@ impl Transcript {
                     SetTimer(h, 0xC405, 100, Some(scale));
                 }
             }
+        if fixture {
             this.start(window, cx);
         } else {
             this.arm_for_source();
