@@ -9,7 +9,7 @@ Keep the original words above your windows, add a translation underneath, or pre
 
 https://github.com/user-attachments/assets/7f428441-7580-40ff-8f07-39b90f81148f
 
-This branch builds **Stolas Captions 0.18.1**. The download above remains the published 0.17.0 release; it is not a download for an unpublished build.
+This branch builds **Stolas Captions 0.18.2**. The download above remains the published 0.17.0 release; it is not a download for an unpublished build.
 
 ## Get captions
 

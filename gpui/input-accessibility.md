@@ -1,4 +1,12 @@
-# Preview.3: shortcuts, paragraph actions and accessible reading
+# Shortcuts, paragraph actions and accessible reading
+
+## Current product: 0.18.2
+
+**Reading view** focuses the read-only **Confirmed transcript** in the main window. Escape returns to the reading control. Settings does not open a second transcript. At the 700-DIP breakpoint the editor keeps the reading task and visible text anchor. Use the editor's keyboard selection and the existing copy actions. Windows UI Automation exposes document text and the current selection; the pinned provider does not implement external `TextRange.Select` or report visible ranges. No Narrator certification is claimed.
+
+The previous RichEdit reader was an alternative for those two provider limitations. It was removed, not replaced with a hidden window. RichEdit/TOM delivery into other applications is independent and remains supported.
+
+## Earlier preview evidence
 
 The app defaults to F8 in Hold mode. It attempts the saved, nonempty binding only with a valid selected source. Selecting a source does not start capture, and explicit disarm persists. Dictation settings show the saved effective binding, mode and armed state; they reject arming with unsaved edits. A Windows registration conflict names the binding and offers disarming the other app or choosing another key.
 
@@ -14,7 +22,7 @@ The monitoring thread registers `RegisterHotKey(NULL, …, MOD_NOREPEAT, …)`, 
 
 Verification used only test-owned windows and synthetic local text/audio. Previous preview installers and the stable NWG application are separate; the installer guard accepts the published preview.1 and corrected preview.2 digest/version pairs, not the rejected preview.2 executable.
 
-## Reading and copying in the product
+## 0.18.1 verification (historical)
 
 The icon beside a paragraph copies that paragraph. When the latest paragraph is outside the viewport, **Copy latest** moves to the toolbar. **Copy paragraph** uses the editor caret; **Copy selection** uses the selected range. There is no separate paragraph shortcut. A paragraph action retains the range from the start of its gesture; clearing the transcript invalidates it.
 

@@ -55,7 +55,6 @@ pub struct Transcript {
     auto_reading: bool,
     narrow: bool,
     reading_group: FocusHandle,
-    reader_focus: FocusHandle,
     zoom: i8,
     settings_from: Page,
     nav_focus: FocusHandle,
@@ -76,7 +75,6 @@ pub struct Transcript {
     _slider: Subscription,
     _translation: Task<()>,
     edit: Entity<TextareaState>,
-    reader: crate::native_reader::Reader,
     paragraphs: Vec<Range<usize>>,
     hovered: Option<usize>,
     paragraph_focus: std::cell::RefCell<std::collections::BTreeMap<usize, FocusHandle>>,
@@ -527,7 +525,6 @@ impl Transcript {
             auto_reading: false,
             narrow: f32::from(window.viewport_size().width) < 700.,
             reading_group: cx.focus_handle(),
-            reader_focus: cx.focus_handle(),
             backend: "English / Spanish · Local".into(),
             zoom: 0,
             settings_from: Page::Read,
@@ -552,7 +549,6 @@ impl Transcript {
             _slider: slider,
             _translation: translation,
             edit,
-            reader: Default::default(),
             paragraphs: vec![],
             hovered: None,
             paragraph_focus: Default::default(),
@@ -1170,10 +1166,6 @@ impl Transcript {
             if !wrote {
                 return false;
             }
-            if let Err(e) = self.reader.append(&suffix) {
-                self.reader.close();
-                self.status = e.to_string();
-            }
             if self.first || paragraph || self.paragraphs.is_empty() {
                 self.paragraphs.push(end + sep.len()..end + suffix.len());
             } else if let Some(last) = self.paragraphs.last_mut() {
@@ -1203,7 +1195,6 @@ impl Transcript {
     }
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.appearance.clear();
-        self.reader.close();
         if !self.dedicated {
             let cut = crate::hold_to_type::clock();
             if let Some(d) = &self.dictation {
@@ -1750,10 +1741,7 @@ impl Transcript {
                 "Reading view"
             })
             .on_click(cx.listener(|s, _, w, cx| {
-                s.auto_reading = false;
-                s.reading = !s.reading;
-                s.read_focus.focus(w, cx);
-                cx.notify();
+                s.set_reading(!s.reading, w, cx);
             }));
         let (editor, latest) = self.editor(window, cx);
         let caret = if let Some((g, i, _, ParagraphAction::Caret)) = &self.press
@@ -1791,7 +1779,6 @@ impl Transcript {
                     div()
                         .flex()
                         .gap_1()
-                        .children(self.reading.then(|| self.reader_button(cx)))
                         .child(toggle),
                 ),
             )
@@ -1882,10 +1869,7 @@ impl Transcript {
                             .label("Reading view")
                             .track_focus(&self.read_focus)
                             .on_click(cx.listener(|s, _, w, cx| {
-                                s.auto_reading = false;
-                                s.reading = true;
-                                s.read_focus.focus(w, cx);
-                                cx.notify();
+                                s.set_reading(true, w, cx);
                             })),
                     )
                     .child(footer),
@@ -2016,7 +2000,6 @@ impl Transcript {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Translation"))
                     .child(self.translation_controls(cx)),
             );
-        settings = settings.child(self.reader_button(cx));
 
         root = root.child(settings).child(
             div()
@@ -2033,87 +2016,14 @@ impl Transcript {
         );
         root
     }
-    fn reader_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("reader")
-            .track_focus(&self.reader_focus)
-            .label("Open accessible transcript")
-            .on_click(cx.listener(|s, _, w, cx| {
-                let result = (|| -> anyhow::Result<()> {
-                    use crate::native_reader::Position;
-                    let state = s.edit.read(cx);
-                    let text = state.text().to_string();
-                    let mut range = state.selected_range();
-                    let top = Self::top_byte(state).unwrap_or(range.start);
-                    if range.is_empty()
-                        && (range.start < top
-                            || state
-                                .range_to_bounds(&range)
-                                .is_none_or(|b| b.top() >= state.input_bounds().bottom()))
-                    {
-                        range = top..top;
-                    }
-                    let position = Position {
-                        start: range.start,
-                        end: range.end,
-                        top,
-                        reversed: state.is_selection_reversed(),
-                    }
-                    .convert(&text, true);
-                    let Some(exit) =
-                        s.reader
-                            .open(crate::appearance_settings::hwnd(w)?, &text, position)?
-                    else {
-                        return Ok(());
-                    };
-                    let generation = s.copy_epoch;
-                    let owner = cx.weak_entity();
-                    w.spawn(cx, async move |cx| {
-                        let Ok((entered, left)) = exit.recv().await else {
-                            return;
-                        };
-                        let _ = cx.update(|w, cx| {
-                            let _ = owner.update(cx, |s, cx| {
-                                if s.copy_epoch != generation {
-                                    return;
-                                }
-                                if entered != left {
-                                    s.edit.update(cx, |state, cx| {
-                                        let target = left.convert(&state.text().to_string(), false);
-                                        let offset = state.scroll_offset();
-                                        if (entered.start, entered.end, entered.reversed)
-                                            != (left.start, left.end, left.reversed)
-                                        {
-                                            state.set_selected_range_with_direction(
-                                                target.start..target.end,
-                                                target.reversed,
-                                                cx,
-                                            );
-                                        }
-                                        if entered.top != left.top {
-                                            Self::scroll_to_byte(state, target.top, cx);
-                                        } else {
-                                            state.set_scroll_offset(offset, cx);
-                                        }
-                                    });
-                                }
-                                if s.page == Page::Settings || s.page == Page::Read && s.reading {
-                                    s.reader_focus.focus(w, cx);
-                                } else if s.page == Page::Read {
-                                    s.read_focus.focus(w, cx);
-                                }
-                                cx.notify();
-                            });
-                        });
-                    })
-                    .detach();
-                    Ok(())
-                })();
-                if let Err(e) = result {
-                    s.status = e.to_string();
-                    cx.notify();
-                }
-            }))
+    fn set_reading(&mut self, reading: bool, w: &mut Window, cx: &mut Context<Self>) {
+        self.auto_reading = false;
+        self.reading = reading;
+        let focus = if reading { self.edit.focus_handle(cx) } else { self.read_focus.clone() };
+        w.on_next_frame(move |w, cx| focus.focus(w, cx));
+        cx.notify();
     }
+
     fn top_byte(state: &TextareaState) -> Option<usize> {
         let b = state.input_bounds();
         let hit = state.hit_test(point(b.left() + px(1.), b.top() + px(1.)))?;
@@ -2161,10 +2071,6 @@ impl Render for Transcript {
                 self.auto_reading = true;
                 self.reading = true;
             } else if !narrow && self.auto_reading {
-                if self.page == Page::Read && self.reader_focus.is_focused(window) {
-                    let focus = self.read_focus.clone();
-                    window.on_next_frame(move |w, cx| focus.focus(w, cx));
-                }
                 self.reading = false;
                 self.auto_reading = false;
             }
@@ -2185,7 +2091,10 @@ impl Render for Transcript {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground);
         root = root.on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
-            if e.keystroke.key == "escape" && s.page != Page::Read {
+            if e.keystroke.key == "escape" && s.page == Page::Read && s.reading {
+                s.set_reading(false, w, cx);
+                cx.stop_propagation();
+            } else if e.keystroke.key == "escape" && s.page != Page::Read {
                 if s.page == Page::Dictation
                     && let Some(d) = &mut s.dictation
                     && d.has_draft(cx)

@@ -50,7 +50,7 @@ def verify(exe, out, desktop):
             parity=os.environ.get("STOLAS_FIXTURE_VIEW")=="parity"
             static=os.environ.get("STOLAS_FIXTURE_VIEW")=="static"
             wave=static or os.environ.get("STOLAS_FIXTURE_VIEW")=="wave"
-            copying=os.environ.get("STOLAS_FIXTURE_VIEW") in ("copy-race","copy-clear","reader-tail")
+            copying=os.environ.get("STOLAS_FIXTURE_VIEW") in ("copy-race","copy-clear")
             if copying:
                 env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
                 env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
@@ -116,6 +116,32 @@ def verify(exe, out, desktop):
             def key(vk):
                 gui.PostMessage(hwnd,W.WM_KEYDOWN,vk,1)
                 gui.PostMessage(hwnd,W.WM_KEYUP,vk,0xc0000001)
+            if scenario=="single-view":
+                wait(lambda:find("Waiting for tail"))
+                def check_page(label):
+                    nodes=root.FindAll(4,uia.CreatePropertyCondition(mod.UIA_ControlTypePropertyId,mod.UIA_ButtonControlTypeId))
+                    names=[nodes.GetElement(i).CurrentName for i in range(nodes.Length)]
+                    assert "Open accessible transcript" not in names
+                    windows=[]
+                    gui.EnumWindows(lambda h,_:windows.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.IsWindowVisible(h) else None,None)
+                    assert windows==[hwnd],windows
+                    data[label]=names
+                    image_of(hwnd).save(out/(label+".png"))
+                for width,label in ((1020,"wide"),(475,"compact")):
+                    gui.SetWindowPos(hwnd,0,0,0,width,630,W.SWP_NOZORDER|W.SWP_NOACTIVATE|W.SWP_NOMOVE)
+                    opener=wait(lambda:find("Reading view"));opener.SetFocus();key(W.VK_RETURN)
+                    wait(lambda:find("Capture controls")); editor=wait(lambda:find("Confirmed transcript"))
+                    pattern=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                    assert "El tren llegó." in pattern.DocumentRange.GetText(-1)
+                    check_page(label+"-reading")
+                    key(W.VK_ESCAPE);wait(lambda:find("Reading view"))
+                    find("Settings").SetFocus();key(W.VK_RETURN);wait(lambda:find("Dictation"))
+                    check_page(label+"-settings")
+                    if label=="wide":key(W.VK_ESCAPE)
+                    else:invoke("Back")
+                    wait(lambda:find("Reading view"))
+                Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                return
             if scenario=="source-race":
                 wait(lambda:find("Stopped"));invoke("Sample playback");invoke("Station replay")
                 saved=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
@@ -237,7 +263,7 @@ def verify(exe, out, desktop):
                 data["original_preserved"]=True
                 data["error_survived_stop"]=scenario!="issue-before"
                 return
-            if scenario in ("reading-before","reading-after","reading-settings","reading-unicode","reading-reverse","reading-192","copy-history","copy-cancel","row-rollaway"):
+            if scenario in ("reading-before","reading-after","reading-unicode","reading-192","copy-history","copy-cancel","row-rollaway"):
                 wait(lambda:find("Waiting for tail"),25)
                 invoke("Select sample range")
                 editor=wait(lambda:find("Confirmed transcript"))
@@ -316,88 +342,14 @@ def verify(exe, out, desktop):
                 assert data["compact_has_editor"]==expected
                 image_of(hwnd).save(out/"reading-699.png")
                 if expected:
-                    if scenario=="reading-settings":invoke("Settings")
-                    prior=wait(lambda:find("Open accessible transcript"));prior.SetFocus();time.sleep(.2)
-                    data["uia_opener_focus_in_compact"]=bool(prior.CurrentHasKeyboardFocus)
-                width(700)
-                if not expected:return
-                if scenario!="reading-settings":
-                    data["uia_toggle_focus_on_return"]=bool(wait(lambda:find("Reading view")).CurrentHasKeyboardFocus)
-                    key(W.VK_RETURN)
-                    wait(lambda:find("Open accessible transcript")) # Enter activates the surviving reading control.
-                    invoke("Select sample range");time.sleep(.25) # Revisit the old paragraph in this layout.
-                else:
-                    key(W.VK_RETURN) # Settings did not unmount its own reader opener.
-                    assert not find("Reading view")
-                if scenario!="reading-settings":
-                    editor=wait(lambda:find("Confirmed transcript"))
-                    tp=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
-                    chosen="255. Palabras de prueba."
-                    assert tp.GetSelection().GetElement(0).GetText(-1)==chosen
-                    opener=wait(lambda:find("Open accessible transcript"))
-                    opener.SetFocus()
-                    x,y=editor_point(round(24*factor),round(17*factor))
-                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(y<<16)|x)
-                    def top_paragraph():
-                        nodes=root.FindAll(4,uia.CreatePropertyCondition(mod.UIA_ControlTypePropertyId,mod.UIA_ButtonControlTypeId))
-                        ids=[n.removeprefix("Copy paragraph ") for n in (nodes.GetElement(i).CurrentName or "" for i in range(nodes.Length)) if n.startswith("Copy paragraph ")]
-                        return int(ids[0]) if len(ids)==1 and ids[0].isdigit() else None
-                    top_row=wait(top_paragraph)
-                    key(W.VK_RETURN)
-                def native():
-                    hits=[]
-                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
-                    return hits[0] if hits else None
-                h=wait(native);ed=gui.GetDlgItem(h,101)
-                if scenario=="reading-settings":
-                    data["settings_retained_invoker"]=True
-                    gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
-                    return
-                nt=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
-                assert nt.GetSelection().GetElement(0).GetText(-1)==chosen
-                first=gui.SendMessage(ed,0xce,0,0) # EM_GETFIRSTVISIBLELINE, then its full UTF-16 position
-                native_top=gui.SendMessage(ed,0xbb,first,0)
-                data["native_top_utf16"]=native_top
-                assert native_top>65535, native_top
-                native_doc=nt.DocumentRange.GetText(-1).replace("\r\n","\n").replace("\r","\n")
-                native_prefix=native_doc.encode("utf-16-le")[:native_top*2].decode("utf-16-le")
-                assert native_prefix.count("\n\n")+1==top_row,(top_row,native_top)
-                data["same_top_paragraph"]=top_row
-                if scenario=="reading-reverse":
-                    doc=nt.DocumentRange.GetText(-1).replace("\r\n","\r")
-                    a,b=doc.index("254. Palabras"),doc.index("255. Palabras")+len("255. Palabras")
-                    old_a=len(doc[:a].encode("utf-16-le"))//2
-                    old_b=len(doc[:b].encode("utf-16-le"))//2
-                    gui.SendMessage(ed,0xb1,old_b,old_a)
-                    returned=doc[a:b].replace("\r","\n")
-                elif scenario=="reading-unicode":
-                    doc=nt.DocumentRange.GetText(-1).replace("\r\n","\r")
-                    cp=len(doc[:doc.index("Cafe\u0301 🚆")+3].encode("utf-16-le"))//2
-                    # Request a native range starting at the combining mark and ending inside the surrogate pair.
-                    gui.SendMessage(ed,0xb1,cp+1,cp+4)
-                    snap=nt.GetSelection().GetElement(0).GetText(-1)
-                    assert snap in ("\u0301 ","\u0301 🚆"),ascii(snap)
-                    data["native_unicode_selected"]=ascii(snap)
-                    gui.SendMessage(ed,0xb1,cp+1,cp+5)
-                    assert nt.GetSelection().GetElement(0).GetText(-1)=="\u0301 🚆"
-                    returned="e\u0301 🚆"
-                else:
-                    nt.DocumentRange.FindText("254. Palabras",False,False).Select()
-                    returned="254. Palabras"
-                Path(tmp,"tail").touch();wait(lambda:"Buffered final." in nt.DocumentRange.GetText(-1))
-                gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
-                if scenario=="reading-unicode":
-                    time.sleep(.15)
-                    data["returned_unicode_selected"]=ascii(tp.GetSelection().GetElement(0).GetText(-1))
-                wait(lambda:tp.GetSelection().GetElement(0).GetText(-1)==returned)
-                data["uia_opener_focus_after_escape"]=bool(find("Open accessible transcript").CurrentHasKeyboardFocus)
-                key(W.VK_RETURN);again=wait(native)
-                gui.PostMessage(gui.GetDlgItem(again,101),W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(again))
-                if scenario=="reading-reverse":
-                    invoke("Copy paragraph")
-                    wait(lambda:find("Test buffer: 254. "+"Palabras de prueba. "*13))
-                    data["returned_caret_points_to_first_paragraph"]=True
-                data["native_roundtrip"]="initial selection >65k, changed selection retained across final; Escape restored invoker"
+                    tp=wait(lambda:find("Confirmed transcript")).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                    assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
+                    width(700);wait(lambda:find("Reading view"))
+                    assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
+                    Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                    assert tp.DocumentRange.GetText(-1).endswith("Buffered final.")
+                    assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
+                    data["primary_reading"]="selection persisted through 700/699/700 and an appended final"
                 return
             if copying:
                 wait(lambda:find("Copy latest paragraph 2"))
@@ -405,22 +357,6 @@ def verify(exe, out, desktop):
                     box=el.CurrentBoundingRectangle
                     x,y=gui.ScreenToClient(hwnd,((box.left+box.right)//2,(box.top+box.bottom)//2))
                     return (x&65535)|((y&65535)<<16)
-                if scenario=="reader-tail":
-                    find("Settings").SetFocus();key(W.VK_RETURN)
-                    wait(lambda:find("Open accessible transcript")).SetFocus();key(W.VK_RETURN)
-                    def native():
-                        hits=[]
-                        gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
-                        return hits[0] if hits else None
-                    h=wait(native);ed=gui.GetDlgItem(h,101)
-                    tp=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
-                    tp.DocumentRange.FindText("tren",False,False).Select()
-                    Path(tmp,"append").touch()
-                    wait(lambda:"Doors opening." in tp.DocumentRange.GetText(-1))
-                    assert tp.GetSelection().GetElement(0).GetText(-1)=="tren" and tp.GetVisibleRanges().Length
-                    gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
-                    data["native_reader"]="keyboard open; range selection and visible ranges retained across appended final; Escape closed"
-                    return
                 first="El tren llegó.";second="Next stop: Central."
                 def move(x,y):gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(x&65535)|((y&65535)<<16))
                 move(*editor_point(24,12));button_a=wait(lambda:find("Copy paragraph 1"))
@@ -795,22 +731,7 @@ def verify(exe, out, desktop):
                 invoke("Copy paragraph 1")
                 wait(lambda:find("Test buffer: El tren llegó."))
                 data["copied_hover_icon"]=True
-                invoke("Settings");invoke("Open accessible transcript")
-                def reader_hwnd():
-                    hits=[]
-                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
-                    return hits[0] if hits else None
-                reader=wait(reader_hwnd); edit=gui.GetDlgItem(reader,101)
-                native=uia.ElementFromHandle(edit)
-                np=native.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
-                rng=np.DocumentRange.FindText("Central",False,False)
-                assert rng
-                rng.Select()
-                wait(lambda:np.GetSelection().GetElement(0).GetText(-1)=="Central")
-                data["native_visible_ranges"]=np.GetVisibleRanges().Length
-                assert data["native_visible_ranges"]>0
-                gui.PostMessage(edit,W.WM_KEYDOWN,W.VK_ESCAPE,1)
-                wait(lambda:not gui.IsWindow(reader));data["native_reader_reversible"]=True
+                invoke("Settings")
                 slider=wait(lambda:find("Window opacity")).GetCurrentPattern(mod.UIA_RangeValuePatternId).QueryInterface(mod.IUIAutomationRangeValuePattern)
                 slider.SetValue(85);wait(lambda:(Path(tmp)/"StolasCaptions"/"main-opacity.txt").is_file())
                 assert (Path(tmp)/"StolasCaptions"/"main-opacity.txt").read_text().strip()=="85"

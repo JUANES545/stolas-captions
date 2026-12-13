@@ -17,7 +17,6 @@ mod floating_captions;
 #[allow(dead_code, unused_imports)]
 #[path = "../../src/hold_to_type/mod.rs"]
 mod hold_to_type;
-mod native_reader;
 mod overlay;
 #[allow(dead_code)]
 #[path = "../../src/palette.rs"]

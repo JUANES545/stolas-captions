@@ -6,7 +6,9 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 
 **Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
 
-**Local 0.18.1 candidate:** `StolasCaptions-0.18.1-Setup.exe` uses the existing Stolas product identity. Setup checks the registration, install location and executable hash for previous versions, including the official 0.18.0 build. It refuses unknown installations. It keeps existing `StolasCaptions` preferences and fills missing settings from the registered legacy profile first, then from the registered preview. An explicitly empty shortcut stays disabled. Setup never imports personal icons or deletes source profiles.
+**Reading view** uses the transcript in the main window. Press Enter on **Reading view** to focus the text, and Escape to return. Settings has no secondary reader. The local 0.18.2 setup recognizes both official 0.18.0 and 0.18.1 installations by their executable hashes.
+
+**Local 0.18.2 candidate:** `StolasCaptions-0.18.2-Setup.exe` uses the existing Stolas product identity. Setup checks the registration, install location and executable hash for previous versions, including the official 0.18.0 build. It refuses unknown installations. It keeps existing `StolasCaptions` preferences and fills missing settings from the registered legacy profile first, then from the registered preview. An explicitly empty shortcut stays disabled. Setup never imports personal icons or deletes source profiles.
 
 Registered installations in `%LOCALAPPDATA%\Programs\Window Transcriber` upgrade in place. If `WindowTranscriber.exe` is present and matches the recognized product executable, Setup updates that alias too, so existing shortcuts still work. A different alias blocks the upgrade. Saved caption style is imported; translation on/off, target and position were session-only in the preview.
 
