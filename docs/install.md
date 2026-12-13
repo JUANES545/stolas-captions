@@ -1,6 +1,6 @@
 # Install and use Stolas Captions
 
-Download `StolasCaptions-0.17.0-Setup.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.17.0). Before running it, compare `Get-FileHash .\StolasCaptions-0.17.0-Setup.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
+Download `StolasCaptions-0.18.3-Setup.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.3). Before running it, compare `Get-FileHash .\StolasCaptions-0.18.3-Setup.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
 
 Close the app before upgrading. Setup installs per user, creates a Start menu entry and keeps existing preferences, including explicitly disabled shortcuts. It does not install a driver or start listening at login. Remove it through Windows Settings. If upgrading from *Window Transcriber*, a previous taskbar pin may keep its old label; unpin it and pin Stolas Captions from Start. Setup does not edit personal pins.
 
@@ -8,9 +8,9 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 
 **Choose source** opens a window picker over your transcript. Choose a window to capture its audio and that of its child processes. **Entire PC audio** includes all apps and notifications. Choosing a source does not start capture. Escape cancels without changing the saved source.
 
-**Reading view** uses the transcript in the main window. Press Enter on **Reading view** to focus the text, and Escape to return. Settings has no secondary reader. The local 0.18.3 setup recognizes official 0.18.0, 0.18.1 and 0.18.2 installations by their executable hashes.
+**Reading view** uses the transcript in the main window. Press Enter on **Reading view** to focus the text, and Escape to return. Settings has no secondary reader.
 
-**Local 0.18.3 candidate:** `StolasCaptions-0.18.3-Setup.exe` uses the existing Stolas product identity. Setup checks the registration, install location and executable hash for previous versions, including the official 0.18.0 build. It refuses unknown installations. It keeps existing `StolasCaptions` preferences and fills missing settings from the registered legacy profile first, then from the registered preview. An explicitly empty shortcut stays disabled. Setup never imports personal icons or deletes source profiles.
+**Upgrades:** Setup checks the registration, install location and executable hash for known builds, including 0.18.0, 0.18.1 and 0.18.2. It refuses unknown installations. It keeps existing `StolasCaptions` preferences and fills missing settings from the registered legacy profile first, then from the registered preview. An explicitly empty shortcut stays disabled. Setup never imports personal icons or deletes source profiles.
 
 Registered installations in `%LOCALAPPDATA%\Programs\Window Transcriber` upgrade in place. If `WindowTranscriber.exe` is present and matches the recognized product executable, Setup updates that alias too, so existing shortcuts still work. A different alias blocks the upgrade. Saved caption style is imported; translation on/off, target and position were session-only in the preview.
 
@@ -24,7 +24,7 @@ Setup removes only the verified preview **launch** shortcut. The separately name
 | Shortcut silent | Use **Settings → Dictation → Test sound**. Check the app in the Windows volume mixer. A rejected field does not produce a success cue. |
 | Editor refused text | Use a writable field without a selection. If insertion could not be confirmed, check the editor before using the recovery action in Settings. |
 
-**Next version (not 0.17.0):** Under **Settings → Review dictation**, review the oldest pending fragment. **Final text was not sent** means Stolas had already recognized the final before the editor changed or the shortcut stopped. An **unconfirmed** write may already be in the editor. If a live RichEdit revision failed before a final was available, the menu identifies the **partial draft**. A protected field rejected before capture produces no fragment.
+**Review dictation:** Open **Review dictation (n)** from Home or Settings to inspect the oldest pending fragment. **Final text was not sent** means Stolas had already recognized the final before the editor changed or the shortcut stopped. An **unconfirmed** write may already be in the editor. If a live RichEdit revision failed before a final was available, Review identifies the **partial draft**. A protected field rejected before capture produces no fragment.
 
 Choose **Add to Transcript** or **Discard fragment**. An appended partial is labeled `Partial draft:` in Transcript. A provisional revision stopped before writing is not saved; an earlier draft may remain in the editor. Recovery does not resend text or use the clipboard. Clear empties Transcript but keeps pending fragments, including one that did not fit.
 
