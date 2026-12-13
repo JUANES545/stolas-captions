@@ -4,7 +4,7 @@ use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*};
 
 pub(super) const FRAME_MS: u32 = 34;
 #[derive(Default, Copy, Clone)]
-pub(super) struct Level {
+pub(crate) struct Level {
     value: f32,
     at: Option<Instant>,
 }

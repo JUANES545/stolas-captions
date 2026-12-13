@@ -252,7 +252,7 @@ fn overlay_routes_clicks_and_preserves_focus() -> Result<()> {
             pump(2500);
         }
         overlay.clear();
-        ensure!(title(h) == "Captions: Waiting for speech…");
+        ensure!(title(h) == "Captions: Capture stopped");
         overlay.hide();
         ensure!(!overlay.is_visible());
         overlay.draft("New synthetic words while hidden.");

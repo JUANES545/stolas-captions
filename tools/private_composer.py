@@ -53,6 +53,8 @@ e.oninput=report;</script>"""
         if case in ("password","readonly"):
             kind = "type=password" if case == "password" else "type=text readonly"
             html=f'<!doctype html><title>Stolas isolated composer</title><input {kind} autofocus aria-label="Synthetic composer">'
+        elif case == "other-editor":
+            html=html.replace("<button>Send",'<input aria-label="Other editor" value="Keep C"><button>Send')
         elif case == "live-toggle":
             html=html.replace('e.oninput=report;',"""let taps=0,down=false;
 function state(){out.setAttribute('aria-label', submitted?'Unexpected submit':`DOM ${down?'down':taps}: ${e.textContent.replaceAll('\\u00a0',' ')}`)}
@@ -77,7 +79,7 @@ out.setAttribute('aria-label', valid?'Fixture key down':'Modifier state not repr
 document.onkeyup=ev=>{{if(ev.code==='{code}'){{held=false;report();if(out.getAttribute('aria-label')==='Verified synthetic insertion')out.setAttribute('aria-label','Released without duplication')}}}};
 e.oninput=()=>{{report();if(!held || !valid)out.setAttribute('aria-label','No held-key receipt')}};
 """)
-        page.write_text(html,encoding="utf-8")
+        page.write_text(html + "<style>:root{color-scheme:dark;background:#000}</style>",encoding="utf-8")
         host_env = os.environ.copy()
         flags = ["--user-data-dir="+str(root/"profile"),
                                "--app="+page.as_uri(), "--force-renderer-accessibility",

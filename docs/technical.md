@@ -1,6 +1,6 @@
 # Build and behavior
 
-Build on Windows x64 with Rust/Cargo and Inno Setup 6. The GNU target requires LLVM's `llvm-dlltool` and `rust-lld`. The build needs network access to fetch dependencies; the installed app does not need it for recognition or translation.
+Build on Windows x64 with PowerShell 7, Python 3.11+, Git, Rust/Cargo (Windows GNU) and Inno Setup 6. The default frontend is GPUI. [Build inputs and entry points](../gpui/README.md) describe the pinned Kit revision, portable LLVM tools and locked Rust dependency graph. Build preparation needs network access; the installed app does not need it for recognition or translation.
 
 ```powershell
 .\Build-Portable.ps1

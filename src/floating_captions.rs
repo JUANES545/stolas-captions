@@ -32,6 +32,8 @@ fn px(value: i32, dpi: i32) -> i32 {
 
 #[derive(Default)]
 struct State {
+    #[cfg(test)]
+    paints: Cell<usize>,
     hwnd: Cell<HWND>,
     locked: Cell<bool>,
     style: Cell<CaptionStyle>,
@@ -39,6 +41,7 @@ struct State {
     drag: Cell<Option<(i32, i32)>>,
     confirmed: RefCell<String>,
     draft: RefCell<String>,
+    capture_status: Cell<Option<&'static str>>,
     position: Cell<Option<TranslationPosition>>,
     revision: Cell<u64>,
     translation: RefCell<String>,
@@ -49,6 +52,55 @@ struct State {
 pub struct FloatingCaptions(Box<State>);
 
 impl FloatingCaptions {
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_name(&self) -> String {
+        self.0.accessible_text()
+    }
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_style(&self) -> (CaptionStyle, u8) {
+        (self.0.style.get(), self.0.lines.get())
+    }
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_height(&self) -> i32 {
+        let s = &self.0;
+        40 + s.font_points() * 2 * s.line_count() as i32
+            + if s.position.get().is_some() {
+                8 + renderer::secondary_points(s.style.get().size) as i32
+                    * 2
+                    * s.line_count() as i32
+            } else {
+                0
+            }
+    }
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_bgra(
+        &self,
+        w: i32,
+        h: i32,
+        dpi: i32,
+        high_contrast: bool,
+    ) -> Result<Vec<u8>> {
+        let s = &self.0;
+        let (kind, text) = s.content();
+        let translated = s.translation.borrow();
+        let mut surface = Surface::render_pair(
+            w,
+            h,
+            dpi,
+            s.style.get(),
+            s.line_count(),
+            &text,
+            kind == "Live draft",
+            !s.locked.get(),
+            high_contrast,
+            s.position.get().map(|pos| (pos, translated.as_str())),
+        )?;
+        Ok(surface.straight_bgra())
+    }
+    #[cfg(test)]
+    pub(crate) fn paint_count(&self) -> usize {
+        self.0.paints.get()
+    }
     pub fn show(&self, anchor: HWND) -> Result<()> {
         let s = &*self.0;
         if s.hwnd.get().is_null() {
@@ -229,6 +281,11 @@ impl FloatingCaptions {
         self.0.confirmed.borrow_mut().clear();
         self.invalidate_translation();
     }
+    pub fn set_capture_status(&self, status: Option<&'static str>) {
+        if self.0.capture_status.replace(status) != status {
+            self.0.refresh();
+        }
+    }
 }
 
 impl Drop for FloatingCaptions {
@@ -278,7 +335,13 @@ impl State {
         } else if !self.confirmed.borrow().is_empty() {
             ("Confirmed", self.confirmed.borrow().clone())
         } else {
-            ("Captions", "Waiting for speech…".into())
+            (
+                "Captions",
+                self.capture_status
+                    .get()
+                    .unwrap_or("Capture stopped")
+                    .into(),
+            )
         }
     }
     fn refresh(&self) {
@@ -303,6 +366,8 @@ impl State {
         }
     }
     fn paint(&self) -> Result<Surface> {
+        #[cfg(test)]
+        self.paints.set(self.paints.get() + 1);
         let hwnd = self.hwnd.get();
         let mut r = RECT::default();
         ensure!(
@@ -455,7 +520,7 @@ mod tests {
         let next = c.draft("New sentence");
         c.clear();
         assert!(!c.apply_translation(next, "Frase nueva"));
-        assert_eq!(c.0.accessible_text(), "Captions: Waiting for speech…");
+        assert_eq!(c.0.accessible_text(), "Captions: Capture stopped");
         assert!(!c.is_visible());
     }
     #[test]

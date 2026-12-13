@@ -32,6 +32,9 @@ impl App {
             }));
     }
     pub(crate) fn switch_position(&self) {
+        if !self.translation_on.get() {
+            return;
+        }
         let above = !self.translation_above.get();
         self.translation_above.set(above);
         self.translate_position
@@ -47,10 +50,16 @@ impl App {
             "Translation: off"
         });
         self.translation_position();
+        if on {
+            self.feedback_clear("translation");
+        }
         self.retranslate();
         self.appearance.layout(self);
     }
     pub(crate) fn switch_target(&self) {
+        if !self.translation_on.get() {
+            return;
+        }
         let en = !self.target_en.get();
         self.target_en.set(en);
         self.translate_target
@@ -107,7 +116,7 @@ impl App {
         self.translate.set_text("Translation: off");
         self.translation_position();
         let message = format!("Translation off: {err:#}");
-        self.settings_status.set_text(&message);
+        self.feedback_error("translation", &message);
         self.status.set_text(&message);
         self.appearance.layout(self);
         if restore_focus {

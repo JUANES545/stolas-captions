@@ -27,20 +27,20 @@ try {
         $env:Path = "$(rustc --print sysroot)\lib\rustlib\x86_64-pc-windows-gnu\bin;$env:LOCALAPPDATA\StolasCaptions\build-tools;$env:Path"
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = '-C dlltool=llvm-dlltool.exe -C linker=rust-lld.exe -C linker-flavor=ld.lld'
     }
-    cargo test --release --locked --test local_translation -- --ignored --nocapture
+    cargo test -p stolas-captions-nwg --release --locked --test local_translation -- --ignored --nocapture
     if ($LASTEXITCODE) { throw 'Synthetic translation test failed.' }
-    cargo test --release --locked --bin StolasCaptions -- --ignored --exact hold_to_type::tests::held_span_decodes_before_synthetic_release
+    cargo test -p stolas-captions-nwg --release --locked --bin StolasCaptionsLegacy -- --ignored --exact hold_to_type::tests::held_span_decodes_before_synthetic_release
     if ($LASTEXITCODE) { throw 'Synthetic held-draft test failed.' }
-    cargo test --release --locked --bin StolasCaptions -- floating_captions::
+    cargo test -p stolas-captions-nwg --release --locked --bin StolasCaptionsLegacy -- floating_captions::
     if ($LASTEXITCODE) { throw 'Offscreen caption tests failed.' }
-    cargo test --release --locked --bin StolasCaptions -- --ignored --exact backlog_ui_tests::stop_drops_late_captions_but_keeps_final_transcript
+    cargo test -p stolas-captions-nwg --release --locked --bin StolasCaptionsLegacy -- --ignored --exact backlog_ui_tests::stop_drops_late_captions_but_keeps_final_transcript
     if ($LASTEXITCODE) { throw 'Private-desktop Stop test failed.' }
     $appData = $env:LOCALAPPDATA
     try {
         $env:LOCALAPPDATA = $fixtures
-        cargo test --release --locked --bin StolasCaptions -- --ignored --exact backlog_ui_tests::spoken_language_keyboard_and_persistence
+        cargo test -p stolas-captions-nwg --release --locked --bin StolasCaptionsLegacy -- --ignored --exact backlog_ui_tests::spoken_language_keyboard_and_persistence
         if ($LASTEXITCODE) { throw 'Private-desktop language preference test failed.' }
-        cargo test --release --locked --bin StolasCaptions -- --ignored --exact backlog_ui_tests::startup_registers_saved_binding_without_capture_or_global_input
+        cargo test -p stolas-captions-nwg --release --locked --bin StolasCaptionsLegacy -- --ignored --exact backlog_ui_tests::startup_registers_saved_binding_without_capture_or_global_input
         if ($LASTEXITCODE) { throw 'Automatic shortcut registration test failed.' }
     } finally { $env:LOCALAPPDATA = $appData }
 } finally {

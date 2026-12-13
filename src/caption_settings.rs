@@ -20,17 +20,34 @@ impl App {
         }
         self.refresh_style();
     }
-    fn refresh_style(&self) {
+    pub(crate) fn refresh_style(&self) {
         let s = self.caption_style.get();
         self.floating.set_style(s);
-        self.style_text
-            .set_text(&format!("Text color: #{:06X}", s.text_rgb));
-        self.style_outline
-            .set_text(&format!("Outline color: #{:06X}", s.outline_rgb));
-        self.style_width
-            .set_text(&format!("Outline width: {}", s.outline_width));
-        self.style_shadow
-            .set_text(&format!("Shadow: {:?}", s.shadow));
+        let system = self.appearance.high_contrast();
+        if system {
+            self.style_text.set_text("Text: system color");
+            self.style_outline.set_text("Outline: off");
+            self.style_width.set_text("Outline width: off");
+            self.style_shadow.set_text("Shadow: off");
+        } else {
+            self.style_text
+                .set_text(&format!("Text color: #{:06X}", s.text_rgb));
+            self.style_outline
+                .set_text(&format!("Outline color: #{:06X}", s.outline_rgb));
+            self.style_width
+                .set_text(&format!("Outline width: {}", s.outline_width));
+            self.style_shadow
+                .set_text(&format!("Shadow: {:?}", s.shadow));
+        }
+        for ctl in [
+            &self.style_text,
+            &self.style_outline,
+            &self.style_width,
+            &self.style_shadow,
+        ] {
+            ctl.set_enabled(!system);
+        }
+        self.style_reset.set_enabled(s != CaptionStyle::default());
         self.style_size.set_text(&format!("Size: {} pt", s.size));
         self.style_smaller.set_enabled(s.size > 12);
         self.style_larger.set_enabled(s.size < 36);
@@ -66,12 +83,21 @@ impl App {
             );
         }
         if open {
-            self.style_text.set_focus()
+            if self.style_text.enabled() {
+                self.style_text.set_focus()
+            } else if self.style_smaller.enabled() {
+                self.style_smaller.set_focus()
+            } else {
+                self.style_larger.set_focus()
+            }
         } else {
             self.style_button.set_focus()
         }
     }
     fn choose_color(&self, outline: bool) {
+        if self.appearance.high_contrast() {
+            return;
+        }
         let style = self.caption_style.get();
         let mut custom = [0xffffff; 16];
         let flip = crate::palette::color;
@@ -113,9 +139,15 @@ impl App {
         self.choose_color(true)
     }
     pub(crate) fn outline_width(&self) {
+        if self.appearance.high_contrast() {
+            return;
+        }
         self.change_style(|s| s.outline_width = (s.outline_width + 1) % 5)
     }
     pub(crate) fn caption_shadow(&self) {
+        if self.appearance.high_contrast() {
+            return;
+        }
         self.change_style(|s| {
             s.shadow = match s.shadow {
                 CaptionShadow::Off => CaptionShadow::Soft,

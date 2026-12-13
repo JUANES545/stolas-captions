@@ -51,9 +51,9 @@ fn version_info() -> Vec<u8> {
     .collect();
     let strings: Vec<_> = [
         ("ProductName", "Stolas Captions"),
-        ("FileDescription", "Stolas Captions"),
-        ("InternalName", "StolasCaptions"),
-        ("OriginalFilename", "StolasCaptions.exe"),
+        ("FileDescription", "Stolas Captions (legacy NWG frontend)"),
+        ("InternalName", "StolasCaptionsLegacy"),
+        ("OriginalFilename", "StolasCaptionsLegacy.exe"),
         ("FileVersion", version),
         ("ProductVersion", version),
     ]
@@ -74,6 +74,8 @@ fn version_info() -> Vec<u8> {
 }
 
 fn main() {
+    // The alternate GPUI fixture crate also compiles the shared recovery module.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"fixtures\"))");
     println!("cargo:rerun-if-changed=assets/stolas/stolas.ico");
     let ico = include_bytes!("assets/stolas/stolas.ico");
     let mut res = Vec::new();

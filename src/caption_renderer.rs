@@ -177,6 +177,21 @@ pub(super) fn secondary_points(primary: u8) -> u8 {
 }
 
 impl Surface {
+    pub(super) fn straight_bgra(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity((self.w * self.h * 4) as usize);
+        for &p in self.pixels().iter() {
+            let [b, g, r, a] = p.to_le_bytes();
+            let straight = |v: u8| {
+                if a == 0 {
+                    0
+                } else {
+                    ((v as u32 * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
+                }
+            };
+            bytes.extend_from_slice(&[straight(b), straight(g), straight(r), a]);
+        }
+        bytes
+    }
     fn new(w: i32, h: i32) -> Result<Self> {
         ensure!(
             w > 0 && h > 0 && i64::from(w) * i64::from(h) <= 8_000_000,

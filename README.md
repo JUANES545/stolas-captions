@@ -4,17 +4,17 @@
 
 Keep the original words above your windows, add a translation underneath, or press F8 to dictate into a text field. Everything runs on your PC, without an account or microphone.
 
-<a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.17.0/StolasCaptions-0.17.0-Setup.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
-<a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.17.0"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
+<a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.18.3/StolasCaptions-0.18.3-Setup.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
+<a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.3"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
 
-https://github.com/user-attachments/assets/7f428441-7580-40ff-8f07-39b90f81148f
+[![Watch the 42-second Stolas Captions demo](docs/media/stolas-captions-poster.jpg)](docs/media/stolas-captions-demo.mp4)
 
 ## Get captions
 
-1. Select **Choose source** and pick the app playing the audio. Window capture includes its child processes; a browser window is not a single-tab filter. **Entire PC audio** can include notifications and other apps.
-2. Press **Start**, then play the audio. Open **Captions** for the floating strip. In **Settings**, enable **Translation**, select the target language and place the translation above or below the original.
-3. Click the copy icon beside the latest confirmed paragraph, or hover over an earlier paragraph to copy it. When you scroll back, the latest paragraph's button stays beside the transcript heading. With the transcript focused, move the caret to a paragraph and press **Ctrl+Shift+C**. **Copy selection** and **Copy all** still work as before.
-4. **Stop** finishes the remaining speech. **Clear transcript** clears the app immediately without changing the clipboard or interrupting capture.
+1. Select **Choose source**, then choose the window playing the audio by its preview. Escape cancels without changing the source. Window capture includes child processes; a browser window is not a single-tab filter. **Entire PC audio** includes other apps and notifications.
+2. Press **Start**, then play the audio. **Show captions** opens the floating strip without starting capture. In **Settings**, enable **Translation**, select the target language and place the translation above or below the original.
+3. Use a paragraph's copy icon, or place the caret in the text and choose **Copy paragraph**. When the latest paragraph is offscreen, choose **Copy latest** in the toolbar. **Reading view** keeps the text in the main window; Escape returns to the controls.
+4. **Stop** finishes the remaining speech. Starting again keeps confirmed text and begins a new paragraph. **Clear** empties the transcript without changing the clipboard or interrupting capture.
 
 ## Dictate into another app
 

@@ -1,0 +1,24 @@
+#include <winver.h>
+100 ICON "../assets/stolas/stolas.ico"
+1 VERSIONINFO
+ FILEVERSION 0,18,3,0
+ PRODUCTVERSION 0,18,3,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904B0"
+  BEGIN
+   VALUE "ProductName", "Stolas Captions"
+   VALUE "FileDescription", "Stolas Captions"
+   VALUE "FileVersion", "0.18.3"
+   VALUE "ProductVersion", "0.18.3"
+   VALUE "OriginalFilename", "StolasCaptions.exe"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
