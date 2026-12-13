@@ -6,6 +6,13 @@
 
 The previous RichEdit reader was an alternative for those two provider limitations. It was removed, not replaced with a hidden window. RichEdit/TOM delivery into other applications is independent and remains supported.
 
+| 0.18.2 private check | Result |
+|---|---|
+| Wide and compact Reading view / Settings | The UIA button lists contain no secondary reader. Enter focused the primary text (verified by copying a selected range to the test sink); Escape and Back returned within the main window. The only other visible process HWNDs observed were untitled Windows input-indicator helpers. |
+| Resize and live text | At 96 and simulated 192 DPI, the selected text and the uppermost visible paragraph action remained the same across 700→699→700 DIP. A final append preserved the selection. Under load, the text-bearing viewport crop stayed identical in an 80,135-character transcript. |
+| Provider limits | UIA read the document and current selection. Calling `TextRange.Select` did not apply the range; `GetVisibleRanges` returned no range. Physical DPI transitions and Narrator remain untested. |
+| Dictation | The minimized monitor accepted directed Hold and Toggle messages on a private desktop. Separate RichEdit and browser fixtures exercised checked external delivery. Neither proves physical F8 or system-wide registration. |
+
 ## Earlier preview evidence
 
 The app defaults to F8 in Hold mode. It attempts the saved, nonempty binding only with a valid selected source. Selecting a source does not start capture, and explicit disarm persists. Dictation settings show the saved effective binding, mode and armed state; they reject arming with unsaved edits. A Windows registration conflict names the binding and offers disarming the other app or choosing another key.

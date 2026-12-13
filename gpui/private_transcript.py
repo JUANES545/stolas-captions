@@ -61,6 +61,7 @@ def verify(exe, out, desktop):
                 (folder/"indicator.txt").write_text("false auto")
             recovery=os.environ.get("STOLAS_FIXTURE_VIEW") in ("recovery","declined-append","partial-review")
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
+            if arm_mode=="single-view":env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
             if arm_mode=="transport":env["STOLAS_FIXTURE_TRANSPORT"]=str(Path(tmp)/"transport")
             if arm_mode=="source-race":env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
             if arm_mode=="queued-error":env["STOLAS_FIXTURE_DELAY_TRANSLATION_NOTICE"]=str(Path(tmp)/"queued")
@@ -124,7 +125,10 @@ def verify(exe, out, desktop):
                     assert "Open accessible transcript" not in names
                     windows=[]
                     gui.EnumWindows(lambda h,_:windows.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.IsWindowVisible(h) else None,None)
-                    assert windows==[hwnd],windows
+                    # Windows can create two untitled input-indicator helpers when text receives focus.
+                    helpers={"UAC_InputIndicatorOverlayWnd","UAC Input Indicator"}
+                    assert hwnd in windows
+                    assert all(h==hwnd or (not gui.GetWindowText(h) and gui.GetClassName(h) in helpers) for h in windows),[(gui.GetClassName(h),gui.GetWindowText(h)) for h in windows]
                     data[label]=names
                     image_of(hwnd).save(out/(label+".png"))
                 for width,label in ((1020,"wide"),(475,"compact")):
@@ -133,6 +137,13 @@ def verify(exe, out, desktop):
                     wait(lambda:find("Capture controls")); editor=wait(lambda:find("Confirmed transcript"))
                     pattern=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
                     assert "El tren llegó." in pattern.DocumentRange.GetText(-1)
+                    if label=="wide":
+                        # The fixture selection action changes the range, not the editor focus.
+                        invoke("Select sample range")
+                        invoke("Capture controls");wait(lambda:find("Reading view")).SetFocus();key(W.VK_RETURN)
+                        wait(lambda:find("Capture controls"));key(W.VK_F6)
+                        wait(lambda:find("Test buffer: 255. Palabras de prueba."))
+                        data["reading_focus"]="Enter moved focus to the selected editor text; addressed copy reached the fixture sink"
                     check_page(label+"-reading")
                     key(W.VK_ESCAPE);wait(lambda:find("Reading view"))
                     find("Settings").SetFocus();key(W.VK_RETURN);wait(lambda:find("Dictation"))
@@ -337,19 +348,28 @@ def verify(exe, out, desktop):
                     w=round(dips*dpi/96)+r-l-gui.GetClientRect(hwnd)[2]
                     gui.SetWindowPos(hwnd,0,0,0,w,b-t,W.SWP_NOZORDER|W.SWP_NOACTIVATE|W.SWP_NOMOVE)
                     time.sleep(.25)
-                width(700); editor.SetFocus();width(699)
+                def top_paragraph():
+                    x,y=editor_point(round(24*factor),round(17*factor))
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(y<<16)|x);time.sleep(.12)
+                    nodes=root.FindAll(4,uia.CreatePropertyCondition(mod.UIA_ControlTypePropertyId,mod.UIA_ButtonControlTypeId))
+                    rows=[el for el in (nodes.GetElement(i) for i in range(nodes.Length)) if (el.CurrentName or "").removeprefix("Copy paragraph ").isdigit()]
+                    return min(rows,key=lambda el:el.CurrentBoundingRectangle.top).CurrentName if rows else None
+                width(700); editor.SetFocus();anchor=wait(top_paragraph) if expected else None;width(699)
                 data["compact_has_editor"]=bool(find("Confirmed transcript"))
                 assert data["compact_has_editor"]==expected
                 image_of(hwnd).save(out/"reading-699.png")
                 if expected:
                     tp=wait(lambda:find("Confirmed transcript")).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
                     assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
+                    assert wait(top_paragraph)==anchor
                     width(700);wait(lambda:find("Reading view"))
+                    assert wait(top_paragraph)==anchor
                     assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
                     Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
                     assert tp.DocumentRange.GetText(-1).endswith("Buffered final.")
                     assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
                     data["primary_reading"]="selection persisted through 700/699/700 and an appended final"
+                    data["visible_anchor"]=anchor
                 return
             if copying:
                 wait(lambda:find("Copy latest paragraph 2"))
