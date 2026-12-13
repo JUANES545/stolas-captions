@@ -1,4 +1,19 @@
-# Preview.3: shortcuts, paragraph actions and accessible reading
+# Shortcuts, paragraph actions and accessible reading
+
+## Current product: 0.18.2
+
+**Reading view** focuses the read-only **Confirmed transcript** in the main window. Escape returns to the reading control. Settings does not open a second transcript. At the 700-DIP breakpoint the editor keeps the reading task and visible text anchor. Use the editor's keyboard selection and the existing copy actions. Windows UI Automation exposes document text and the current selection; the pinned provider does not implement external `TextRange.Select` or report visible ranges. No Narrator certification is claimed.
+
+The previous RichEdit reader was an alternative for those two provider limitations. It was removed, not replaced with a hidden window. RichEdit/TOM delivery into other applications is independent and remains supported.
+
+| 0.18.2 private check | Result |
+|---|---|
+| Wide and compact Reading view / Settings | The UIA button lists contain no secondary reader. Enter focused the primary text (verified by copying a selected range to the test sink); Escape and Back returned within the main window. The only other visible process HWNDs observed were untitled Windows input-indicator helpers. |
+| Resize and live text | At 96 and simulated 192 DPI, the selected text and the uppermost visible paragraph action remained the same across 700→699→700 DIP. A final append preserved the selection. Under load, the text-bearing viewport crop stayed identical in an 80,135-character transcript. |
+| Provider limits | UIA read the document and current selection. Calling `TextRange.Select` did not apply the range; `GetVisibleRanges` returned no range. Physical DPI transitions and Narrator remain untested. |
+| Dictation | The minimized monitor accepted directed Hold and Toggle messages on a private desktop. Separate RichEdit and browser fixtures exercised checked external delivery. Neither proves physical F8 or system-wide registration. |
+
+## Earlier preview evidence
 
 The app defaults to F8 in Hold mode. It attempts the saved, nonempty binding only with a valid selected source. Selecting a source does not start capture, and explicit disarm persists. Dictation settings show the saved effective binding, mode and armed state; they reject arming with unsaved edits. A Windows registration conflict names the binding and offers disarming the other app or choosing another key.
 
@@ -13,5 +28,15 @@ The monitoring thread registers `RegisterHotKey(NULL, …, MOD_NOREPEAT, …)`, 
 | `load`, `reader-tail` | The contextual toolbar uses the caret/selection start even when collapsed; separator positions map to the preceding paragraph and EOF to the last. The latest icon remains available offscreen and icons have 32-DIP hit areas. The selected text and text-bearing viewport crop stayed fixed when a final arrived in an 80,135-character transcript. The default editor exposes text through UIA but the pinned provider still does not apply `TextRange.Select` or report visible ranges. The keyboard-accessible RichEdit reader in Reading view and Settings supports both operations and keeps its selection across a live append; Escape closes it. No Narrator certification. |
 
 Verification used only test-owned windows and synthetic local text/audio. Previous preview installers and the stable NWG application are separate; the installer guard accepts the published preview.1 and corrected preview.2 digest/version pairs, not the rejected preview.2 executable.
+
+## 0.18.1 verification (historical)
+
+The icon beside a paragraph copies that paragraph. When the latest paragraph is outside the viewport, **Copy latest** moves to the toolbar. **Copy paragraph** uses the editor caret; **Copy selection** uses the selected range. There is no separate paragraph shortcut. A paragraph action retains the range from the start of its gesture; clearing the transcript invalidates it.
+
+Crossing the 700-DIP breakpoint keeps the transcript open if focus was in the reading task. **Open accessible transcript** transfers the active selection and visible text anchor to the Windows RichEdit reader. Escape returns to the opener, or to the reading control if the opener is no longer visible. Moving the selection in RichEdit updates the GPUI selection on return, with endpoints aligned to graphemes. This handoff does not add `TextRange.Select` to GPUI's provider.
+
+The private GPUI fixtures reproduced both failures on `7fe7f5d` and passed on integrated `2b2edcd`. At 96 DPI and simulated 192 DPI, the editor stayed visible at 699 DIP and the native reader opened at the same top paragraph (258, UTF-16 offset 68,122). Returning a backwards selection across two paragraphs preserved its active end through a final. Enter after Escape reopened the reader without refocusing it. The private desktop did not report `CurrentHasKeyboardFocus` reliably; these checks used directed keys and their resulting actions, not physical input or Narrator.
+
+The copy checks used an in-memory sink. After Clear, two new paragraphs occupied the old indices: neither a delayed release nor the cached UIA Invoke changed the sink. Invoking the replacement button copied its new text. Under load (80,135 characters), the selected range and a pixel crop of the reading viewport remained unchanged when a final arrived. Switching physical monitors, Windows text scaling, and a live screen-reader session remain manual checks.
 
 Independent review of `acd7685d313d634efca76ff4a7f7f6422dc2c783` repeated the minimized queue, closed-source disarm/reselection, copy races, pointer selection under load and Tab/Enter access to RichEdit. If an assistive client invokes B while A's pointer gesture is still down, the pinned GPUI backend may replace that gesture with its own mouse-down/up. B is honored; two simultaneous writes are not promised. This review covers the local preview, not system-wide input arbitration, Narrator certification or a public release.

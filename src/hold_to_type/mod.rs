@@ -48,6 +48,7 @@ use windows_sys::Win32::{
 const FRAME: u64 = 625; // 100 ns units per 16 kHz sample
 const SECOND: u64 = 10_000_000;
 const DEFAULT_SHORTCUT: &str = "F8";
+pub(crate) const DELIVERY_CONFIRMED: &str = "Final dictation delivery confirmed.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -248,6 +249,7 @@ struct State {
     recovery: recovery::Recovery,
     holds: VecDeque<Hold>,
     notes: Vec<String>,
+    report_confirmed_delivery: bool,
     output: Option<mpsc::Sender<Delivery>>,
     selected: Option<crate::targets::AudioSource>,
     notify: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -406,7 +408,7 @@ impl Source {
         s.panel = options;
         s.placing = placing;
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "fixtures"))]
     pub(crate) fn fixture_press(&self) -> Result<()> {
         self.accept(
             Arc::new(Ticket {
@@ -492,7 +494,10 @@ impl Source {
             std::mem::take(&mut s.notes),
         )
     }
-    fn note(&self, message: String) {
+    pub(crate) fn report_confirmed_delivery(&self) {
+        self.0.lock().unwrap().report_confirmed_delivery = true;
+    }
+    pub(crate) fn note(&self, message: String) {
         let mut s = self.0.lock().unwrap();
         s.notes.push(message);
         if let Some(n) = &s.notify {
@@ -630,7 +635,8 @@ impl Source {
         });
         s.level = level;
         let notify = if fed { s.level_listener.clone() } else { None };
-        let notes = std::mem::take(&mut s.notes);
+        // The GPUI observer consumes notes in receipt order, not through the audio mailbox.
+        let notes = if s.report_confirmed_delivery { Vec::new() } else { std::mem::take(&mut s.notes) };
         drop(s);
         if let Some(notify) = notify {
             notify(level);

@@ -6,7 +6,11 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 
 **Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
 
-**0.18.0 on develop:** `StolasCaptions-0.18.0-Setup.exe` installs the GPUI frontend under the original Stolas product identity. Setup recognizes known legacy and preview versions by registration, fixed location and executable hash. Unknown installations are refused, not overwritten. It keeps existing `StolasCaptions` preferences, imports missing known settings from a registered legacy installation's `WindowTranscriber` profile first, then from a registered preview. It never imports personal icons or deletes source profiles. When both profiles customize the same setting, the official value wins, including an explicitly empty shortcut.
+**Choose source** opens a window picker over your transcript. Choose a window to capture its audio and that of its child processes. **Entire PC audio** includes all apps and notifications. Choosing a source does not start capture. Escape cancels without changing the saved source.
+
+**Reading view** uses the transcript in the main window. Press Enter on **Reading view** to focus the text, and Escape to return. Settings has no secondary reader. The local 0.18.3 setup recognizes official 0.18.0, 0.18.1 and 0.18.2 installations by their executable hashes.
+
+**Local 0.18.3 candidate:** `StolasCaptions-0.18.3-Setup.exe` uses the existing Stolas product identity. Setup checks the registration, install location and executable hash for previous versions, including the official 0.18.0 build. It refuses unknown installations. It keeps existing `StolasCaptions` preferences and fills missing settings from the registered legacy profile first, then from the registered preview. An explicitly empty shortcut stays disabled. Setup never imports personal icons or deletes source profiles.
 
 Registered installations in `%LOCALAPPDATA%\Programs\Window Transcriber` upgrade in place. If `WindowTranscriber.exe` is present and matches the recognized product executable, Setup updates that alias too, so existing shortcuts still work. A different alias blocks the upgrade. Saved caption style is imported; translation on/off, target and position were session-only in the preview.
 
@@ -28,4 +32,4 @@ Stolas has eight in-memory slots for fragments of up to 32 KiB each. Queued and 
 
 Use the app only with audio you are entitled to capture. **Entire PC audio** is broader than a single window.
 
-**0.18.0 candidate:** Move the dictation indicator under **Settings → Dictation → Move indicator**. Drag it or use the arrow keys on **Save position**. **Cancel move** discards the change; **Automatic position** restores the default. Neither changes **Wave: on/off**. High contrast uses system caption colors and an opaque window without overwriting saved appearance preferences. **Review error** shows the full message and lets you dismiss it; saving an unrelated preference does not clear it.
+Move the dictation indicator under **Settings → Dictation → Move indicator**. Drag it or use the arrow keys on **Save position**. **Cancel move** discards the change; **Automatic position** restores the default. Neither changes **Wave: on/off**. High contrast uses system caption colors and an opaque window without overwriting saved appearance preferences. You can dismiss a translation or dictation issue without stopping capture.

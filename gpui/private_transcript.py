@@ -50,32 +50,50 @@ def verify(exe, out, desktop):
             parity=os.environ.get("STOLAS_FIXTURE_VIEW")=="parity"
             static=os.environ.get("STOLAS_FIXTURE_VIEW")=="static"
             wave=static or os.environ.get("STOLAS_FIXTURE_VIEW")=="wave"
-            copying=os.environ.get("STOLAS_FIXTURE_VIEW") in ("copy-race","copy-clear","reader-tail")
+            copying=os.environ.get("STOLAS_FIXTURE_VIEW") in ("copy-race","copy-clear")
             if copying:
                 env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
+                env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
+            if os.environ.get("STOLAS_FIXTURE_VIEW") in ("copy-cancel","row-rollaway"):
                 env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
             if static:
                 folder=Path(tmp)/"StolasCaptions";folder.mkdir()
                 (folder/"indicator.txt").write_text("false auto")
-            recovery=os.environ.get("STOLAS_FIXTURE_VIEW")=="recovery"
+            recovery=os.environ.get("STOLAS_FIXTURE_VIEW") in ("recovery","declined-append","partial-review")
             arm_mode=os.environ.get("STOLAS_FIXTURE_VIEW")
+            if arm_mode=="single-view":env["STOLAS_FIXTURE_COPY_BUSY"]=str(Path(tmp)/"busy")
+            if arm_mode=="transport":env["STOLAS_FIXTURE_TRANSPORT"]=str(Path(tmp)/"transport")
+            if arm_mode=="source-race":env["STOLAS_FIXTURE_APPEND"]=str(Path(tmp)/"append")
+            if arm_mode=="queued-error":env["STOLAS_FIXTURE_DELAY_TRANSLATION_NOTICE"]=str(Path(tmp)/"queued")
+            if arm_mode in ("notice-order","recovery-capacity"):
+                env["STOLAS_FIXTURE_RECOVERY"]="1"
+                env["STOLAS_FIXTURE_ENQUEUE"]=str(Path(tmp)/"enqueue")
+            if arm_mode=="recovery-capacity":
+                env["STOLAS_FIXTURE_RECOVERY_COUNT"]=str(Path(tmp)/"count")
             if arm_mode in ("record-save","recorder","arm-stop","arm-cancel","arm-off"):env["STOLAS_FIXTURE_ARM"]=str(Path(tmp)/"registration.log")
             if arm_mode=="arm-cancel":env["STOLAS_FIXTURE_RECOVERY"]="1"
             if arm_mode in ("burst","high-water"):env["STOLAS_FIXTURE_BURST"]="1"
             if arm_mode=="high-water":env["STOLAS_FIXTURE_HIGH_WATER"]="1"
             env["STOLAS_FIXTURE_CONTRAST"]=str(Path(tmp)/"contrast")
             if recovery:env["STOLAS_FIXTURE_RECOVERY"]="1"
+            if recovery:env["STOLAS_FIXTURE_REFUSE_APPEND"]=str(Path(tmp)/"refuse-append")
+            if recovery and arm_mode!="partial-review":env["STOLAS_FIXTURE_ENQUEUE"]=str(Path(tmp)/"enqueue")
+            if arm_mode=="partial-review":env["STOLAS_FIXTURE_PARTIAL"]="1"
             if wave: env["STOLAS_FIXTURE_WAVE"]=str(out/"frames.txt")
-            if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
-            if picker or queue:
-                twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(2)]
+            if not (review or picker or asr or wave or recovery or parity or copying or arm_mode in ("recorder","record-save","languages","source-race")): env["STOLAS_FIXTURE_TAIL"]=str(Path(tmp)/"tail")
+            if picker or queue or arm_mode=="source-race":
+                twins=[gui.CreateWindowEx(0,"STATIC","Station replay",W.WS_OVERLAPPEDWINDOW,10+i*20,10,200,100,0,0,0,None) for i in range(1 if arm_mode=="source-race" else 2)]
                 for twin in twins: gui.ShowWindow(twin,W.SW_SHOWNOACTIVATE)
                 for title in ("ZZ Alpha","ZZ Bravo"):
                     extra=gui.CreateWindowEx(0,"STATIC",title,W.WS_OVERLAPPEDWINDOW,20,20,180,120,0,0,0,None)
                     gui.ShowWindow(extra,W.SW_SHOWNOACTIVATE)
                 env["STOLAS_FIXTURE_DWM"]=str(out/"dwm.txt")
             if queue:env["STOLAS_FIXTURE_THREAD"]=tmp
-            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker or queue else "--fixture", "--cpu","--no-shortcut"]+(["--fixture-monitor"] if queue else []), desktop, job,env)
+            if arm_mode=="languages":
+                private_exe=Path(tmp)/"languages.exe"
+                os.link(exe,private_exe)
+                exe=private_exe
+            proc, pid = spawn([exe, f"--window-pid={os.getpid()}" if picker or queue else "--fixture", "--cpu","--no-shortcut"]+(["--fixture-monitor"] if queue else [])+([f"--window-pid={os.getpid()}"] if arm_mode=="source-race" else []), desktop, job,env)
             def window():
                 roots = []
                 gui.EnumWindows(lambda h, _: roots.append(h) if win32process.GetWindowThreadProcessId(h)[1] == pid and gui.IsWindowVisible(h) and gui.GetWindowText(h) == "Stolas Captions" else None, None)
@@ -99,32 +117,271 @@ def verify(exe, out, desktop):
             def key(vk):
                 gui.PostMessage(hwnd,W.WM_KEYDOWN,vk,1)
                 gui.PostMessage(hwnd,W.WM_KEYUP,vk,0xc0000001)
+            if scenario=="single-view":
+                wait(lambda:find("Waiting for tail"))
+                def check_page(label):
+                    nodes=root.FindAll(4,uia.CreatePropertyCondition(mod.UIA_ControlTypePropertyId,mod.UIA_ButtonControlTypeId))
+                    names=[nodes.GetElement(i).CurrentName for i in range(nodes.Length)]
+                    assert "Open accessible transcript" not in names
+                    windows=[]
+                    gui.EnumWindows(lambda h,_:windows.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.IsWindowVisible(h) else None,None)
+                    # Windows can create two untitled input-indicator helpers when text receives focus.
+                    helpers={"UAC_InputIndicatorOverlayWnd","UAC Input Indicator"}
+                    assert hwnd in windows
+                    assert all(h==hwnd or (not gui.GetWindowText(h) and gui.GetClassName(h) in helpers) for h in windows),[(gui.GetClassName(h),gui.GetWindowText(h)) for h in windows]
+                    data[label]=names
+                    image_of(hwnd).save(out/(label+".png"))
+                for width,label in ((1020,"wide"),(475,"compact")):
+                    gui.SetWindowPos(hwnd,0,0,0,width,630,W.SWP_NOZORDER|W.SWP_NOACTIVATE|W.SWP_NOMOVE)
+                    opener=wait(lambda:find("Reading view"));opener.SetFocus();key(W.VK_RETURN)
+                    wait(lambda:find("Capture controls")); editor=wait(lambda:find("Confirmed transcript"))
+                    pattern=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                    assert "El tren llegó." in pattern.DocumentRange.GetText(-1)
+                    if label=="wide":
+                        # The fixture selection action changes the range, not the editor focus.
+                        invoke("Select sample range")
+                        invoke("Capture controls");wait(lambda:find("Reading view")).SetFocus();key(W.VK_RETURN)
+                        wait(lambda:find("Capture controls"));key(W.VK_F6)
+                        wait(lambda:find("Test buffer: 255. Palabras de prueba."))
+                        data["reading_focus"]="Enter moved focus to the selected editor text; addressed copy reached the fixture sink"
+                    check_page(label+"-reading")
+                    key(W.VK_ESCAPE);wait(lambda:find("Reading view"))
+                    find("Settings").SetFocus();key(W.VK_RETURN);wait(lambda:find("Dictation"))
+                    check_page(label+"-settings")
+                    if label=="wide":key(W.VK_ESCAPE)
+                    else:invoke("Back")
+                    wait(lambda:find("Reading view"))
+                Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                return
+            if scenario=="source-race":
+                wait(lambda:find("Stopped"));invoke("Sample playback");invoke("Station replay")
+                saved=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
+                wait(saved.is_file);wait(lambda:find("Start"))
+                before=saved.read_bytes()
+                invoke("Station replay");tile=wait(lambda:find("Entire PC audio"))
+                stale=tile.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern)
+                invoke("Start synthetic dictation")
+                wait(lambda:find("Dictation input open"))
+                assert not tile.CurrentIsEnabled and not find("Station replay").CurrentIsEnabled
+                try:stale.Invoke()
+                except comtypes.COMError as err:
+                    if err.hresult not in (-2147220992,-2147220991):raise
+                invoke("Dispatch stale selection");time.sleep(.15)
+                assert find("Dictation input open") and find("Entire PC audio") and saved.read_bytes()==before
+                invoke("Close");wait(lambda:find("Stop") and find("Stop").CurrentIsEnabled)
+                assert find("Station replay")
+                (Path(tmp)/"append").touch();wait(lambda:find("Stopped"))
+                data["stale_source"]="dedicated fixture start in picker; stale UIA and direct dispatch did not change saved scope or transport"
+                return
+            if scenario=="recovery-capacity":
+                wait(lambda:find("Waiting for tail"));Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                Path(tmp,"enqueue").touch()
+                uncertain="Delivery unconfirmed. Check the editor, then review the fragment in Settings."
+                full="Recovery full. Add or discard a fragment in Settings before dictating."
+                wait(lambda:find(uncertain));invoke("Dismiss recovery notice")
+                wait(lambda:not find(uncertain));assert find("Review dictation (1)")
+                find("Settings").SetFocus();Path(tmp,"count").write_text("2")
+                wait(lambda:find("Review dictation (2)") and find(uncertain))
+                assert not find("Review marker A") and not find("Private fixture 2")
+                key(W.VK_RETURN);wait(lambda:find("Dictation"))
+                invoke("Dismiss recovery notice");wait(lambda:not find(uncertain))
+                Path(tmp,"count").write_text("8");wait(Path(tmp,"count.blocked").is_file)
+                region=wait(lambda:find(full));assert region.CurrentControlType==mod.UIA_StatusBarControlTypeId
+                assert region.GetCurrentPropertyValue(mod.UIA_LiveSettingPropertyId)==1
+                assert find("Review dictation (8)") and not find("Review marker A") and not find("Private fixture 8")
+                image_of(hwnd).save(out/"recovery-full.png")
+                invoke("Review dictation (8)")
+                for marker in ["Review marker A"]+[f"Private fixture {n}" for n in range(2,9)]:
+                    wait(lambda:find(marker));invoke("Discard fragment")
+                wait(lambda:find("Dictation"));assert not find(full) and not find("Dismiss recovery notice") and not find("Review dictation (1)")
+                data["capacity"]="A dismissed, B arrived without focus change; real ninth admission refused with A still first; all eight explicitly discarded"
+                data["announcement"]={"name":full,"control_type":"StatusBar","live_setting":"Polite"}
+                return
+            if scenario=="notice-order":
+                wait(lambda:find("Waiting for tail"))
+                Path(tmp,"enqueue").touch()
+                wait(lambda:find("Review dictation (1)") and find("Dismiss recovery notice"))
+                invoke("Review dictation (1)");wait(lambda:find("Review marker A"))
+                Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                assert find("Review marker A")
+                invoke("Discard fragment");wait(lambda:find("Settings"))
+                assert not find("Review dictation (1)") and not find("Dismiss recovery notice")
+                data["receipt_order"]="later confirmed final did not dismiss A; Done preserved open review; resolving A removed its notice"
+                return
+            if scenario=="languages":
+                import _winapi
+                wait(lambda:find("Stopped"));invoke("Settings")
+                invoke("Spoken language: Auto");wait(lambda:find("Spoken language: Spanish"))
+                assert not find("Target: ES").CurrentIsEnabled and not find("Below").CurrentIsEnabled
+                invoke("Translation: off");wait(lambda:find("Retry translation"))
+                runtime=Path(os.environ["STOLAS_TEST_TRANSLATION"]).resolve(strict=True)
+                _winapi.CreateJunction(str(runtime),str(Path(tmp)/"translation"))
+                invoke("Retry translation");wait(lambda:find("Translation: active"),25)
+                assert not find("Dismiss translation issue")
+                invoke("Target: ES");wait(lambda:find("Target: EN"))
+                assert find("Translation: same language") and find("Spoken language: Spanish")
+                invoke("Subtitle style");invoke("Text: #FFFFFF")
+                find("Gold").SetFocus();key(W.VK_RETURN);wait(lambda:find("Gold (selected)"))
+                key(W.VK_ESCAPE);wait(lambda:find("Text: #FFFFFF"))
+                invoke("Text: #FFFFFF");invoke("Gold");invoke("Apply color");wait(lambda:find("Text: #FFD166"))
+                cfg=Path(tmp)/"StolasCaptions"/"caption-style.txt"
+                prior=cfg.read_bytes();invoke("Text: #FFD166")
+                field=find("Hex color")
+                val=field.GetCurrentPattern(mod.UIA_ValuePatternId).QueryInterface(mod.IUIAutomationValuePattern)
+                val.SetValue("#invalid");wait(lambda:val.CurrentValue=="#invalid")
+                invoke("Apply color");wait(lambda:find("Enter six hexadecimal digits."))
+                assert cfg.read_bytes()==prior
+                invoke("Cancel color");wait(lambda:find("Text: #FFD166"))
+                data["languages"]="real worker startup failure and successful retry; EN→EN skipped, spoken ES unchanged"
+                data["swatches"]="Enter, Esc, selection, apply and invalid hex checked against saved bytes"
+                return
+            if scenario=="transport":
+                def step(n,label):
+                    (Path(tmp)/"transport").write_text(str(n)); wait(lambda:find(label))
+                wait(lambda:find("Waiting for audio"))
+                step(1,"Audio is silent or too quiet")
+                step(2,"Processing buffered audio")
+                invoke("Reading view");wait(lambda:find("Processing buffered audio"))
+                step(3,"Processing buffered audio");step(4,"Audio received")
+                step(5,"Dismiss dictation issue");step(6,"Copy all")
+                step(7,"Finishing buffered speech…");step(8,"Stopped")
+                text=find("Confirmed transcript").GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                assert text=="Original confirmed." and find("Dismiss dictation issue") and not find("Processing buffered audio")
+                invoke("Dismiss dictation issue");wait(lambda:not find("Dismiss dictation issue"))
+                data["transport"]="production update types, synthetic event sequence, original preserved"
+                return
+            if scenario in ("issue-before","issue-after","queued-error"):
+                wait(lambda:find("Waiting for tail"),25)
+                invoke("Settings");invoke("Translation: off")
+                def translation_error():
+                    tree=root.FindAll(4,uia.CreateTrueCondition())
+                    return next((e.CurrentName for e in (tree.GetElement(i) for i in range(tree.Length))
+                        if e.CurrentName and e.CurrentName.startswith(("Translation off:","Translation unavailable."))), None)
+                if scenario=="queued-error":
+                    wait(lambda:(Path(tmp)/"queued").is_file())
+                    assert not find("Dismiss translation issue")
+                else: wait(translation_error)
+                invoke("Back");wait(lambda:find("Stop"))
+                image_of(hwnd).save(out/"translation-error.png")
+                invoke("Stop");Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                assert bool(translation_error())==(scenario!="issue-before")
+                editor=wait(lambda:find("Confirmed transcript"))
+                text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
+                assert text.endswith("Buffered final.")
+                image_of(hwnd).save(out/"error-after-stop.png")
+                if scenario!="issue-before":
+                    invoke("Dismiss translation issue");wait(lambda:not translation_error())
+                data["original_preserved"]=True
+                data["error_survived_stop"]=scenario!="issue-before"
+                return
+            if scenario in ("reading-before","reading-after","reading-unicode","reading-192","copy-history","copy-cancel","row-rollaway"):
+                wait(lambda:find("Waiting for tail"),25)
+                invoke("Select sample range")
+                editor=wait(lambda:find("Confirmed transcript"))
+                editor.SetFocus()
+                old=wait(lambda:find("Copy latest paragraph 302") or find("Copy latest"))
+                dpi=192 if scenario=="reading-192" else ctypes.windll.user32.GetDpiForWindow(hwnd)
+                factor=dpi/96
+                data["dpi_simulated" if scenario=="reading-192" else "dpi_native"]=dpi
+                assert old.CurrentBoundingRectangle.bottom-old.CurrentBoundingRectangle.top >= 32*factor
+                hover=None
+                area=editor.CurrentBoundingRectangle
+                for y in range(16, int((area.bottom-area.top)/factor)-4, 12):
+                    x1,y1=editor_point(round(30*factor),round(y*factor))
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(y1<<16)|x1)
+                    time.sleep(.04)
+                    if hover is None:
+                        for near in (257,259,256,260):
+                            if find("Copy paragraph "+str(near)):hover=near;break
+                    elif find("Copy paragraph "+str(hover)):
+                        # Same logical paragraph on its next wrapped line.
+                        break
+                    else:hover=None
+                time.sleep(.15)
+                image_of(hwnd).save(out/"copy-history.png")
+                data["latest_name"]=old.CurrentName
+                data["latest_in_editor"]=old.CurrentBoundingRectangle.top < editor.CurrentBoundingRectangle.bottom
+                expected=scenario!="reading-before"
+                assert data["latest_in_editor"] != expected
+                if scenario=="row-rollaway":
+                    assert hover is not None
+                    label="Copy paragraph "+str(hover)
+                    action=find(label);action.SetFocus()
+                    r=action.CurrentBoundingRectangle
+                    x,y=gui.ScreenToClient(hwnd,((r.left+r.right)//2,(r.top+r.bottom)//2))
+                    pt=(y<<16)|(x&65535)
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,pt);gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,pt)
+                    time.sleep(.15)
+                    sx,sy=gui.ClientToScreen(hwnd,editor_point(30,40))
+                    for _ in range(10):gui.PostMessage(hwnd,W.WM_MOUSEWHEEL,120*10<<16,(sy<<16)|(sx&65535))
+                    wait(lambda:not find(label))
+                    key(W.VK_F6);gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,pt);time.sleep(.2)
+                    nodes=root.FindAll(4,uia.CreateTrueCondition())
+                    names=[nodes.GetElement(i).CurrentName or "" for i in range(nodes.Length)]
+                    receipts=[n for n in names if n.startswith("Test buffer:")]
+                    assert all(r=="Test buffer: 255. Palabras de prueba." for r in receipts),receipts
+                    data["unmounted_original_did_not_copy_or_rebind"]=True
+                    return
+                if scenario=="copy-cancel":
+                    old.SetFocus();key(W.VK_F6) # This fixture dispatches Shift+Enter, not bare Enter.
+                    Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                    invoke("Copy latest");wait(lambda:find("Test buffer: Buffered final."))
+                    data["modified_gesture_did_not_pin_old_latest"]=True
+                    return
+                if scenario=="copy-history":
+                    assert hover is not None
+                    def receipt(s):wait(lambda:find("Test buffer: "+s))
+                    invoke("Copy paragraph "+str(hover));receipt(f"{hover-3:03}. "+"Palabras de prueba. "*13)
+                    invoke("Copy selection");receipt("255. Palabras de prueba.")
+                    invoke("Copy paragraph");receipt("255. "+"Palabras de prueba. "*13)
+                    r=find("Copy latest").CurrentBoundingRectangle
+                    x,y=gui.ScreenToClient(hwnd,((r.left+r.right)//2,(r.top+r.bottom)//2))
+                    pt=(y<<16)|(x&65535)
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,pt);gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,pt)
+                    time.sleep(.1);Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                    gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,pt);receipt("299. "+"Palabras de prueba. "*13)
+                    invoke("Copy latest");receipt("Buffered final.")
+                    data["targets"]="separate selection, caret, hovered paragraph, offscreen latest; press survives a new paragraph"
+                    return
+                def width(dips):
+                    l,t,r,b=gui.GetWindowRect(hwnd)
+                    w=round(dips*dpi/96)+r-l-gui.GetClientRect(hwnd)[2]
+                    gui.SetWindowPos(hwnd,0,0,0,w,b-t,W.SWP_NOZORDER|W.SWP_NOACTIVATE|W.SWP_NOMOVE)
+                    time.sleep(.25)
+                def top_paragraph():
+                    x,y=editor_point(round(24*factor),round(17*factor))
+                    gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(y<<16)|x);time.sleep(.12)
+                    nodes=root.FindAll(4,uia.CreatePropertyCondition(mod.UIA_ControlTypePropertyId,mod.UIA_ButtonControlTypeId))
+                    rows=[el for el in (nodes.GetElement(i) for i in range(nodes.Length)) if (el.CurrentName or "").removeprefix("Copy paragraph ").isdigit()]
+                    return min(rows,key=lambda el:el.CurrentBoundingRectangle.top).CurrentName if rows else None
+                width(700); editor.SetFocus();anchor=wait(top_paragraph) if expected else None;width(699)
+                data["compact_has_editor"]=bool(find("Confirmed transcript"))
+                assert data["compact_has_editor"]==expected
+                image_of(hwnd).save(out/"reading-699.png")
+                if expected:
+                    tp=wait(lambda:find("Confirmed transcript")).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
+                    assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
+                    assert wait(top_paragraph)==anchor
+                    width(700);wait(lambda:find("Reading view"))
+                    assert wait(top_paragraph)==anchor
+                    assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
+                    Path(tmp,"tail").touch();wait(lambda:find("Stopped"))
+                    assert tp.DocumentRange.GetText(-1).endswith("Buffered final.")
+                    assert tp.GetSelection().GetElement(0).GetText(-1)=="255. Palabras de prueba."
+                    data["primary_reading"]="selection persisted through 700/699/700 and an appended final"
+                    data["visible_anchor"]=anchor
+                return
             if copying:
                 wait(lambda:find("Copy latest paragraph 2"))
                 def at(el):
                     box=el.CurrentBoundingRectangle
                     x,y=gui.ScreenToClient(hwnd,((box.left+box.right)//2,(box.top+box.bottom)//2))
                     return (x&65535)|((y&65535)<<16)
-                if scenario=="reader-tail":
-                    find("Settings").SetFocus();key(W.VK_RETURN)
-                    wait(lambda:find("Open accessible transcript")).SetFocus();key(W.VK_RETURN)
-                    def native():
-                        hits=[]
-                        gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
-                        return hits[0] if hits else None
-                    h=wait(native);ed=gui.GetDlgItem(h,101)
-                    tp=uia.ElementFromHandle(ed).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
-                    tp.DocumentRange.FindText("tren",False,False).Select()
-                    Path(tmp,"append").touch()
-                    wait(lambda:"Doors opening." in tp.DocumentRange.GetText(-1))
-                    assert tp.GetSelection().GetElement(0).GetText(-1)=="tren" and tp.GetVisibleRanges().Length
-                    gui.PostMessage(ed,W.WM_KEYDOWN,W.VK_ESCAPE,1);wait(lambda:not gui.IsWindow(h))
-                    data["native_reader"]="keyboard open; range selection and visible ranges retained across appended final; Escape closed"
-                    return
                 first="El tren llegó.";second="Next stop: Central."
                 def move(x,y):gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,(x&65535)|((y&65535)<<16))
                 move(*editor_point(24,12));button_a=wait(lambda:find("Copy paragraph 1"))
                 bbutton=find("Copy latest paragraph 2")
+                old_invoke=bbutton.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern)
                 button_a.SetFocus();invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: "+second))
                 bbutton.SetFocus();invoke("Copy paragraph 1");wait(lambda:find("Test buffer: "+first))
                 # F6 injects a GPUI ctrl-c event only in this sink-only fixture.
@@ -137,9 +394,24 @@ def verify(exe, out, desktop):
                 gui.PostMessage(hwnd,W.WM_MOUSEMOVE,0,bpos);gui.PostMessage(hwnd,W.WM_LBUTTONDOWN,W.MK_LBUTTON,bpos)
                 time.sleep(.15)
                 if scenario=="copy-clear":
-                    invoke("Clear");Path(tmp,"append").touch();wait(lambda:find("Stopped"))
+                    invoke("Clear");wait(lambda:not find("Copy latest paragraph 2"))
+                    def sink():
+                        nodes=root.FindAll(4,uia.CreateTrueCondition())
+                        names=[nodes.GetElement(i).CurrentName or "" for i in range(nodes.Length)]
+                        return sorted(n for n in names if n.startswith("Test buffer:"))
+                    baseline=sink();assert baseline==[]
+                    Path(tmp,"append").touch();wait(lambda:find("Stopped") and find("Copy latest paragraph 2"))
+                    new_b=find("Copy latest paragraph 2")
+                    assert new_b and "Replacement B." in find("Confirmed transcript").GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
                     gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos);time.sleep(.12)
-                    assert not find("Copy latest paragraph 2") and not find("Test buffer: "+second)
+                    assert sink()==baseline
+                    try:
+                        old_invoke.Invoke()
+                    except comtypes.COMError as error:
+                        assert error.hresult in (-2147220991,-2147467259),error
+                    time.sleep(.15)
+                    assert sink()==baseline
+                    invoke("Copy latest paragraph 2");wait(lambda:find("Test buffer: Replacement B."))
                 else:
                     Path(tmp,"append").touch();wait(lambda:find("Stopped"))
                     gui.PostMessage(hwnd,W.WM_LBUTTONUP,0,bpos)
@@ -288,7 +560,7 @@ def verify(exe, out, desktop):
                 return
             if scenario in ("burst","high-water"):
                 high=scenario=="high-water"
-                wait(lambda:find("UI saturation stopped capture" if high else "Stopped"))
+                wait(lambda:find("Capture stopped at the buffer limit. Buffered audio was processed." if high else "Stopped"))
                 editor=wait(lambda:find("Confirmed transcript"))
                 text=editor.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
                 count=1200 if high else 400
@@ -318,7 +590,7 @@ def verify(exe, out, desktop):
                     invoke("Settings");invoke("Dictation");invoke("Disarm shortcut")
                 Path(tmp,"tail").touch()
                 if scenario=="arm-cancel":
-                    wait(lambda:find("Discard fragment"));invoke("Back")
+                    wait(lambda:find("Pending dictation"));invoke("Back")
                 else:wait(lambda:find("Stopped"))
                 expected=["false"] if scenario=="arm-off" else ["false","true"]
                 wait(lambda:log.read_text().splitlines()==expected)
@@ -413,21 +685,9 @@ def verify(exe, out, desktop):
                 gui.DestroyWindow(behind)
                 return
             if recovery:
-                wait(lambda:find("Stopped"))
-                invoke("Settings");invoke("Dictation")
-                invoke("Mode: Hold");wait(lambda:find("Mode: Toggle"))
-                invoke("Include phrase start: off");wait(lambda:find("Include phrase start: on"))
-                invoke("Shortcut sounds: on");wait(lambda:find("Shortcut sounds: off"))
-                assert not find("Arm shortcut").CurrentIsEnabled
-                invoke("Back");invoke("Review dictation (2)");invoke("Add to Transcript")
-                wait(lambda:find("Review dictation (1)"))
-                gui.PostMessage(hwnd,W.WM_CLOSE,0,0)
-                wait(lambda:find("Discard fragment"))
-                invoke("Discard fragment");invoke("Back")
-                text=wait(lambda:find("Confirmed transcript")).GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern).DocumentRange.GetText(-1)
-                assert text.count("First unsent fragment")==1 and "Second unsent fragment" not in text
-                data["recovery"]="A appended once; close kept B; user discarded B"
-                data["hotkey_test"]="No binding registered and no editor injection"
+                from recovery_fixture import verify as review_checks
+                wait(lambda:find("Stop") and not find("Stop").CurrentIsEnabled)
+                review_checks(scenario,tmp,out,hwnd,find,wait,invoke,key,mod,gui,W,image_of,data)
                 return
             if asr:
                 wait(lambda:find("Stopped"),65)
@@ -442,15 +702,10 @@ def verify(exe, out, desktop):
                 invoke("Choose source")
                 names=[f"PID {os.getpid()} · #{h:X} · Station replay" for h in twins]
                 wait(lambda:all(find(n) for n in names))
-                invoke("Next");wait(lambda:find("ZZ Bravo"))
-                assert not find(names[1])
-                find("Settings").SetFocus();key(W.VK_RETURN)
-                wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_ESCAPE);wait(lambda:find("ZZ Bravo"))
-                # The picker tree appears before its on_next_frame opener-focus restoration.
-                time.sleep(.15);key(W.VK_RETURN);wait(lambda:find("Window opacity"));time.sleep(.12);key(W.VK_RETURN);wait(lambda:find("ZZ Bravo"))
-                data["settings_returned_to_picker_page"]=True
-                invoke("Previous");wait(lambda:find(names[1]))
-                data["paging"]=True
+                assert find("ZZ Bravo") and not find("Settings") and not find("Back")
+                key(W.VK_ESCAPE);wait(lambda:find("Settings"))
+                time.sleep(.15);key(W.VK_RETURN);wait(lambda:find(names[1]))
+                data["modal_cancel_restored_opener"]=True
                 invoke(names[1]); wait(lambda:find(names[1]))
                 path=Path(tmp)/"StolasCaptions"/"shortcut-source.txt"
                 wait(path.is_file)
@@ -465,7 +720,7 @@ def verify(exe, out, desktop):
                 opener.GetCurrentPattern(mod.UIA_InvokePatternId).QueryInterface(mod.IUIAutomationInvokePattern).Invoke()
                 invoke("Refresh windows")
                 wait(lambda:find("Station replay") and not find(names[1]))
-                invoke("Back")
+                invoke("Close")
                 wait(lambda:find("Choose source"))
                 assert not find("Start").CurrentIsEnabled and saved[0]!="pc"
                 data["no_substitution"]=True
@@ -491,22 +746,7 @@ def verify(exe, out, desktop):
                 invoke("Copy paragraph 1")
                 wait(lambda:find("Test buffer: El tren llegó."))
                 data["copied_hover_icon"]=True
-                invoke("Settings");invoke("Open accessible transcript")
-                def reader_hwnd():
-                    hits=[]
-                    gui.EnumWindows(lambda h,_:hits.append(h) if win32process.GetWindowThreadProcessId(h)[1]==pid and gui.GetWindowText(h)=="Stolas Captions - Accessible transcript" else None,None)
-                    return hits[0] if hits else None
-                reader=wait(reader_hwnd); edit=gui.GetDlgItem(reader,101)
-                native=uia.ElementFromHandle(edit)
-                np=native.GetCurrentPattern(mod.UIA_TextPatternId).QueryInterface(mod.IUIAutomationTextPattern)
-                rng=np.DocumentRange.FindText("Central",False,False)
-                assert rng
-                rng.Select()
-                wait(lambda:np.GetSelection().GetElement(0).GetText(-1)=="Central")
-                data["native_visible_ranges"]=np.GetVisibleRanges().Length
-                assert data["native_visible_ranges"]>0
-                gui.PostMessage(edit,W.WM_KEYDOWN,W.VK_ESCAPE,1)
-                wait(lambda:not gui.IsWindow(reader));data["native_reader_reversible"]=True
+                invoke("Settings")
                 slider=wait(lambda:find("Window opacity")).GetCurrentPattern(mod.UIA_RangeValuePatternId).QueryInterface(mod.IUIAutomationRangeValuePattern)
                 slider.SetValue(85);wait(lambda:(Path(tmp)/"StolasCaptions"/"main-opacity.txt").is_file())
                 assert (Path(tmp)/"StolasCaptions"/"main-opacity.txt").read_text().strip()=="85"
@@ -620,10 +860,10 @@ def verify(exe, out, desktop):
             x,y=editor_point(24,16)
             area=(x,y,x+350,y+70)
             before_image=image_of(hwnd).crop(area)
-            latest=wait(lambda:find("Copy latest paragraph 302"))
+            latest=wait(lambda:find("Copy latest"))
             rect=latest.CurrentBoundingRectangle
             assert rect.right-rect.left>=32 and rect.bottom-rect.top>=32
-            invoke("Copy latest paragraph 302"); wait(lambda:find("Test buffer: 299. "+"Palabras de prueba. "*13))
+            invoke("Copy latest"); wait(lambda:find("Test buffer: 299. "+"Palabras de prueba. "*13))
             assert selection()=="255. Palabras de prueba."
             # The fixture sink's visible receipt can change overall layout. Set the
             # viewport baseline after that fixture-only feedback has appeared.
@@ -655,7 +895,11 @@ def verify(exe, out, desktop):
             assert not text.DocumentRange.GetText(-1)
             data["clear_after_stop"]=True
         finally:
-            win32job.TerminateJobObject(job,0);job.Close()
+            win32job.TerminateJobObject(job,0)
+            if "proc" in locals():
+                import win32event
+                assert win32event.WaitForSingleObject(proc,5000)==0
+            job.Close()
             (out/"transcript-evidence.json").write_text(json.dumps(data,indent=2),encoding="utf-8")
 
 if __name__=="__main__":

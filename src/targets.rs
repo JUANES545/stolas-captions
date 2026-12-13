@@ -152,6 +152,9 @@ fn process(pid: u32) -> Result<(OwnedHandle, u64)> {
 }
 
 impl Target {
+    pub fn title(&self) -> &str {
+        &self.title
+    }
     pub fn same_window(&self, other: &Self) -> bool {
         (self.pid, self.created, self.window) == (other.pid, other.created, other.window)
     }

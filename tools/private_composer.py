@@ -53,6 +53,8 @@ e.oninput=report;</script>"""
         if case in ("password","readonly"):
             kind = "type=password" if case == "password" else "type=text readonly"
             html=f'<!doctype html><title>Stolas isolated composer</title><input {kind} autofocus aria-label="Synthetic composer">'
+        elif case == "other-editor":
+            html=html.replace("<button>Send",'<input aria-label="Other editor" value="Keep C"><button>Send')
         elif case == "live-toggle":
             html=html.replace('e.oninput=report;',"""let taps=0,down=false;
 function state(){out.setAttribute('aria-label', submitted?'Unexpected submit':`DOM ${down?'down':taps}: ${e.textContent.replaceAll('\\u00a0',' ')}`)}

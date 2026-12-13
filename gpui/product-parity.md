@@ -1,5 +1,7 @@
 # Product parity audit
 
+Historical preview audit. In 0.18.2 the separate reader was removed; see the [current reading contract](input-accessibility.md#current-product-0182).
+
 Reference: NWG `bb5c68f`, `docs/design/settings-ui.md`, private home/settings photographs. Starting point: GPUI `a2b091b`, not a new product identity.
 
 | Workflow | NWG 0.18 | GPUI preview.1 before changes |

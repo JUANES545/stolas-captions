@@ -24,9 +24,10 @@ try {
             finally { $voice.SetOutputToNull(); $stream.Dispose() }
         }
     } finally { $voice.Dispose() }
-    cargo build -p stolas-captions-nwg --release --locked
-    if ($LASTEXITCODE) { throw 'Legacy UI fixture build failed.' }
-    python tools\private_ui.py "$PWD\target\release\StolasCaptionsLegacy.exe" "$env:STOLAS_DEMO_DIR\station"
+    & .\experiments\gpui-pilot\Build-Pilot.ps1 -Transcript -Fixtures
+    $env:PICKER_SCENE = '1'
+    $env:PICKER_COUNT = '3'
+    python -B gpui\private_picker.py "$PWD\.ai-refs\probe\target\debug\StolasCaptions.exe" "$env:STOLAS_DEMO_DIR\station"
     if ($LASTEXITCODE) { throw 'Private source picker capture failed.' }
     cargo test -p stolas-captions-nwg --release --locked --test local_translation -- --ignored --exact synthetic_speech_and_latest_revision
     if ($LASTEXITCODE) { throw 'Offline speech/translation verification failed.' }

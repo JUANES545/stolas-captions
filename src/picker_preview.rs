@@ -9,7 +9,17 @@ pub(crate) struct Thumbnail(isize);
 impl Drop for Thumbnail {
     fn drop(&mut self) {
         unsafe {
-            DwmUnregisterThumbnail(self.0);
+            let _result = DwmUnregisterThumbnail(self.0);
+            #[cfg(feature = "fixtures")]
+            if let Some(path) = std::env::var_os("STOLAS_FIXTURE_DWM") {
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(std::path::Path::new(&path).with_extension("released"))
+                    .expect("private thumbnail receipt");
+                writeln!(file, "{_result}").expect("private thumbnail release");
+            }
         }
     }
 }

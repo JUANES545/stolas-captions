@@ -44,6 +44,8 @@ pub struct Appearance {
     pub translating: bool,
     pub english: bool,
     pub above: bool,
+    pending: Option<u64>,
+    pub translated: bool,
     latest: Option<(Language, String)>,
     confirmed: Option<(Language, String)>,
     wake: async_channel::Sender<()>,
@@ -61,6 +63,8 @@ impl Appearance {
             translating: false,
             english: false,
             above: false,
+            pending: None,
+            translated: false,
             latest: None,
             confirmed: None,
             wake,
@@ -84,6 +88,8 @@ impl Appearance {
         Ok(())
     }
     pub fn clear(&mut self) {
+        self.pending = None;
+        self.translated = false;
         self.worker.take();
         self.latest = None;
         self.confirmed = None;
@@ -115,6 +121,8 @@ impl Appearance {
         self.submit(revision)
     }
     fn submit(&mut self, rev: u64) -> Result<()> {
+        self.pending = None;
+        self.translated = false;
         if !self.translating {
             return Ok(());
         }
@@ -145,25 +153,52 @@ impl Appearance {
             self.worker = Some((
                 pair,
                 Worker::new(path, pair, move || {
+                    #[cfg(feature = "fixtures")]
+                    if std::env::args().any(|a| a == "--fixture")
+                        && let Some(file)=std::env::var_os("STOLAS_FIXTURE_DELAY_TRANSLATION_NOTICE") {
+                        std::fs::write(file,b"queued").expect("private worker receipt");
+                        return;
+                    }
                     let _ = wake.try_send(());
                 })?,
             ));
         }
         self.worker.as_ref().unwrap().1.submit(rev, text);
+        self.pending = Some(rev);
         Ok(())
     }
     pub fn receive(&mut self) -> Result<()> {
         if let Some((_, w)) = &self.worker {
             while let Ok((rev, result)) = w.results.try_recv() {
-                self.strip.apply_translation(rev, &result?);
+                // A failed worker exits even when its last job is no longer visible.
+                let text = result?;
+                if self.pending == Some(rev) {
+                    self.translated = self.strip.apply_translation(rev, &text);
+                    self.pending = None;
+                }
             }
         }
         Ok(())
     }
     pub fn disable_after_error(&mut self) {
+        self.pending = None;
+        self.translated = false;
         self.translating = false;
         self.worker.take();
         self.position();
+    }
+    pub fn translation_label(&self) -> &'static str {
+        if !self.translating {
+            "Translation: off"
+        } else if self.translated {
+            "Translation: active"
+        } else if self.pending.is_some() {
+            "Translating…"
+        } else if self.latest.as_ref().or(self.confirmed.as_ref()).is_some() {
+            "Translation: same language"
+        } else {
+            "Translation: waiting for text"
+        }
     }
     pub fn style(&mut self, change: impl FnOnce(&mut CaptionStyle)) -> Result<()> {
         let mut next = self.style;
