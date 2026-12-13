@@ -7,7 +7,7 @@ Keep the original words above your windows, add a translation underneath, or pre
 <a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.18.3/StolasCaptions-0.18.3-Setup.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
 <a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.3"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
 
-[![Watch the 42-second Stolas Captions demo](docs/media/stolas-captions-poster.jpg)](docs/media/stolas-captions-demo.mp4)
+https://github.com/user-attachments/assets/7ee29ff4-21c6-4d9a-bad0-918efca841d9
 
 ## Get captions
 
