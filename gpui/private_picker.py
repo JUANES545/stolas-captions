@@ -37,7 +37,13 @@ def verify(exe,out,desktop):
     cls=gui.WNDCLASS();cls.lpszClassName="PickerSynthetic";cls.hbrBackground=brush
     cls.hInstance=win32api.GetModuleHandle(None)
     def paint(h,msg,wp,lp):
-        if not scene or msg not in (W.WM_PAINT,W.WM_PRINTCLIENT):return gui.DefWindowProc(h,msg,wp,lp)
+        if msg not in (W.WM_PAINT,W.WM_PRINTCLIENT):return gui.DefWindowProc(h,msg,wp,lp)
+        if not scene:
+            dc,ps=gui.BeginPaint(h) if msg==W.WM_PAINT else (wp,None)
+            try:gui.FillRect(dc,gui.GetClientRect(h),brush)
+            finally:
+                if ps is not None:gui.EndPaint(h,ps)
+            return 0
         from PIL import Image,ImageDraw,ImageFont,ImageWin
         i=names_scene.index(gui.GetWindowText(h));im=Image.new("RGB",(640,360),["#0c3040","#fff7dc","#e6efee"][i]);d=ImageDraw.Draw(im)
         font=lambda n:ImageFont.truetype("segoeui.ttf",n)
@@ -74,7 +80,7 @@ def verify(exe,out,desktop):
                 gui.ShowWindow(h,W.SW_SHOWNOACTIVATE);gui.UpdateWindow(h);src.append(h)
             if src and not scene:
                 # The test signal must actually be painted in its source.
-                assert image_of(src[0]).getpixel((150,90))==marker
+                wait(lambda:image_of(src[0]).getpixel((150,90))==marker)
             env=dict(os.environ,LOCALAPPDATA=tmp,APPDATA=tmp,STOLAS_FIXTURE_DWM=str(out/"dwm.txt"),STOLAS_FIXTURE_PANIC=str(out/"panic.txt"))
             profile=Path(tmp)/"StolasCaptions";profile.mkdir()
             if "PICKER_OPACITY" in os.environ:(profile/"main-opacity.txt").write_text("70")

@@ -67,6 +67,7 @@ impl Transcript {
     }
 
     fn refresh_picker(&mut self) {
+        self.check_source();
         self.release_previews();
         self.picker_epoch += 1;
         self.picker_error = None;
@@ -80,6 +81,7 @@ impl Transcript {
     }
 
     pub(super) fn finish_picker(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.check_source();
         self.release_previews();
         self.choices.clear();
         self.picker_epoch += 1;
@@ -87,7 +89,13 @@ impl Transcript {
         if self.page == Page::Sources {
             self.page = Page::Read;
         }
-        let focus = self.source_focus.clone();
+        let focus = if self.receiver.is_some() && !self.stopping {
+            self.stop_focus.clone()
+        } else if self.receiver.is_some() {
+            self.nav_focus.clone()
+        } else {
+            self.source_focus.clone()
+        };
         w.on_next_frame(move |w, cx| focus.focus(w, cx));
         cx.notify();
     }
@@ -276,7 +284,7 @@ impl Transcript {
                         .h(px(preview_h + 34.))
                         .p_1()
                         .accessibility_label(name)
-                        .aria_selected(selected)
+                        .when(selected, |b| b.tooltip("Current audio source"))
                         .child(surface)
                         .disabled(active)
                         .on_click(cx.listener(move |s, _, w, cx| {
@@ -305,7 +313,11 @@ impl Transcript {
                             "Entire PC audio"
                         })
                         .accessibility_label("Entire PC audio")
-                        .aria_selected(pc)
+                        .tooltip(if pc {
+                            "Current audio source. All apps, including notifications."
+                        } else {
+                            "All apps, including notifications."
+                        })
                         .disabled(active)
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.choose(AudioSource::EntirePc, epoch, w, cx)

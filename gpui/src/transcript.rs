@@ -58,10 +58,10 @@ pub struct Transcript {
     narrow: bool,
     reading_group: FocusHandle,
     zoom: i8,
-    settings_from: Page,
     nav_focus: FocusHandle,
     back_focus: FocusHandle,
     source_focus: FocusHandle,
+    stop_focus: FocusHandle,
     read_focus: FocusHandle,
     dict_focus: FocusHandle,
     review_focus: FocusHandle,
@@ -140,7 +140,6 @@ impl Transcript {
             Page::Color(_) => Page::Style,
             Page::Style | Page::Dictation => Page::Settings,
             Page::Recovery => self.review_from,
-            Page::Settings => self.settings_from,
             _ => Page::Read,
         };
 
@@ -532,10 +531,10 @@ impl Transcript {
             reading_group: cx.focus_handle(),
             backend: "English / Spanish · Local".into(),
             zoom: 0,
-            settings_from: Page::Read,
             nav_focus: cx.focus_handle(),
             back_focus: cx.focus_handle(),
             source_focus: cx.focus_handle(),
+            stop_focus: cx.focus_handle(),
             read_focus: cx.focus_handle(),
             dict_focus: cx.focus_handle(),
             review_focus: cx.focus_handle(),
@@ -1680,6 +1679,7 @@ impl Transcript {
                     )
                     .child(
                         Button::new("stop")
+                            .track_focus(&self.stop_focus)
                             .icon(gpui_kit::assets::IconName::Square)
                             .label("Stop")
                             .disabled(!active || self.stopping)
@@ -2136,7 +2136,6 @@ impl Render for Transcript {
                 .track_focus(&self.nav_focus)
                 .on_click(cx.listener(|s, _, w, cx| {
                     if s.page != Page::Read { return; }
-                    s.settings_from = Page::Read;
                     s.page = Page::Settings;
                     let f = s.back_focus.clone();
                     w.on_next_frame(move |w, cx| f.focus(w, cx));
