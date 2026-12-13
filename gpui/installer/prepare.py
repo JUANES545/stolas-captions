@@ -55,7 +55,7 @@ def main():
     if args.compile:
         compiler=Path(os.environ["LOCALAPPDATA"])/"Programs/Inno Setup 6/ISCC.exe"
         out=root/"dist";out.mkdir(exist_ok=True)
-        artifact=out/"StolasCaptions-0.18.2-Setup.exe"
+        artifact=out/"StolasCaptions-0.18.3-Setup.exe"
         if artifact.exists():raise FileExistsError(artifact)
         subprocess.run([compiler,"/Q",f"/DProductExeHash={checks['StolasCaptions.exe']}",f"/DFileManifest={listing}",f"/DOutputPath={build}",here/"StolasCaptions.iss"],check=True)
         (build/artifact.name).rename(artifact)

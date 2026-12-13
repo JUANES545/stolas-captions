@@ -43,7 +43,8 @@ begin
     ((Version='0.18.0') and ((H='22965d54b2d672509dad0bd27fe547f03ab79ca125ebabef56cd6389adf343d7') or
       (H='0d041f8bf98245b1c02e43cdbe3587288bdfef6955ffec73e3c80ad85638c0f2'))) or
     ((Version='0.18.1') and (H='2915f6a270106373aaac6726465c56ff4941e1dc481b4fcd72a90479fd3dd737')) or
-    ((Version='0.18.2') and (H=Lowercase('{#ProductExeHash}')));
+    ((Version='0.18.2') and (H='1e02c034809581d77da89eafcced7da63164f46d9f8f4e0d5c1aab1a6428a154')) or
+    ((Version='0.18.3') and (H=Lowercase('{#ProductExeHash}')));
 end;
 
 function PreviewDir: String;

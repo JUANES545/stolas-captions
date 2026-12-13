@@ -5,6 +5,7 @@ use crate::{
     targets::{self, AudioSource},
 };
 use gpui_kit::{
+    prelude::FluentBuilder,
     component::{
         ActiveTheme, Disableable,
         button::{Button, ButtonVariants},
@@ -27,6 +28,7 @@ const MAILBOX_FULL: &str = "Transcript updates backed up. Capture stopped after 
 mod dictation;
 mod mailbox;
 mod record_key;
+mod picker;
 mod recovery;
 mod transport;
 use transport::Transport;
@@ -88,6 +90,9 @@ pub struct Transcript {
     page: Page,
     choices: Vec<targets::Target>,
     picker_page: usize,
+    picker_epoch: u64,
+    picker_timer: Option<Task<()>>,
+    picker_error: Option<String>,
     thumbnails: Vec<std::rc::Rc<std::cell::RefCell<crate::previews::Slot>>>,
     source: Option<AudioSource>,
     spoken: Arc<Mutex<Spoken>>,
@@ -137,9 +142,7 @@ impl Transcript {
             Page::Settings => self.settings_from,
             _ => Page::Read,
         };
-        if self.page == Page::Sources {
-            self.refresh();
-        }
+
         let focus = match from {
             Page::Sources => &self.source_focus,
             Page::Recovery if matches!(self.page, Page::Read | Page::Settings)
@@ -165,6 +168,7 @@ impl Transcript {
             .label(label)
             .disabled(!enabled)
             .on_click(cx.listener(move |s, _, w, cx| {
+                if s.page == Page::Sources { return; }
                 if let Err(e) = f(s, w, cx) {
                     s.status = format!("{e:#}");
                 }
@@ -562,6 +566,9 @@ impl Transcript {
             page: Page::Read,
             choices: vec![],
             picker_page: 0,
+            picker_epoch: 0,
+            picker_timer: None,
+            picker_error: None,
             thumbnails: vec![],
             source: None,
             spoken: Default::default(),
@@ -755,6 +762,7 @@ impl Transcript {
         self.start_mode(false, window, cx);
     }
     fn start_mode(&mut self, dedicated: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Sources && !dedicated { return; }
         if self.receiver.is_some() || (!self.fixture && self.source.is_none()) {
             return;
         }
@@ -1278,41 +1286,6 @@ impl Transcript {
             }
         }
     }
-    fn refresh(&mut self) {
-        self.thumbnails.clear();
-        self.check_source();
-        match targets::list() {
-            Ok(items) => self.choices = items,
-            Err(error) => {
-                self.choices.clear();
-                self.status = format!("{error:#}");
-            }
-        }
-        self.picker_page = self
-            .picker_page
-            .min(self.choices.len().saturating_sub(1) / 3);
-    }
-    fn choose(&mut self, source: AudioSource, cx: &mut Context<Self>) {
-        if self.receiver.is_some() || self.page != Page::Sources {
-            return;
-        }
-        if !source.window_present() {
-            self.refresh();
-            self.status = "Window closed. Choose a source.".into();
-        } else if let Err(e) = crate::preferences::save_source(&source) {
-            self.status = format!("Could not save source: {e}");
-        } else {
-            self.source = Some(source);
-            if let Some(d) = &self.dictation {
-                d.source.select(self.source.clone());
-            }
-            self.page = Page::Read;
-            self.status.clear();
-            self.transport = Transport::Idle;
-            self.arm_for_source();
-        }
-        cx.notify();
-    }
     fn arm_for_source(&mut self) {
         let inhibit = std::env::args().any(|a| a == "--no-shortcut");
         #[cfg(feature = "fixtures")]
@@ -1673,12 +1646,7 @@ impl Transcript {
                         None => "Choose source".into(),
                     })
                     .disabled(active)
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.picker_page = 0;
-                        s.refresh();
-                        s.page = Page::Sources;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|s, _, w, cx| s.open_picker(w,cx))),
             )
             .child(
                 div()
@@ -2110,7 +2078,7 @@ impl Render for Transcript {
         }));
         let title = match self.page {
             Page::Read => "Transcript",
-            Page::Sources => "Audio source",
+            Page::Sources => "Transcript",
             Page::Settings => "Settings",
             Page::Style => "Subtitle style",
             Page::Color(true) => "Outline color",
@@ -2150,21 +2118,7 @@ impl Render for Transcript {
             !self.opening,
             |s, w, cx| s.show_strip(w, cx),
         ));
-        if self.page == Page::Sources {
-            actions = actions.child(
-                Button::new("picker-settings")
-                    .label("Settings")
-                    .track_focus(&self.nav_focus)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.settings_from = Page::Sources;
-                        s.page = Page::Settings;
-                        let f = s.back_focus.clone();
-                        w.on_next_frame(move |w, cx| f.focus(w, cx));
-                        cx.notify();
-                    })),
-            );
-        }
-        actions = actions.child(if self.page != Page::Read {
+        actions = actions.child(if !matches!(self.page, Page::Read | Page::Sources) {
             Button::new("back")
                 .label("Back")
                 .track_focus(&self.back_focus)
@@ -2174,6 +2128,7 @@ impl Render for Transcript {
                 .label("Settings")
                 .track_focus(&self.nav_focus)
                 .on_click(cx.listener(|s, _, w, cx| {
+                    if s.page != Page::Read { return; }
                     s.settings_from = Page::Read;
                     s.page = Page::Settings;
                     let f = s.back_focus.clone();
@@ -2193,7 +2148,7 @@ impl Render for Transcript {
                 .child(title),
         );
         let mut heading = Some(heading);
-        if self.page != Page::Read {
+        if !matches!(self.page, Page::Read | Page::Sources) {
             root = root.child(heading.take().unwrap());
         }
         if let Some(e) = &self.font_error {
@@ -2201,7 +2156,7 @@ impl Render for Transcript {
         }
         let status = self.status.clone();
         match self.page {
-            Page::Read => {
+            Page::Read | Page::Sources => {
                 root = self.home_view(
                     root,
                     heading.take().unwrap(),
@@ -2211,91 +2166,6 @@ impl Render for Transcript {
                     window,
                     cx,
                 );
-            }
-            Page::Sources => {
-                #[cfg(feature = "fixtures")]
-                if self.fixture && std::env::var("STOLAS_FIXTURE_VIEW").as_deref()==Ok("source-race") {
-                    root=root.child(Self::action(cx,"race-start","Start synthetic dictation",!active,|s,w,cx| {
-                        s.start_mode(true,w,cx);Ok(())
-                    })).child(Self::action(cx,"race-stale","Dispatch stale selection",active,|s,_,cx|{
-                        s.choose(AudioSource::EntirePc,cx);Ok(())
-                    }));
-                }
-                root=root.child("Choose one window and its child processes, or all apps including notifications.");
-                root =
-                    root.child(Button::new("refresh").label("Refresh windows").on_click(
-                        cx.listener(|s, _, _, cx| {
-                            s.refresh();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        Button::new("pc")
-                            .disabled(active)
-                            .label("Entire PC audio")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.choose(AudioSource::EntirePc, cx);
-                            })),
-                    );
-                let pages = self.choices.len().div_ceil(3).max(1);
-                let mut list = div().id("windows").flex_1().overflow_y_scroll();
-                self.thumbnails.resize_with(3, Default::default);
-                for (i, t) in self
-                    .choices
-                    .iter()
-                    .skip(3 * self.picker_page)
-                    .take(3)
-                    .cloned()
-                    .enumerate()
-                {
-                    list = list.child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .items_center()
-                            .child(crate::previews::card(t.clone(), self.thumbnails[i].clone()))
-                            .child(
-                                Button::new(("source", t.hwnd() as usize))
-                                    .disabled(active)
-                                    .label(t.to_string())
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        let source = AudioSource::Window(t.clone());
-                                        s.choose(source, cx);
-                                    })),
-                            ),
-                    );
-                }
-                root = root.child(list);
-                if pages > 1 {
-                    root = root.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                Button::new("previous")
-                                    .label("Previous")
-                                    .disabled(self.picker_page == 0)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.picker_page = s.picker_page.saturating_sub(1);
-                                        s.thumbnails.clear();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(format!("Page {} of {pages}", self.picker_page + 1))
-                            .child(
-                                Button::new("next")
-                                    .label("Next")
-                                    .disabled(self.picker_page + 1 >= pages)
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.picker_page = (s.picker_page + 1)
-                                            .min(s.choices.len().saturating_sub(1) / 3);
-                                        s.thumbnails.clear();
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
-                }
             }
             Page::Dictation => {
                 root = root.child(self.dict_controls(cx));
@@ -2519,7 +2389,7 @@ impl Render for Transcript {
                 root = self.settings_view(root, cx);
             }
         }
-        if self.page != Page::Read {
+        if !matches!(self.page, Page::Read | Page::Sources) {
             let label = self.transport.label(self.source.is_some() || self.fixture);
             root = root.child(
                 div()
@@ -2593,6 +2463,10 @@ impl Render for Transcript {
                     .child(text),
             );
         }
-        root
+        let modal = self.page == Page::Sources;
+        div().id(if modal { "background-inert" } else { "main-content" }).size_full()
+            .role(accesskit::Role::Group)
+            .when(modal, |el| el.a11y_synthetic_children(|b| b.parent_node().set_hidden()))
+            .child(root)
     }
 }

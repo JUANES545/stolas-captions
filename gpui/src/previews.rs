@@ -12,7 +12,7 @@ use windows_sys::Win32::{
 
 #[derive(Default)]
 pub struct Slot {
-    key: Option<([i32; 4], (i32, i32))>,
+    key: Option<(usize, [i32; 4], (i32, i32))>,
     thumbnail: Option<Thumbnail>,
 }
 
@@ -52,12 +52,19 @@ pub fn card(target: Target, slot: Rc<RefCell<Slot>>) -> impl IntoElement {
                 point(b.right()),
                 point(b.bottom()),
             ];
-            let shape = allowed.then(|| picker_preview::shape(&target)).flatten();
+            let mask = window.content_mask().bounds;
+            let contained = b.left() >= mask.left()
+                && b.top() >= mask.top()
+                && b.right() <= mask.right()
+                && b.bottom() <= mask.bottom();
+            let shape = (allowed && contained)
+                .then(|| picker_preview::shape(&target))
+                .flatten();
             if target.open().is_err() || shape.is_none() {
                 *slot = Slot::default();
                 return;
             }
-            let key = shape.map(|s| (rect, s));
+            let key = shape.map(|s| (target.hwnd() as usize, rect, s));
             if slot.key != key {
                 slot.thumbnail.take();
                 let [left, top, right, bottom] = rect;
@@ -94,7 +101,7 @@ pub fn card(target: Target, slot: Rc<RefCell<Slot>>) -> impl IntoElement {
             }
         },
     )
-    .w(px(100.))
-    .h(px(48.))
-    .flex_shrink_0()
+    .absolute()
+    .inset_0()
+    .size_full()
 }
