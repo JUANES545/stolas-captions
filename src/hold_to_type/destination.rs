@@ -365,6 +365,10 @@ fn stamp(parts: &(String, String)) -> u64 {
     parts.hash(&mut h);
     h.finish()
 }
+fn matches_paste(observed: &(String, String), prefix: &str, suffix: &str, blank: bool) -> bool {
+    let same = |a: &str, b: &str| a == b || a.replace('\u{a0}', " ") == b.replace('\u{a0}', " ");
+    same(&observed.0, prefix) && (same(&observed.1, suffix) || (blank && observed.1.is_empty()))
+}
 fn native_stamp(hwnd: HWND) -> Result<u64> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let length = send(hwnd, WM_GETTEXTLENGTH, 0, 0)?;
@@ -544,6 +548,9 @@ impl Destination {
             self.verify(uia)
         };
         check()?;
+        if let Some(el) = &self.web {
+            return self.paste_once(uia, el, text, valid);
+        }
         if class(self.focus.field).starts_with("richedit") {
             let mut composition = self
                 .prepared
@@ -555,6 +562,120 @@ impl Destination {
             })
         } else {
             self.write_text(uia, text, &receipt, &valid, check)
+        }
+    }
+
+    fn paste_once(
+        &self,
+        uia: &IUIAutomation,
+        el: &IUIAutomationElement,
+        text: &str,
+        valid: impl Fn() -> bool,
+    ) -> Result<()> {
+        use super::paste_clipboard::Transaction;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+        ensure!(
+            !text.is_empty() && !text.chars().any(char::is_control),
+            "Cannot paste control characters."
+        );
+        let keys_clear = || {
+            [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, b'V' as u16]
+                .iter()
+                .all(|vk| unsafe { GetAsyncKeyState(i32::from(*vk)) >= 0 })
+        };
+        let ready = || -> Result<()> {
+            ensure!(valid(), "Focus changed. Paste cancelled.");
+            send(self.focus.top, WM_NULL, 0, 0)?;
+            self.verify_draft(uia)?;
+            ensure!(keys_clear(), "Release the keys before pasting.");
+            Ok(())
+        };
+        ready()?;
+        let (mut prefix, suffix) = unsafe { editor_parts(uia, el) }?;
+        ensure!(
+            stamp(&(prefix.clone(), suffix.clone())) == self.expected.get(),
+            "Editor changed. Paste cancelled."
+        );
+        ensure!(
+            prefix.encode_utf16().count() + text.encode_utf16().count() < 32769,
+            "Paragraph is too large to confirm in this editor."
+        );
+        let blank = prefix.is_empty() && matches!(suffix.as_str(), "\n" | "\r\n");
+        prefix.push_str(text);
+        let clipboard = Transaction::begin(text)?;
+        let dispatch = (|| -> Result<()> {
+            ready()?;
+            ensure!(clipboard.current()?, "Clipboard changed. Paste cancelled.");
+            ensure!(
+                keys_clear() && valid() && Focus::current()? == self.focus,
+                "Focus or keyboard state changed. Paste cancelled."
+            );
+            let key = |vk, flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        dwFlags: flags,
+                        ..Default::default()
+                    },
+                },
+            };
+            let chord = [
+                key(VK_LCONTROL, 0),
+                key(b'V' as u16, 0),
+                key(b'V' as u16, KEYEVENTF_KEYUP),
+                key(VK_LCONTROL, KEYEVENTF_KEYUP),
+            ];
+            let sent = unsafe { SendInput(4, chord.as_ptr(), size_of::<INPUT>() as i32) };
+            let mut keys_released = true;
+            if (1..4).contains(&sent) {
+                // Release only keys pushed by this incomplete chord. Never send another key down.
+                let first = if sent == 2 { 2 } else { 3 };
+                keys_released = unsafe {
+                    SendInput(
+                        (4 - first) as u32,
+                        chord[first..].as_ptr(),
+                        size_of::<INPUT>() as i32,
+                    )
+                } == (4 - first) as u32;
+            }
+            ensure!(
+                sent >= 2,
+                "Windows did not accept the paste command. Release the keys; nothing was retried."
+            );
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                ensure!(
+                    valid(),
+                    "Focus changed after paste. Delivery is unconfirmed."
+                );
+                // A provider can briefly have no readable caret during a paste.
+                // Retry only the observation; a V key-down can never be replayed.
+                if self.verify(uia).is_ok()
+                    && let Ok(observed) = unsafe { editor_parts(uia, el) }
+                    && matches_paste(&observed, &prefix, &suffix, blank)
+                {
+                    self.expected.set(stamp(&observed));
+                    ensure!(
+                        keys_released,
+                        "Text was inserted, but Windows did not confirm key release."
+                    );
+                    return Ok(());
+                }
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "The editor did not confirm the whole paste. Nothing was retried."
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        })();
+        let restored = clipboard.finish();
+        match (dispatch, restored) {
+            (Err(e), Err(r)) => anyhow::bail!("{e} Clipboard restoration failed: {r}"),
+            (Ok(_), Err(r)) => {
+                Err(r.context("Text was inserted, but clipboard restoration failed."))
+            }
+            (result, Ok(())) => result,
         }
     }
 
@@ -610,12 +731,7 @@ impl Destination {
                 verify()?;
                 ensure!(valid(), "Shortcut cancelled during confirmation.");
                 let observed = unsafe { editor_parts(uia, el) }?;
-                let same = |a: &str, b: &str| {
-                    a == b || a.replace('\u{a0}', " ") == b.replace('\u{a0}', " ")
-                };
-                if same(&expected.0, &observed.0)
-                    && (same(&expected.1, &observed.1) || blank_paragraph && observed.1.is_empty())
-                {
+                if matches_paste(&observed, &expected.0, &expected.1, blank_paragraph) {
                     self.expected.set(stamp(&observed));
                     awaiting.set(Receipt::Confirmed);
                     break;
@@ -649,6 +765,34 @@ impl Destination {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn block_receipt_requires_the_original_surrounding_text_and_final_caret() {
+        let expected = "Before café";
+        assert!(matches_paste(
+            &("Before\u{a0}café".into(), " after".into()),
+            expected,
+            " after",
+            false
+        ));
+        assert!(!matches_paste(
+            &("café".into(), String::new()),
+            expected,
+            " after",
+            false
+        ));
+        assert!(!matches_paste(
+            &("Before ".into(), "café after".into()),
+            expected,
+            " after",
+            false
+        ));
+        assert!(matches_paste(
+            &("café".into(), String::new()),
+            "café",
+            "\r\n",
+            true
+        ));
+    }
     use windows_sys::Win32::UI::Controls::{EM_SETLIMITTEXT, EM_SETSEL};
 
     #[test]

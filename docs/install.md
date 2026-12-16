@@ -6,7 +6,11 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 
 **Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
 
-**Paste latest paragraph (0.18.4):** Focus a supported editable field with an empty selection, then press and release **Ctrl+Alt+V**. Stolas inserts the confirmed portion of the newest paragraph once. Later words, live drafts and recovered partial drafts are not inserted. The command does not start capture, change focus, press Enter or use the clipboard. No text is sent when Transcript is empty. If a target cannot confirm delivery, check its contents before retrying.
+**Paste latest paragraph (0.18.5):** Focus a supported editable field with an empty selection, then press and release **Ctrl+Alt+V** or your saved shortcut. Only the confirmed portion of the latest paragraph is inserted. Stolas does not start capture or press Enter. Native fields and F8 dictation keep their existing delivery paths.
+
+For Chromium/Electron fields, Stolas sends one normal **Ctrl+V** instead of typing individual characters. Keep the editor focused until the text appears: Windows cannot atomically lock the destination of a keyboard shortcut. Stolas checks the field and caret before dispatch and waits for the full insertion at the expected position before reporting success. It never retries a paste. A stalled editor can read the clipboard late; if delivery is unconfirmed, check the text before pressing the shortcut again.
+
+Only this browser command temporarily uses the clipboard. Stolas keeps supported formats in memory (plain text, HTML, RTF, PNG, DIB images and file lists), requests exclusion from Windows clipboard history and cloud sync, then restores the previous contents unless a new copy superseded them. A custom object, unsupported format, unreadable item or backup over 128 MiB cancels the command before replacement. If Windows refuses restoration or the clipboard remains locked, Stolas reports it. Third-party clipboard monitors are not controlled by the app.
 
 Under **Settings → Paste latest paragraph**, type a different binding (for example `F14`) and select **Save paste shortcut**. Save an empty field to turn it off. This setting is independent of the F8 dictation binding. If another application owns the combination, Stolas reports the conflict rather than taking it.
 

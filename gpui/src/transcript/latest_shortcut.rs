@@ -59,6 +59,10 @@ impl PasteShortcut {
     }
     fn register(&self, value: &str, dictation: &str) -> Result<Option<Listener>> {
         ensure!(
+            value.is_empty() || (value != "Ctrl+V" && latest::canonical(dictation)? != "Ctrl+V"),
+            "Leave Ctrl+V available for the editor's Paste command."
+        );
+        ensure!(
             value.is_empty() || value != latest::canonical(dictation)?,
             "Choose a different shortcut from dictation."
         );
@@ -90,6 +94,10 @@ impl PasteShortcut {
         }
     }
     pub fn reserved(&self, value: &str) -> Result<()> {
+        ensure!(
+            self.binding.is_empty() || latest::canonical(value)? != "Ctrl+V",
+            "Paste latest paragraph needs Ctrl+V available in the editor."
+        );
         ensure!(
             value.trim().is_empty() || latest::canonical(value)? != self.binding,
             "That shortcut is assigned to Paste latest paragraph."

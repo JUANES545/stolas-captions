@@ -26,7 +26,7 @@ def main():
         markers={"48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2":"one",
                  "fd1580b53e5bfa9b9bcd12f8d31b28c1c76d254b9f7b3e93a83cd0edef10312c":"two",
                  "ee07cdaa8c54c8959a5ddff19d3a9ca68d8e8ec4d555e498be569a767a5aca75":"three"}
-        legacy16,legacy17,official18,official181,official182,official183=(Path(a).resolve(strict=True) for a in sys.argv[1:])
+        legacy16,legacy17,official18,official181,official182,official183,official184=(Path(a).resolve(strict=True) for a in sys.argv[1:])
         for digest,word in markers.items():code=code.replace(digest,hashlib.sha256(word.encode()).hexdigest())
         # No production registry calls (including post-install and uninstall).
         for fn in ["RegKeyExists","RegQueryStringValue","RegQueryDWordValue","RegValueExists","RegWriteDWordValue","RegDeleteValue"]:
@@ -98,6 +98,9 @@ function InitializeSetup:Boolean;var V:AnsiString;begin
  Version:='0.18.3';Test('0.18.2 mislabeled as 0.18.3',False);
  if not FileCopy({q(official183)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('0.18.3 product fixture');
  Test('official 0.18.3 upgrade',True);
+ Version:='0.18.4';Test('0.18.3 mislabeled as 0.18.4',False);
+ if not FileCopy({q(official184)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('0.18.4 product fixture');
+ Test('official 0.18.4 upgrade',True);
  Corrupt:=True;Test('wrong registered directory',False);Corrupt:=False;Test('valid again',True);
  ForceDirectories({q(root/'StolasCaptions')});ForceDirectories({q(root/'WindowTranscriber')});ForceDirectories({q(root/'StolasCaptions-GPUI-preview')});
  SaveStringToFile({q(root/'StolasCaptions/hold-shortcut.txt')},'',False);

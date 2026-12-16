@@ -87,8 +87,17 @@ impl Listener {
                 let run = || -> Result<()> {
                     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
                     let _com = Com;
+                    use windows::{
+                        Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2},
+                        core::Interface,
+                    };
                     let uia: IUIAutomation =
-                        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+                        unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)? };
+                    let limits: IUIAutomation2 = uia.cast()?;
+                    unsafe {
+                        limits.SetConnectionTimeout(500)?;
+                        limits.SetTransactionTimeout(500)?;
+                    }
                     let _hooks = Hooks::focus()?;
                     binding.register()?;
                     ready.send(Ok(()))?;

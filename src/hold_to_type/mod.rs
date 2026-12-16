@@ -4,6 +4,7 @@ mod destination;
 pub(crate) mod indicator;
 pub(crate) mod latest;
 mod phrase_start;
+mod paste_clipboard;
 mod recovery;
 pub(crate) use recovery::{
     DRAFT_STOPPED, DRAFT_WRITTEN, FULL as RECOVERY_FULL, Kind as RecoveryKind, PARTIAL,
