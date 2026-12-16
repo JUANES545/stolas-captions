@@ -6,7 +6,7 @@ On Windows x64 with PowerShell 7, Python 3.11+, Git, Rust's `x86_64-pc-windows-g
 
 * `.\Build-ReleaseBinary.ps1`: `target\release\StolasCaptions.exe`.
 * `.\Build-Portable.ps1`: `portable-streaming\StolasCaptions.exe`, models, runtimes and notices.
-* `.\Build-Setup.ps1`: `dist\StolasCaptions-0.18.5-Setup.exe`.
+* `.\Build-Setup.ps1`: `dist\StolasCaptions-0.18.5-Setup-r2.exe` (revised installer, same application).
 
 The local 0.18.5 candidate uses a single clipboard paste for **Paste latest paragraph** in Chromium/Electron. This does not change F8 dictation. Use **Settings** to save its shortcut or disable it; `paste-latest-shortcut.txt` is an app-owned preference in the current user's `StolasCaptions` profile. A missing file selects `Ctrl+Alt+V`; an empty file disables the action. See [clipboard behavior and limits](../docs/install.md).
 

@@ -20,7 +20,7 @@ def main():
     here=Path(__file__).resolve().parent
     root=here.parents[1]
     runtime=args.runtime.resolve(strict=True)
-    exe=root/".ai-refs/probe/target/release/StolasCaptions.exe"
+    exe=root/"target/release/StolasCaptions.exe"
     if not exe.is_file():raise ValueError("Build Stolas Captions first")
     pinned=json.loads((here/"runtime-sha256.json").read_text())
     build=Path(tempfile.mkdtemp(prefix="stolas-setup-",dir=root/".ai-refs"))
@@ -55,9 +55,14 @@ def main():
     if args.compile:
         compiler=Path(os.environ["LOCALAPPDATA"])/"Programs/Inno Setup 6/ISCC.exe"
         out=root/"dist";out.mkdir(exist_ok=True)
-        artifact=out/"StolasCaptions-0.18.5-Setup.exe"
+        artifact=out/"StolasCaptions-0.18.5-Setup-r2.exe"
         if artifact.exists():raise FileExistsError(artifact)
-        subprocess.run([compiler,"/Q",f"/DProductExeHash={checks['StolasCaptions.exe']}",f"/DFileManifest={listing}",f"/DOutputPath={build}",here/"StolasCaptions.iss"],check=True)
+        probes=build/"managed-probes.iss"
+        probes.write_text("\n".join(
+            "  Result:=ReplacementError(Dir+'\\%s'); if Result<>0 then Exit;" % str(Path(name)).replace("'","''")
+            for name in sorted(sources) if name!="StolasCaptions.exe"
+        )+"\n",encoding="utf-8-sig")
+        subprocess.run([compiler,"/Q",f"/DProductExeHash={checks['StolasCaptions.exe']}",f"/DFileManifest={listing}",f"/DManagedProbes={probes}",f"/DOutputPath={build}",here/"StolasCaptions.iss"],check=True)
         (build/artifact.name).rename(artifact)
         print(artifact,artifact.stat().st_size,digest(artifact))
 if __name__=="__main__":main()

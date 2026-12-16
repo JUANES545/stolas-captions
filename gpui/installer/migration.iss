@@ -84,7 +84,7 @@ begin
   Result:=(A=$FFFFFFFF) and ((E=2) or (E=3));
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function ValidateExisting: String;
 var Dir, Alias: String; Present: Boolean;
 begin
   Result:='Cannot safely identify the existing Stolas installation. No files have been replaced.';
@@ -113,6 +113,51 @@ begin
   if not SafeDirectory(ExpandConstant('{localappdata}\StolasCaptions'),Present) then Exit;
   if Present then if not SafeTree(ExpandConstant('{localappdata}\StolasCaptions')) then Exit;
   Result:='';
+end;
+
+function ReplacementError(Path: String): Cardinal;
+var H:THandle; E:Cardinal;
+begin
+  Result:=0;
+  { OPEN_EXISTING with write access, share read/write/delete. No write or truncation. }
+  H:=OpenForAttributes(Path,$40000000,7,0,3,$200000,0);
+  E:=DLLGetLastError;
+  if H=THandle(-1) then begin
+    if (E<>2) and (E<>3) then Result:=E;
+  end else if not CloseFileHandle(H) then Result:=DLLGetLastError;
+end;
+
+function CheckManagedFiles(Dir: String): Cardinal;
+begin
+  Result:=ReplacementError(Dir+'\StolasCaptions.exe');
+  if Result<>0 then Exit;
+  if HasLegacyAlias then begin
+    Result:=ReplacementError(Dir+'\WindowTranscriber.exe');
+    if Result<>0 then Exit;
+  end;
+  #include ManagedProbes
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var E:Cardinal; Message:String;
+begin
+  repeat
+    Result:=ValidateExisting();
+    if Result<>'' then begin Log('Stolas preflight: installation identity or path check failed.'); Exit; end;
+    if not HasProduct then Exit;
+    E:=CheckManagedFiles(ProductDir(''));
+    if E=0 then begin Log('Stolas preflight: existing payload available for update.'); Exit; end;
+    Log(Format('Stolas preflight: existing payload cannot be opened for replacement (Win32 %d).',[E]));
+    if (E<>32) and (E<>33) then begin
+      Result:=Format('Cannot update an existing Stolas file (Windows error %d). No files have been replaced.',[E]);
+      Exit;
+    end;
+    Message:='Stolas Captions or one of its files is in use.'+#13#10+#13#10+
+      'Save any transcript you need, then close Stolas Captions yourself. Choose Retry when it is closed, or Cancel to stop the update. Setup will not close any application.';
+    Result:='Update stopped before replacing any files. You can exit Setup.';
+    if WizardSilent then Exit;
+    if SuppressibleMsgBox(Message,mbInformation,MB_RETRYCANCEL,IDCANCEL)<>IDRETRY then Exit;
+  until False;
 end;
 
 procedure ImportSettings(Source,Dest: String);
