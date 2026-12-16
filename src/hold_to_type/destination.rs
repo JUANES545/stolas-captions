@@ -532,6 +532,32 @@ impl Destination {
         self.insert_verified(fragment, uia, space, valid, || self.verify(uia))
     }
 
+    pub(super) fn insert_once(
+        &mut self,
+        uia: &IUIAutomation,
+        text: &str,
+        valid: impl Fn() -> bool,
+    ) -> Result<()> {
+        let receipt = Cell::new(Receipt::NotSent);
+        let check = || {
+            ensure!(valid(), "Focus changed or shortcut cancelled.");
+            self.verify(uia)
+        };
+        check()?;
+        if class(self.focus.field).starts_with("richedit") {
+            let mut composition = self
+                .prepared
+                .take()
+                .context("Cannot verify this RichEdit range.")?;
+            composition.revise(text, true, &receipt, || {
+                ensure!(valid(), "Focus changed or shortcut cancelled.");
+                self.verify(uia)
+            })
+        } else {
+            self.write_text(uia, text, &receipt, &valid, check)
+        }
+    }
+
     fn insert_verified(
         &self,
         fragment: Fragment,

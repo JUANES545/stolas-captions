@@ -8,7 +8,7 @@ try {
     $exe = Get-Item .ai-refs\probe\target\release\StolasCaptions.exe
     if ($exe.VersionInfo.OriginalFilename -cne 'StolasCaptions.exe' -or
         $exe.VersionInfo.ProductName -cne 'Stolas Captions' -or
-        $exe.VersionInfo.ProductVersion -cne '0.18.3') { throw 'Official PE identity mismatch.' }
+        $exe.VersionInfo.ProductVersion -cne '0.18.4') { throw 'Official PE identity mismatch.' }
     $bytes = [IO.File]::ReadAllBytes($exe.FullName)
     foreach ($encoding in [Text.Encoding]::ASCII,[Text.Encoding]::Unicode) {
         if ($encoding.GetString($bytes) -match '(?i)[a-z]:[\\/]users[\\/][^\\/\s]+[\\/]') {

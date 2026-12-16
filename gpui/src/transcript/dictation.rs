@@ -35,6 +35,8 @@ pub(super) struct Dictation {
     _notifications: Task<()>,
 }
 impl Dictation {
+    pub(super) fn saved_binding(&self) -> String { self.controller.binding() }
+    pub(super) fn recording(&self) -> bool { self.recording }
     fn arm_monitor(&self, active: bool) -> Result<()> {
         self.arm_binding(active, &self.controller.binding())
     }
@@ -447,6 +449,7 @@ impl Transcript {
                                 d.recording = true;
                                 d.record_focus.focus(w, cx);
                                 d.recorder.enable(true);
+                                s.paste.pause();
                                 s.status = "Press keys · Esc to cancel · Delete to clear".into();
                                 Ok(())
                             },
@@ -464,9 +467,9 @@ impl Transcript {
                         "Save shortcut",
                         !d.armed || d.binding.read(cx).value().trim() != d.controller.binding(),
                         |s, _, cx| {
-                            let d = s.dict()?;
-                            let value = d.binding.read(cx).value();
-                            d.save_recorded(value.trim())
+                            let value = s.dict()?.binding.read(cx).value().to_string();
+                            s.paste.reserved(&value)?;
+                            s.dict()?.save_recorded(value.trim())
                         },
                     ))
                     .child(Self::action(

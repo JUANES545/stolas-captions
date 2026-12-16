@@ -6,6 +6,10 @@ Close the app before upgrading. Setup installs per user, creates a Start menu en
 
 **Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
 
+**Paste latest paragraph (0.18.4):** Focus a supported editable field with an empty selection, then press and release **Ctrl+Alt+V**. Stolas inserts the confirmed portion of the newest paragraph once. Later words, live drafts and recovered partial drafts are not inserted. The command does not start capture, change focus, press Enter or use the clipboard. No text is sent when Transcript is empty. If a target cannot confirm delivery, check its contents before retrying.
+
+Under **Settings → Paste latest paragraph**, type a different binding (for example `F14`) and select **Save paste shortcut**. Save an empty field to turn it off. This setting is independent of the F8 dictation binding. If another application owns the combination, Stolas reports the conflict rather than taking it.
+
 **Choose source** opens a window picker over your transcript. Choose a window to capture its audio and that of its child processes. **Entire PC audio** includes all apps and notifications. Choosing a source does not start capture. Escape cancels without changing the saved source.
 
 **Reading view** uses the transcript in the main window. Press Enter on **Reading view** to focus the text, and Escape to return. Settings has no secondary reader.

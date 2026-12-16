@@ -2,6 +2,7 @@ mod composition;
 mod cues;
 mod destination;
 pub(crate) mod indicator;
+pub(crate) mod latest;
 mod phrase_start;
 mod recovery;
 pub(crate) use recovery::{
@@ -636,7 +637,11 @@ impl Source {
         s.level = level;
         let notify = if fed { s.level_listener.clone() } else { None };
         // The GPUI observer consumes notes in receipt order, not through the audio mailbox.
-        let notes = if s.report_confirmed_delivery { Vec::new() } else { std::mem::take(&mut s.notes) };
+        let notes = if s.report_confirmed_delivery {
+            Vec::new()
+        } else {
+            std::mem::take(&mut s.notes)
+        };
         drop(s);
         if let Some(notify) = notify {
             notify(level);
@@ -794,14 +799,19 @@ impl Controller {
         Ok(())
     }
 
+    pub(crate) fn saved_binding() -> Result<String> {
+        let binding =
+            match fs::read_to_string(crate::profile::directory()?.join("hold-shortcut.txt")) {
+                Ok(s) => s.trim().to_owned(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_SHORTCUT.to_owned(),
+                Err(e) => return Err(e.into()),
+            };
+        Binding::parse(&binding)?;
+        Ok(binding)
+    }
     pub fn open() -> Result<Self> {
         let file = crate::profile::directory()?.join("hold-shortcut.txt");
-        let binding = match fs::read_to_string(&file) {
-            Ok(s) => s.trim().to_owned(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_SHORTCUT.to_owned(),
-            Err(e) => return Err(e.into()),
-        };
-        Binding::parse(&binding)?;
+        let binding = Self::saved_binding()?;
         let mode = match fs::read_to_string(file.with_file_name("dictation-mode.txt")) {
             Ok(s) => match s.trim() {
                 "Hold" => Mode::Hold,
@@ -930,6 +940,7 @@ impl Drop for Controller {
 }
 
 thread_local! { static FOCUS_EPOCH: Cell<u64> = const { Cell::new(0) }; }
+thread_local! { static LAST_FOCUS_TIME: Cell<Option<u64>> = const { Cell::new(None) }; }
 unsafe extern "system" fn focus_event(
     _: HWINEVENTHOOK,
     _: u32,
@@ -937,11 +948,36 @@ unsafe extern "system" fn focus_event(
     _: i32,
     _: i32,
     _: u32,
-    _: u32,
+    time: u32,
 ) {
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    LAST_FOCUS_TIME.set(Some(
+        now.saturating_sub(u64::from((now as u32).wrapping_sub(time))),
+    ));
     FOCUS_EPOCH.set(FOCUS_EPOCH.get().wrapping_add(1));
 }
 struct Hooks(Vec<HWINEVENTHOOK>);
+impl Hooks {
+    fn focus() -> Result<Self> {
+        let mut hooks = Self(Vec::new());
+        for event in [EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND] {
+            let hook = unsafe {
+                SetWinEventHook(
+                    event,
+                    event,
+                    null_mut(),
+                    Some(focus_event),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                )
+            };
+            ensure!(!hook.is_null(), "Cannot monitor changes of focus safely.");
+            hooks.0.push(hook);
+        }
+        Ok(hooks)
+    }
+}
 impl Drop for Hooks {
     fn drop(&mut self) {
         for hook in &self.0 {
@@ -1144,22 +1180,7 @@ fn listen(
     let _com = Com;
     let uia: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
-    let mut hooks = Hooks(Vec::new());
-    for event in [EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND] {
-        let hook = unsafe {
-            SetWinEventHook(
-                event,
-                event,
-                null_mut(),
-                Some(focus_event),
-                0,
-                0,
-                WINEVENT_OUTOFCONTEXT,
-            )
-        };
-        ensure!(!hook.is_null(), "Cannot monitor changes of focus safely.");
-        hooks.0.push(hook);
-    }
+    let _hooks = Hooks::focus()?;
     binding.register()?;
     let mut routed = BadgeState(
         src.0
