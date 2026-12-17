@@ -1,12 +1,12 @@
 # Install and use Stolas Captions
 
-Download `StolasCaptions-0.18.3-Setup.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.3). Before running it, compare `Get-FileHash .\StolasCaptions-0.18.3-Setup.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
+Download `StolasCaptions-0.18.5-Setup-r2.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.5). Before running it, compare `Get-FileHash .\StolasCaptions-0.18.5-Setup-r2.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
 
 Close the app before upgrading. Setup installs per user, creates a Start menu entry and keeps existing preferences, including explicitly disabled shortcuts. It does not install a driver or start listening at login. Remove it through Windows Settings. If upgrading from *Window Transcriber*, a previous taskbar pin may keep its old label; unpin it and pin Stolas Captions from Start. Setup does not edit personal pins.
 
 **Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
 
-**Local 0.18.5 installer revision 2:** If Setup says Stolas is in use, save your transcript, close Stolas manually, then choose **Retry** in the wizard. Cancel leaves the existing installation alone. Setup never closes or restarts apps. Inno writes its diagnostic log to `%TEMP%\Setup Log*.txt`; if the update fails, look for `Stolas preflight` and the Windows error code. Do not share the whole log without removing personal paths.
+**If Setup says Stolas is in use**, save your transcript, close Stolas manually, then choose **Retry** in the wizard. Cancel leaves the existing installation alone. Setup never closes or restarts apps. Inno writes its diagnostic log to `%TEMP%\Setup Log*.txt`; if the update fails, look for `Stolas preflight` and the Windows error code. Do not share the whole log without removing personal paths.
 
 **Paste latest paragraph (0.18.5):** Focus a supported editable field with an empty selection, then press and release **Ctrl+Alt+V** or your saved shortcut. Only the confirmed portion of the latest paragraph is inserted. Stolas does not start capture or press Enter. Native fields and F8 dictation keep their existing delivery paths.
 
