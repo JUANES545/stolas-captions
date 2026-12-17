@@ -44,7 +44,9 @@ begin
       (H='0d041f8bf98245b1c02e43cdbe3587288bdfef6955ffec73e3c80ad85638c0f2'))) or
     ((Version='0.18.1') and (H='2915f6a270106373aaac6726465c56ff4941e1dc481b4fcd72a90479fd3dd737')) or
     ((Version='0.18.2') and (H='1e02c034809581d77da89eafcced7da63164f46d9f8f4e0d5c1aab1a6428a154')) or
-    ((Version='0.18.3') and (H=Lowercase('{#ProductExeHash}')));
+    ((Version='0.18.3') and (H='4543b3e3bd9b0e786fed341b44a39329916d33f84134502a48394b98d652ca03')) or
+    ((Version='0.18.4') and (H='cd59def150759d9b4591669130844ac77521f863ea454ac2e609d6da421f3c3b')) or
+    ((Version='0.18.5') and (H=Lowercase('{#ProductExeHash}')));
 end;
 
 function PreviewDir: String;
@@ -82,7 +84,7 @@ begin
   Result:=(A=$FFFFFFFF) and ((E=2) or (E=3));
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function ValidateExisting: String;
 var Dir, Alias: String; Present: Boolean;
 begin
   Result:='Cannot safely identify the existing Stolas installation. No files have been replaced.';
@@ -111,6 +113,51 @@ begin
   if not SafeDirectory(ExpandConstant('{localappdata}\StolasCaptions'),Present) then Exit;
   if Present then if not SafeTree(ExpandConstant('{localappdata}\StolasCaptions')) then Exit;
   Result:='';
+end;
+
+function ReplacementError(Path: String): Cardinal;
+var H:THandle; E:Cardinal;
+begin
+  Result:=0;
+  { OPEN_EXISTING with write access, share read/write/delete. No write or truncation. }
+  H:=OpenForAttributes(Path,$40000000,7,0,3,$200000,0);
+  E:=DLLGetLastError;
+  if H=THandle(-1) then begin
+    if (E<>2) and (E<>3) then Result:=E;
+  end else if not CloseFileHandle(H) then Result:=DLLGetLastError;
+end;
+
+function CheckManagedFiles(Dir: String): Cardinal;
+begin
+  Result:=ReplacementError(Dir+'\StolasCaptions.exe');
+  if Result<>0 then Exit;
+  if HasLegacyAlias then begin
+    Result:=ReplacementError(Dir+'\WindowTranscriber.exe');
+    if Result<>0 then Exit;
+  end;
+  #include ManagedProbes
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var E:Cardinal; Message:String;
+begin
+  repeat
+    Result:=ValidateExisting();
+    if Result<>'' then begin Log('Stolas preflight: installation identity or path check failed.'); Exit; end;
+    if not HasProduct then Exit;
+    E:=CheckManagedFiles(ProductDir(''));
+    if E=0 then begin Log('Stolas preflight: existing payload available for update.'); Exit; end;
+    Log(Format('Stolas preflight: existing payload cannot be opened for replacement (Win32 %d).',[E]));
+    if (E<>32) and (E<>33) then begin
+      Result:=Format('Cannot update an existing Stolas file (Windows error %d). No files have been replaced.',[E]);
+      Exit;
+    end;
+    Message:='Stolas Captions or one of its files is in use.'+#13#10+#13#10+
+      'Save any transcript you need, then close Stolas Captions yourself. Choose Retry when it is closed, or Cancel to stop the update. Setup will not close any application.';
+    Result:='Update stopped before replacing any files. You can exit Setup.';
+    if WizardSilent then Exit;
+    if SuppressibleMsgBox(Message,mbInformation,MB_RETRYCANCEL,IDCANCEL)<>IDRETRY then Exit;
+  until False;
 end;
 
 procedure ImportSettings(Source,Dest: String);

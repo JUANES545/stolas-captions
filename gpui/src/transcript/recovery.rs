@@ -229,9 +229,9 @@ impl Transcript {
         let resolved = src.resolve_recovery(head.id, |words| {
             !append
                 || if head.kind == RecoveryKind::PartialDraft {
-                    self.append_confirmed(&format!("Partial draft: {words}"), true, w, cx)
+                    self.append_confirmed(&format!("Partial draft: {words}"), true, false, w, cx)
                 } else {
-                    self.append_confirmed(words, true, w, cx)
+                    self.append_confirmed(words, true, true, w, cx)
                 }
         });
         let d = self.dictation.as_mut().expect("review owns dictation");

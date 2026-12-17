@@ -1,10 +1,20 @@
 # Install and use Stolas Captions
 
-Download `StolasCaptions-0.18.3-Setup.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.3). Before running it, compare `Get-FileHash .\StolasCaptions-0.18.3-Setup.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
+Download `StolasCaptions-0.18.5-Setup-r2.exe` from the [release](https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.5). Before running it, compare `Get-FileHash .\StolasCaptions-0.18.5-Setup-r2.exe -Algorithm SHA256` with the release checksum. The build is unsigned; a checksum verifies the bytes, not a publisher signature.
 
 Close the app before upgrading. Setup installs per user, creates a Start menu entry and keeps existing preferences, including explicitly disabled shortcuts. It does not install a driver or start listening at login. Remove it through Windows Settings. If upgrading from *Window Transcriber*, a previous taskbar pin may keep its old label; unpin it and pin Stolas Captions from Start. Setup does not edit personal pins.
 
 **Portable use:** keep the executable, `ggml-base.bin`, `ggml-silero-v6.2.0.bin`, `engine`, `translation` and license notices together. Language, caption style and shortcut preferences are local to the Windows profile.
+
+**If Setup says Stolas is in use**, save your transcript, close Stolas manually, then choose **Retry** in the wizard. Cancel leaves the existing installation alone. Setup never closes or restarts apps. Inno writes its diagnostic log to `%TEMP%\Setup Log*.txt`; if the update fails, look for `Stolas preflight` and the Windows error code. Do not share the whole log without removing personal paths.
+
+**Paste latest paragraph (0.18.5):** Focus a supported editable field with an empty selection, then press and release **Ctrl+Alt+V** or your saved shortcut. Only the confirmed portion of the latest paragraph is inserted. Stolas does not start capture or press Enter. Native fields and F8 dictation keep their existing delivery paths.
+
+For Chromium/Electron fields, Stolas sends one normal **Ctrl+V** instead of typing individual characters. Keep the editor focused until the text appears: Windows cannot atomically lock the destination of a keyboard shortcut. Stolas checks the field and caret before dispatch and waits for the full insertion at the expected position before reporting success. It never retries a paste. A stalled editor can read the clipboard late; if delivery is unconfirmed, check the text before pressing the shortcut again.
+
+Only this browser command temporarily uses the clipboard. Stolas keeps supported formats in memory (plain text, HTML, RTF, PNG, DIB images and file lists), requests exclusion from Windows clipboard history and cloud sync, then restores the previous contents unless a new copy superseded them. A custom object, unsupported format, unreadable item or backup over 128 MiB cancels the command before replacement. If Windows refuses restoration or the clipboard remains locked, Stolas reports it. Third-party clipboard monitors are not controlled by the app.
+
+Under **Settings → Paste latest paragraph**, type a different binding (for example `F14`) and select **Save paste shortcut**. Save an empty field to turn it off. This setting is independent of the F8 dictation binding. If another application owns the combination, Stolas reports the conflict rather than taking it.
 
 **Choose source** opens a window picker over your transcript. Choose a window to capture its audio and that of its child processes. **Entire PC audio** includes all apps and notifications. Choosing a source does not start capture. Escape cancels without changing the saved source.
 

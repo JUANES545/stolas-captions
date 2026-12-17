@@ -15,6 +15,7 @@ import win32event, win32job, win32process, win32service
 
 def main():
     code=(HERE/"StolasCaptions.iss").read_text().split("[Code]\n")[1].replace('#include "migration.iss"',(HERE/"migration.iss").read_text())
+    code=code.replace("#include ManagedProbes","Result:=ReplacementError(Dir+'\\engine\\runtime.dll');")
     with tempfile.TemporaryDirectory() as d:
         root=Path(d);official=root/"Programs/Stolas Captions";preview=root/"Programs/Stolas Captions GPUI Preview"
         official.parent.mkdir()
@@ -26,7 +27,7 @@ def main():
         markers={"48f38e92e72dc70b40b4360886a28ba4077dc14308741b99efe67bb884a3efd2":"one",
                  "fd1580b53e5bfa9b9bcd12f8d31b28c1c76d254b9f7b3e93a83cd0edef10312c":"two",
                  "ee07cdaa8c54c8959a5ddff19d3a9ca68d8e8ec4d555e498be569a767a5aca75":"three"}
-        legacy16,legacy17,official18,official181,official182=(Path(a).resolve(strict=True) for a in sys.argv[1:])
+        legacy16,legacy17,official18,official181,official182,official183,official184=(Path(a).resolve(strict=True) for a in sys.argv[1:])
         for digest,word in markers.items():code=code.replace(digest,hashlib.sha256(word.encode()).hexdigest())
         # No production registry calls (including post-install and uninstall).
         for fn in ["RegKeyExists","RegQueryStringValue","RegQueryDWordValue","RegValueExists","RegWriteDWordValue","RegDeleteValue"]:
@@ -62,6 +63,16 @@ procedure Populate(Dir,Exe,Contents:String);begin
  ForceDirectories(Dir);SaveStringToFile(Dir+'\\unins000.exe','u',False);SaveStringToFile(Dir+'\\unins000.dat','d',False);
  SaveStringToFile(Dir+'\\'+Exe,Contents,False);
 end;
+procedure CheckBusy(Path:String);
+var Held:THandle; Restart:Boolean; Reason:String;
+begin
+ Held:=OpenForAttributes(Path,0,1,0,3,$200000,0);
+ if Held=THandle(-1) then RaiseException('Cannot acquire fixture lock');
+ try Reason:=PrepareToInstall(Restart);
+ finally CloseFileHandle(Held); end;
+ if Pos('Update stopped before replacing',Reason)<>1 then RaiseException('Locked payload not stopped at preflight');
+ Test('replacement allowed after manual close',True);
+end;
 procedure LinkAt(Name,Target:String);
 var Shell,L:Variant;begin Shell:=CreateOleObject('WScript.Shell');L:=Shell.CreateShortcut(Name);L.TargetPath:=Target;L.Save();end;
 function InitializeSetup:Boolean;var V:AnsiString;begin
@@ -76,6 +87,10 @@ function InitializeSetup:Boolean;var V:AnsiString;begin
  SaveStringToFile(SelectedDir+'\\WindowTranscriber.exe','foreign',False);Test('foreign alias',False);
  if not FileCopy({q(legacy17)},SelectedDir+'\\WindowTranscriber.exe',False) then RaiseException('alias fixture');
  Test('recognized alias',True);if not PreserveAlias then RaiseException('missing legacy alias');
+ CheckBusy(SelectedDir+'\\StolasCaptions.exe');
+ CheckBusy(SelectedDir+'\\WindowTranscriber.exe');
+ ForceDirectories(SelectedDir+'\\engine'); SaveStringToFile(SelectedDir+'\\engine\\runtime.dll','fixture',False);
+ CheckBusy(SelectedDir+'\\engine\\runtime.dll');
  SelectedDir:={q(official)};Test('no relocation',False);
  Legacy:=False;SelectedDir:=RegisteredDir;Test('unregistered historical directory',False);
  SelectedDir:={q(official)};RegisteredDir:=SelectedDir;
@@ -95,6 +110,12 @@ function InitializeSetup:Boolean;var V:AnsiString;begin
  Version:='0.18.2';Test('0.18.1 mislabeled as 0.18.2',False);
  if not FileCopy({q(official182)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('0.18.2 product fixture');
  Test('official 0.18.2 upgrade',True);
+ Version:='0.18.3';Test('0.18.2 mislabeled as 0.18.3',False);
+ if not FileCopy({q(official183)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('0.18.3 product fixture');
+ Test('official 0.18.3 upgrade',True);
+ Version:='0.18.4';Test('0.18.3 mislabeled as 0.18.4',False);
+ if not FileCopy({q(official184)},SelectedDir+'\\StolasCaptions.exe',False) then RaiseException('0.18.4 product fixture');
+ Test('official 0.18.4 upgrade',True);
  Corrupt:=True;Test('wrong registered directory',False);Corrupt:=False;Test('valid again',True);
  ForceDirectories({q(root/'StolasCaptions')});ForceDirectories({q(root/'WindowTranscriber')});ForceDirectories({q(root/'StolasCaptions-GPUI-preview')});
  SaveStringToFile({q(root/'StolasCaptions/hold-shortcut.txt')},'',False);

@@ -4,8 +4,8 @@
 
 Keep the original words above your windows, add a translation underneath, or press F8 to dictate into a text field. Everything runs on your PC, without an account or microphone.
 
-<a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.18.3/StolasCaptions-0.18.3-Setup.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
-<a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.3"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
+<a href="https://github.com/JUANES545/stolas-captions/releases/download/v0.18.5/StolasCaptions-0.18.5-Setup-r2.exe"><img src="docs/media/download-windows.png" width="181" height="44" alt="Download the Windows x64 installer"></a>
+<a href="https://github.com/JUANES545/stolas-captions/releases/tag/v0.18.5"><img src="docs/media/release-notes.png" width="147" height="44" alt="Release notes and installer checksum"></a>
 
 https://github.com/user-attachments/assets/7ee29ff4-21c6-4d9a-bad0-918efca841d9
 
@@ -17,6 +17,8 @@ https://github.com/user-attachments/assets/7ee29ff4-21c6-4d9a-bad0-918efca841d9
 4. **Stop** finishes the remaining speech. Starting again keeps confirmed text and begins a new paragraph. **Clear** empties the transcript without changing the clipboard or interrupting capture.
 
 ## Dictate into another app
+
+To paste what you have already transcribed, focus a supported editor with no text selected and press **Ctrl+Alt+V**. This inserts the latest paragraph as confirmed so far. Change the shortcut in **Settings → Paste latest paragraph**. In Chromium and Electron, it uses the clipboard temporarily; keep the editor focused until the text appears.
 
 Choose a playback source and focus an editable, non-password field with no selection. In **Hold**, hold F8 to dictate and release it to finish. In **Toggle**, tap F8, release it and tap again to finish. Existing shortcuts are preserved; change yours in **Settings → Dictation**.
 
