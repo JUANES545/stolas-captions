@@ -26,6 +26,7 @@ use {crate::engine::Language, std::time::Duration};
 type Message = (Option<u64>, Update);
 const MAILBOX_FULL: &str = "Transcript updates backed up. Capture stopped after draining buffered audio.";
 mod dictation;
+mod latest_shortcut;
 mod mailbox;
 mod record_key;
 mod picker;
@@ -72,6 +73,7 @@ pub struct Transcript {
     opening: bool,
     native_strip: bool,
     dictation: Option<dictation::Dictation>,
+    paste: latest_shortcut::PasteShortcut,
     dedicated: bool,
     appearance: crate::appearance_settings::Appearance,
     _slider: Subscription,
@@ -521,6 +523,9 @@ impl Transcript {
             }
         });
         let mut this = Self {
+            paste: latest_shortcut::PasteShortcut::new(
+                !fixture && !std::env::args().any(|a| a == "--no-shortcut"), window, cx,
+            ),
             logo: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../../assets/stolas/stolas-margin.png").to_vec(),
@@ -761,6 +766,7 @@ impl Transcript {
         } else {
             this.arm_for_source();
         }
+        this.resume_paste();
         this
     }
 
@@ -1063,11 +1069,16 @@ impl Transcript {
         match event {
             Update::Backend(name) => self.backend = format!("Local · {name}"),
             Update::Ready if !self.stopping => self.transport.ready(self.dedicated),
-            Update::Text(text, paragraph, _)
-            | Update::Incomplete(text, audio::CaptionStage::Final(paragraph)) => {
+            Update::Text(text, paragraph, _) => {
                 self.draft.clear();
-                if !self.append_confirmed(&text, paragraph, window, cx) {
+                if !self.append_confirmed(&text, paragraph, true, window, cx) {
                     self.status = "Transcript could not append the final text.".into();
+                }
+            }
+            Update::Incomplete(text, audio::CaptionStage::Final(paragraph)) => {
+                self.draft.clear();
+                if !self.append_confirmed(&text, paragraph, false, window, cx) {
+                    self.status = "Transcript could not append the incomplete text.".into();
                 }
             }
             Update::Draft(text, _) | Update::Incomplete(text, audio::CaptionStage::Draft)
@@ -1129,6 +1140,7 @@ impl Transcript {
         &mut self,
         text: &str,
         paragraph: bool,
+        pasteable: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1187,7 +1199,11 @@ impl Transcript {
             }
             true
         });
-        if appended { self.first = false; }
+        if appended {
+            self.first = false;
+            self.paste.text.lock().expect("latest paragraph")
+                .appended(self.paragraphs.len(), text, pasteable);
+        }
         appended
     }
 
@@ -1221,6 +1237,7 @@ impl Transcript {
             d.unverified_append = None;
         }
         self.paragraphs.clear();
+        *self.paste.text.lock().expect("latest paragraph") = Default::default();
         self.copy_feedback = None;
         self.copy_epoch = self.copy_epoch.wrapping_add(1);
         self.paragraph_focus.borrow_mut().clear();
@@ -1926,6 +1943,7 @@ impl Transcript {
                     )
                     .children(self.recovery_link(cx)),
             );
+        settings = settings.child(self.paste_setting(cx));
         let hc = crate::appearance_settings::high_contrast();
         settings = settings
             .child(
@@ -2020,6 +2038,9 @@ impl Transcript {
 }
 impl Render for Transcript {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.paste.paused_for_recording && !self.dictation.as_ref().is_some_and(|d| d.recording()) {
+            self.resume_paste();
+        }
         if self.page != Page::Sources {
             self.thumbnails.clear();
         }
@@ -2470,6 +2491,7 @@ impl Render for Transcript {
             );
         }
         let modal = self.page == Page::Sources;
+        root = root.children(self.paste_notice());
         div().id(if modal { "background-inert" } else { "main-content" }).size_full()
             .role(accesskit::Role::Group)
             .when(modal, |el| el.a11y_synthetic_children(|b| b.parent_node().set_hidden()))

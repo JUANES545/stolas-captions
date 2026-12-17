@@ -4,8 +4,8 @@
 [Setup]
 AppId={{FC732C54-7A43-4D0A-A46E-27BA576F265D}
 AppName=Stolas Captions
-AppVersion=0.18.3
-VersionInfoVersion=0.18.3.0
+AppVersion=0.18.5
+VersionInfoVersion=0.18.5.0
 VersionInfoProductName=Stolas Captions
 SetupIconFile=..\..\assets\stolas\stolas.ico
 PrivilegesRequired=lowest
@@ -21,8 +21,9 @@ UsePreviousGroup=no
 UsePreviousTasks=no
 CloseApplications=no
 RestartApplications=no
+SetupLogging=yes
 OutputDir={#OutputPath}
-OutputBaseFilename=StolasCaptions-0.18.3-Setup
+OutputBaseFilename=StolasCaptions-0.18.5-Setup-r2
 UninstallDisplayName=Stolas Captions
 UninstallDisplayIcon={app}\StolasCaptions.exe
 Compression=lzma2/fast
