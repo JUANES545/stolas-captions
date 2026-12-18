@@ -34,3 +34,7 @@ Compatible RichEdit fields can show a revisable draft. Supported Chromium editor
 - Short words, overlapping voices and rapid language changes can be misrecognized. For a single-language session, set **Spoken language** explicitly. Unsupported editors can still use the transcript and manual copy.
 
 [Installation and troubleshooting](docs/install.md) · [Build and recognition behavior](docs/technical.md) · [Third-party notices and artwork credit](docs/third-party.md)
+
+## License
+
+The original source code for Stolas Captions is licensed under the [MIT License](LICENSE). Third-party software, models, runtimes, fonts and artwork retain their [respective licenses and credits](docs/third-party.md).
